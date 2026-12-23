@@ -385,6 +385,27 @@ class FreeCodeInstrumentedTest {
             assertTrue("Settings screen did not open: $settingsShown", settingsShown.optBoolean("ok"))
             assertZeroNativeChrome(scenario, "settings-screen")
 
+            // Verify Sync button works and shows feedback + live provider/model counts
+            evalJs(
+                scenario,
+                """
+                (function() {
+                  var btn = document.querySelector('button[aria-label="Refresh provider and daemon state"]');
+                  if (btn) btn.click();
+                  return btn ? 'clicked' : 'missing';
+                })()
+                """.trimIndent()
+            )
+            val syncShown = waitForJsCondition(scenario, 10_000L) {
+                """
+                (function() {
+                  var txt = document.body.innerText || '';
+                  return JSON.stringify({ ok: txt.indexOf('Synced ') !== -1, head: txt.slice(0, 300) });
+                })()
+                """.trimIndent()
+            }
+            assertTrue("Settings Sync button did not surface feedback: $syncShown", syncShown.optBoolean("ok"))
+
             // 5. Kill & relaunch MainActivity and verify session messages resume cleanly
             scenario.close()
             scenario = ActivityScenario.launch(MainActivity::class.java)

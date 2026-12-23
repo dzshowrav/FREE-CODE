@@ -5,6 +5,7 @@ import { PermissionDialog } from "../components/PermissionDialog";
 import { ToolCallCard } from "../components/ToolCallCard";
 import { SelectCombobox } from "../components/ui/SelectCombobox";
 import { CustomSwitch } from "../components/ui/CustomSwitch";
+import { SettingsScreen } from "../components/SettingsScreen";
 import { App } from "../App";
 
 function assertZeroNativeStockChrome(container: HTMLElement) {
@@ -100,5 +101,46 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(sw).toHaveAttribute("aria-checked", "false");
     fireEvent.click(sw);
     expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it("renders SettingsScreen with Sync, daemon recovery controls, and zero native chrome", () => {
+    const onRefreshData = vi.fn();
+    const onRebootstrap = vi.fn();
+    const { container } = render(
+      <SettingsScreen
+        theme="dark"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{
+          status: "error",
+          label: "Error",
+          detail: "Port unreachable",
+          port: 4096,
+          wakeLockHeld: false,
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={onRebootstrap}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[{ id: "anthropic", name: "Anthropic", methods: [{ id: "key", type: "key" }] }]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProviderKey={vi.fn()}
+        logs={["opencode process launched"]}
+        onRefreshData={onRefreshData}
+      />,
+    );
+    assertZeroNativeStockChrome(container);
+    expect(screen.getByText(/Agent daemon is error/i)).toBeInTheDocument();
+    expect(screen.getByText(/opencode process launched/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh provider and daemon state" }));
+    expect(onRefreshData).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Re-run Bootstrap" }));
+    expect(onRebootstrap).toHaveBeenCalledTimes(1);
   });
 });

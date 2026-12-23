@@ -139,6 +139,18 @@ class MainActivity : AppCompatActivity() {
             vault = vault,
             serviceProvider = { agentService },
             onStartBootstrap = { triggerBootstrap() },
+            onRebootstrap = {
+                agentService?.pauseForRebootstrap()
+                bootstrapManager.resetRuntimeMarker()
+                val initialState = BootstrapManager.ProgressState(
+                    BootstrapManager.StepId.CHECK,
+                    "Re-provisioning Termux & opencode runtime",
+                    5
+                )
+                bridge.latestBootstrapState = initialState
+                runOnUiThread { dispatchWebEvent("freecode:bootstrap", bootstrapJson(initialState)) }
+                triggerBootstrap()
+            },
             onStartService = { startAndBindAgentService() },
             onOpenFilePicker = { runOnUiThread { filePickerLauncher.launch(arrayOf("*/*")) } }
         )
@@ -156,8 +168,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        startAndBindAgentService()
-        if (!bootstrapManager.isBootstrapped()) {
+        if (bootstrapManager.isBootstrapped()) {
+            startAndBindAgentService()
+        } else {
+            bindService(Intent(this, OpencodeAgentService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
             triggerBootstrap()
         }
     }
@@ -208,6 +222,21 @@ class MainActivity : AppCompatActivity() {
                 }
                 return true
             }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                dispatchWebEvent("freecode:bootstrap", bootstrapJson(bridge.latestBootstrapState))
+                agentService?.state?.value?.let { snap ->
+                    val json = JSONObject().apply {
+                        put("status", snap.status.name.lowercase())
+                        put("label", snap.status.label)
+                        put("detail", snap.detail)
+                        put("port", snap.port)
+                        put("wakeLockHeld", snap.wakeLockHeld)
+                    }
+                    dispatchWebEvent("freecode:service-status", json)
+                }
+            }
         }
 
         view.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
@@ -229,21 +258,26 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val result = bootstrapManager.runBootstrap { state ->
                 bridge.latestBootstrapState = state
-                val json = JSONObject().apply {
-                    put("step", state.step.name.lowercase())
-                    put("stepLabel", state.step.label)
-                    put("message", state.message)
-                    put("progress", state.progressPercent)
-                    put("ready", state.ready)
-                    put("error", state.error ?: JSONObject.NULL)
-                }
+                val json = bootstrapJson(state)
                 runOnUiThread { dispatchWebEvent("freecode:bootstrap", json) }
             }
             if (result.isSuccess) {
                 withContext(Dispatchers.Main) {
-                    agentService?.ensureAgentStarted() ?: startAndBindAgentService()
+                    startAndBindAgentService()
+                    agentService?.ensureAgentStarted()
                 }
             }
+        }
+    }
+
+    private fun bootstrapJson(state: BootstrapManager.ProgressState): JSONObject {
+        return JSONObject().apply {
+            put("step", state.step.name.lowercase())
+            put("stepLabel", state.step.label)
+            put("message", state.message)
+            put("progress", state.progressPercent)
+            put("ready", state.ready)
+            put("error", state.error ?: JSONObject.NULL)
         }
     }
 

@@ -8,6 +8,8 @@ import type {
 interface NativeInterface {
   getBootstrapState(): string;
   startBootstrap(): void;
+  rebootstrap?(): void;
+  ensureAgentStarted?(): void;
   getServerConnectionInfo(): string;
   getServiceStatus(): string;
   restartAgentServer(): void;
@@ -53,6 +55,14 @@ export const nativeBridge = {
 
   startBootstrap(): void {
     getNative()?.startBootstrap();
+  },
+
+  rebootstrap(): void {
+    getNative()?.rebootstrap?.() ?? getNative()?.startBootstrap();
+  },
+
+  ensureAgentStarted(): void {
+    getNative()?.ensureAgentStarted?.();
   },
 
   getServerConnectionInfo(): ServerConnectionInfo {

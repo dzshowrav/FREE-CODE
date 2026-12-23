@@ -145,6 +145,10 @@ class OpencodeAgentService : Service() {
         startAgentInternal()
     }
 
+    fun pauseForRebootstrap() {
+        stopAgentProcess()
+    }
+
     fun setWakeLockEnabled(enabled: Boolean) {
         if (enabled) acquireLocks() else releaseLocks()
         updateState(_state.value.copy(wakeLockHeld = wakeLock != null))
@@ -174,7 +178,7 @@ class OpencodeAgentService : Service() {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
             if (!bootstrapManager.isBootstrapped()) {
-                updateState(ServiceSnapshot(AgentStatus.ERROR, "Runtime not bootstrapped yet"))
+                updateState(ServiceSnapshot(AgentStatus.STOPPED, "Waiting for runtime bootstrap"))
                 return@launch
             }
 
@@ -209,6 +213,11 @@ class OpencodeAgentService : Service() {
             env["OPENCODE_DISABLE_FFF"] = "1"
             env["OPENCODE_CLIENT"] = "free-code-android"
             env["OPENCODE_PASSWORD"] = vault.getOrCreateServerPassword()
+            val certPem = File(prefix, "etc/tls/cert.pem")
+            if (certPem.exists()) {
+                env["SSL_CERT_FILE"] = certPem.absolutePath
+                env["NODE_EXTRA_CA_CERTS"] = certPem.absolutePath
+            }
 
             // Inject stored provider API keys directly into child process env only (never logged).
             env.putAll(vault.buildProviderEnvironmentMap())

@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /**
  * Bridge exposed as `window.FreeCodeNative` inside the WebView.
@@ -22,6 +23,7 @@ class FreeCodeBridge(
     private val vault: ApiKeyVault,
     private val serviceProvider: () -> OpencodeAgentService?,
     private val onStartBootstrap: () -> Unit,
+    private val onRebootstrap: () -> Unit,
     private val onStartService: () -> Unit,
     private val onOpenFilePicker: () -> Unit
 ) {
@@ -60,6 +62,21 @@ class FreeCodeBridge(
     @JavascriptInterface
     fun startBootstrap() {
         onStartBootstrap()
+    }
+
+    @JavascriptInterface
+    fun rebootstrap() {
+        onRebootstrap()
+    }
+
+    @JavascriptInterface
+    fun ensureAgentStarted() {
+        val svc = serviceProvider()
+        if (svc != null) {
+            svc.ensureAgentStarted()
+        } else {
+            onStartService()
+        }
     }
 
     @JavascriptInterface
@@ -123,6 +140,7 @@ class FreeCodeBridge(
     @JavascriptInterface
     fun deleteProviderKey(providerId: String): String {
         vault.deleteProviderKey(providerId)
+        serviceProvider()?.restartAgent()
         return JSONObject().apply { put("ok", true) }.toString()
     }
 
@@ -175,6 +193,10 @@ class FreeCodeBridge(
                 readTimeout = 4000
                 setRequestProperty("Authorization", svc.getAuthHeader())
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty(
+                    "x-opencode-directory",
+                    URLEncoder.encode(bootstrapManager.workspaceDir.absolutePath, "UTF-8")
+                )
             }
             val payload = JSONObject().apply {
                 put("key", apiKey.trim())

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle } from "lucide-react";
 import type {
   IntegrationInfo,
   ModelInfo,
@@ -17,7 +17,9 @@ interface SettingsScreenProps {
   motionPref: "system" | "full" | "reduced";
   onChangeMotionPref: (pref: "system" | "full" | "reduced") => void;
   serviceStatus: ServiceStatusInfo;
+  syncing: boolean;
   onRestartServer: () => void;
+  onRebootstrap: () => void;
   onToggleWakeLock: (enabled: boolean) => void;
   providers: ProviderInfo[];
   models: ModelInfo[];
@@ -37,7 +39,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   motionPref,
   onChangeMotionPref,
   serviceStatus,
+  syncing,
   onRestartServer,
+  onRebootstrap,
   onToggleWakeLock,
   providers,
   models,
@@ -50,11 +54,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   logs,
   onRefreshData,
 }) => {
-  const [selectedProviderId, setSelectedProviderId] = useState(
-    integrations[0]?.id || providers[0]?.id || "anthropic",
-  );
+  const [selectedProviderId, setSelectedProviderId] = useState("anthropic");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(serviceStatus.status === "error");
+
+  useEffect(() => {
+    if (serviceStatus.status === "error") {
+      setLogsOpen(true);
+    }
+  }, [serviceStatus.status]);
 
   const modelOptions = useMemo(() => {
     const providerMap = new Map(providers.map((p) => [p.id, p.name]));
@@ -69,17 +78,40 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   }, [models, providers]);
 
   const providerOptions = useMemo(() => {
+    const popularOrder = [
+      "anthropic",
+      "openai",
+      "google",
+      "openrouter",
+      "deepseek",
+      "groq",
+      "mistral",
+      "xai",
+    ];
     const ids = new Map<string, string>();
     integrations.forEach((i) => ids.set(i.id, i.name || i.id));
     providers.forEach((p) => {
       if (!ids.has(p.id)) ids.set(p.id, p.name || p.id);
     });
     if (ids.size === 0) {
-      ["anthropic", "openai", "google", "openrouter", "mistral"].forEach((id) =>
+      popularOrder.slice(0, 6).forEach((id) =>
         ids.set(id, id.charAt(0).toUpperCase() + id.slice(1)),
       );
     }
-    return Array.from(ids.entries()).map(([value, label]) => ({ value, label }));
+    const entries = Array.from(ids.entries()).map(([value, label]) => ({
+      value,
+      label,
+      group: popularOrder.includes(value) ? "Popular Providers" : "All Integrations",
+    }));
+    entries.sort((a, b) => {
+      const ia = popularOrder.indexOf(a.value);
+      const ib = popularOrder.indexOf(b.value);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.label.localeCompare(b.label);
+    });
+    return entries;
   }, [integrations, providers]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -108,13 +140,42 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <button
             type="button"
             aria-label="Refresh provider and daemon state"
+            disabled={syncing}
             onClick={onRefreshData}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 text-[13px] font-medium text-[var(--fc-text-primary)] gap-1.5 hover:bg-[var(--fc-bg-hover)]"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 text-[13px] font-medium text-[var(--fc-text-primary)] gap-1.5 hover:bg-[var(--fc-bg-hover)] disabled:opacity-60"
           >
-            <RefreshCw className="w-4 h-4" />
-            <span>Sync</span>
+            <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin" : ""}`} />
+            <span>{syncing ? "Syncing" : "Sync"}</span>
           </button>
         </div>
+
+        {(serviceStatus.status === "error" || serviceStatus.status === "stopped") && (
+          <div className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/40 p-3.5 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-[var(--fc-danger)] shrink-0 mt-0.5" />
+              <div className="text-[13px] text-[var(--fc-text-primary)]">
+                <div className="font-semibold">Agent daemon is {serviceStatus.label.toLowerCase()}</div>
+                <div className="text-[var(--fc-text-secondary)] mt-0.5">{serviceStatus.detail}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={onRestartServer}
+                className="fc-tap-target fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] font-medium text-[var(--fc-text-primary)]"
+              >
+                Start / Restart Agent
+              </button>
+              <button
+                type="button"
+                onClick={onRebootstrap}
+                className="fc-tap-target fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] font-medium text-[var(--fc-text-primary)]"
+              >
+                Re-run Bootstrap
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Active Model Selection */}
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
@@ -132,8 +193,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             emptyMessage="No models returned by opencode /api/model yet."
           />
           <p className="text-[12px] text-[var(--fc-text-muted)]">
-            Live snapshot from opencode <code className="fc-mono">/api/provider</code> and{" "}
-            <code className="fc-mono">/api/model</code> ({providers.length} providers, {modelOptions.length} chat models).
+            {integrations.length === 0 && serviceStatus.status !== "running" && serviceStatus.status !== "idle"
+              ? "Waiting for local opencode server. Start/Restart agent below, then tap Sync."
+              : modelOptions.length === 0
+                ? `${integrations.length} integrations available. Save an API key below and tap Sync to enable chat models.`
+                : `Live snapshot from opencode /api/provider and /api/model (${providers.length} providers, ${modelOptions.length} chat models).`}
           </p>
         </section>
 
@@ -226,30 +290,39 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             onChange={onToggleWakeLock}
           />
 
-          <button
-            type="button"
-            onClick={onRestartServer}
-            className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <RefreshCw className="w-4 h-4" />
-            Restart opencode server
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onRestartServer}
+              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)]"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Restart opencode server
+            </button>
+            <button
+              type="button"
+              onClick={onRebootstrap}
+              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)]"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Re-run bootstrap
+            </button>
+          </div>
 
           {logs.length > 0 && (
-            <div x-data="{ open: false }" className="pt-1">
+            <div className="pt-1">
               <button
                 type="button"
-                x-on:click="open = !open"
+                onClick={() => setLogsOpen((v) => !v)}
                 className="fc-focus-ring text-[12px] font-medium text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] py-1"
               >
-                Toggle daemon diagnostics ({logs.length} lines)
+                {logsOpen ? "Hide" : "Show"} daemon diagnostics ({logs.length} lines)
               </button>
-              <pre
-                x-show="open"
-                className="fc-selectable fc-mono mt-2 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[11px] text-[var(--fc-text-secondary)] max-h-44 overflow-auto"
-              >
-                {logs.join("\n")}
-              </pre>
+              {logsOpen && (
+                <pre className="fc-selectable fc-mono mt-2 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[11px] text-[var(--fc-text-secondary)] max-h-44 overflow-auto">
+                  {logs.join("\n")}
+                </pre>
+              )}
             </div>
           )}
         </section>

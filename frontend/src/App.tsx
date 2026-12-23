@@ -97,10 +97,18 @@ export const App: React.FC = () => {
 
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequest[]>([]);
   const [replyingPermission, setReplyingPermission] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [sseReconnectTick, setSseReconnectTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
+
+  const syncConnectionFromNative = useCallback(() => {
+    const conn = nativeBridge.getServerConnectionInfo();
+    opencodeClient.configure(conn.url, conn.authHeader, conn.workspaceDir);
+    return conn;
+  }, []);
 
   const pushToast = useCallback((message: string, tone: ToastItem["tone"] = "info") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -176,13 +184,21 @@ export const App: React.FC = () => {
 
   // Native Android events (bootstrap, service status, file picker)
   useEffect(() => {
+    // Re-read current state immediately on mount so events emitted before React hydration are never lost.
+    setBootstrap(nativeBridge.getBootstrapState());
+    setServiceStatus(nativeBridge.getServiceStatus());
+    syncConnectionFromNative();
+
     const onBoot = (e: Event) => {
       const detail = (e as CustomEvent<BootstrapState>).detail;
       if (detail) setBootstrap(detail);
     };
     const onSvc = (e: Event) => {
       const detail = (e as CustomEvent<ServiceStatusInfo>).detail;
-      if (detail) setServiceStatus(detail);
+      if (detail) {
+        setServiceStatus(detail);
+        syncConnectionFromNative();
+      }
     };
     const onPicked = (e: Event) => {
       const att = (e as CustomEvent<PickedAttachment>).detail;
@@ -199,7 +215,7 @@ export const App: React.FC = () => {
       window.removeEventListener("freecode:service-status", onSvc);
       window.removeEventListener("freecode:file-picked", onPicked);
     };
-  }, [pushToast]);
+  }, [pushToast, syncConnectionFromNative]);
 
   const loadWorkspaceArtifacts = useCallback(async (sessionId: string | null) => {
     try {
@@ -249,51 +265,89 @@ export const App: React.FC = () => {
     }
   }, [pushToast]);
 
-  const refreshMetadata = useCallback(async () => {
+  const refreshMetadata = useCallback(async (manual = false) => {
+    if (manual) setSyncing(true);
     try {
+      syncConnectionFromNative();
+      setServiceStatus(nativeBridge.getServiceStatus());
+      setSavedProviders(nativeBridge.listSavedProviders());
+      setLogs(nativeBridge.getRecentLogs());
+
+      await opencodeClient.getInfo();
+
       const [provList, modelList, integList, sessList] = await Promise.all([
-        opencodeClient.listProviders().catch(() => [] as ProviderInfo[]),
-        opencodeClient.listModels().catch(() => [] as ModelInfo[]),
-        opencodeClient.listIntegrations().catch(() => [] as IntegrationInfo[]),
-        opencodeClient.listSessions().catch(() => [] as SessionInfo[]),
+        opencodeClient.listProviders(),
+        opencodeClient.listModels(),
+        opencodeClient.listIntegrations(),
+        opencodeClient.listSessions(),
       ]);
       setProviders(provList);
       setModels(modelList);
       setIntegrations(integList);
       setSessions(sessList);
-      setSavedProviders(nativeBridge.listSavedProviders());
-      setLogs(nativeBridge.getRecentLogs());
 
-      if (!activeModelRef && modelList.length > 0) {
-        const firstChat = modelList.find((m) => m.enabled && (!m.type || m.type === "chat"));
-        if (firstChat) {
-          const ref = `${firstChat.providerID}/${firstChat.id}`;
-          setActiveModelRef(ref);
-          localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
+      const chatModels = modelList.filter((m) => m.enabled && (!m.type || m.type === "chat"));
+      if (!activeModelRef && chatModels.length > 0) {
+        const ref = `${chatModels[0].providerID}/${chatModels[0].id}`;
+        setActiveModelRef(ref);
+        localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
+      }
+
+      if (manual) {
+        if (!sseConnected) {
+          setSseReconnectTick((n) => n + 1);
+        }
+        if (chatModels.length === 0) {
+          pushToast(
+            `Synced ${integList.length} integrations — add an API key below to enable models`,
+            "info",
+          );
+        } else {
+          pushToast(
+            `Synced ${provList.length} providers, ${chatModels.length} models, ${sessList.length} sessions`,
+            "success",
+          );
         }
       }
       return sessList;
-    } catch {
+    } catch (err) {
+      setSavedProviders(nativeBridge.listSavedProviders());
+      setLogs(nativeBridge.getRecentLogs());
+      const svc = nativeBridge.getServiceStatus();
+      setServiceStatus(svc);
+      if (manual) {
+        if (svc.status === "stopped" || svc.status === "error") {
+          nativeBridge.ensureAgentStarted();
+        }
+        pushToast(`Sync failed: ${(err as Error).message} (${svc.label}: ${svc.detail})`, "danger");
+      }
       return [];
+    } finally {
+      if (manual) setSyncing(false);
     }
-  }, [activeModelRef]);
+  }, [activeModelRef, pushToast, sseConnected, syncConnectionFromNative]);
 
   // Configure opencode client and subscribe to SSE once bootstrap is ready & server is up
   useEffect(() => {
     if (!bootstrap.ready) return;
 
-    const conn = nativeBridge.getServerConnectionInfo();
-    opencodeClient.configure(conn.url, conn.authHeader, conn.workspaceDir);
+    syncConnectionFromNative();
 
     let cancelled = false;
     let unsubscribeSse: (() => void) | null = null;
 
     const init = async () => {
       try {
-        // Wait for server /api/info readiness
+        const svcNow = nativeBridge.getServiceStatus();
+        if (svcNow.status === "stopped") {
+          nativeBridge.ensureAgentStarted();
+        }
+
+        // Wait for server /api/info readiness (up to 60s for cold models.dev snapshot init)
         let serverUp = false;
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 120; i++) {
           if (cancelled) return;
+          syncConnectionFromNative();
           try {
             await opencodeClient.getInfo();
             serverUp = true;
@@ -303,6 +357,7 @@ export const App: React.FC = () => {
           }
         }
         if (cancelled || !serverUp) {
+          setLogs(nativeBridge.getRecentLogs());
           if (!cancelled) pushToast("Timed out waiting for opencode server /api/info", "danger");
           return;
         }
@@ -344,7 +399,7 @@ export const App: React.FC = () => {
       unsubscribeSse?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bootstrap.ready, serviceStatus.status === "running" || serviceStatus.status === "idle"]);
+  }, [bootstrap.ready, serviceStatus.status === "running" || serviceStatus.status === "idle", sseReconnectTick]);
 
   const handleOpencodeEvent = useCallback((ev: OpencodeEvent) => {
     const sid = ev.data?.sessionID as string | undefined;
@@ -394,6 +449,14 @@ export const App: React.FC = () => {
         next.delete(sid);
         return next;
       });
+      if (ev.type === "session.execution.failed") {
+        const errMsg =
+          (ev.data?.error?.message as string | undefined) ||
+          (ev.data?.error?.type as string | undefined) ||
+          (ev.data?.message as string | undefined) ||
+          "Agent execution failed — check model/API key in Settings";
+        pushToast(errMsg, "danger");
+      }
       if (sid === activeSessionRef.current) {
         void loadSessionMessages(sid);
         void loadWorkspaceArtifacts(sid);
@@ -512,7 +575,7 @@ export const App: React.FC = () => {
         }),
       );
     }
-  }, [loadSessionMessages, loadWorkspaceArtifacts, refreshMetadata]);
+  }, [loadSessionMessages, loadWorkspaceArtifacts, pushToast, refreshMetadata]);
 
   const handleSelectSession = async (id: string) => {
     setActiveSessionId(id);
@@ -559,34 +622,40 @@ export const App: React.FC = () => {
 
   const handleSend = async (text: string) => {
     let sid = activeSessionId;
-    if (!sid) {
-      const created = await opencodeClient.createSession({ title: text.slice(0, 40) });
-      setSessions((prev) => [created, ...prev]);
-      sid = created.id;
-      setActiveSessionId(sid);
-    }
-
-    const filesToSend = attachments.map((a) => ({ url: a.url, filename: a.filename, mime: a.mime }));
-    setAttachments([]);
-
-    const optimisticUser: SessionMessage = {
-      id: `local_${Date.now()}`,
-      type: "user",
-      text,
-      files: filesToSend,
-      time: { created: Date.now() },
-    };
-    setMessages((prev) => [...prev, optimisticUser]);
-    setRunningSessions((prev) => new Set(prev).add(sid!));
-
     try {
+      syncConnectionFromNative();
+      if (!sid) {
+        const created = await opencodeClient.createSession({
+          title: text.slice(0, 40),
+          model: parseModelRef(activeModelRef),
+        });
+        setSessions((prev) => [created, ...prev]);
+        sid = created.id;
+        setActiveSessionId(sid);
+      }
+
+      const filesToSend = attachments.map((a) => ({ url: a.url, filename: a.filename, mime: a.mime }));
+      setAttachments([]);
+
+      const optimisticUser: SessionMessage = {
+        id: `local_${Date.now()}`,
+        type: "user",
+        text,
+        files: filesToSend,
+        time: { created: Date.now() },
+      };
+      setMessages((prev) => [...prev, optimisticUser]);
+      setRunningSessions((prev) => new Set(prev).add(sid!));
+
       await opencodeClient.sendPrompt(sid, text, filesToSend);
     } catch (err) {
-      setRunningSessions((prev) => {
-        const next = new Set(prev);
-        next.delete(sid!);
-        return next;
-      });
+      if (sid) {
+        setRunningSessions((prev) => {
+          const next = new Set(prev);
+          next.delete(sid!);
+          return next;
+        });
+      }
       pushToast(`Prompt failed: ${(err as Error).message}`, "danger");
     }
   };
@@ -637,17 +706,28 @@ export const App: React.FC = () => {
   };
 
   const handleSaveProviderKey = async (providerId: string, apiKey: string) => {
+    syncConnectionFromNative();
     const res = nativeBridge.saveProviderKey(providerId, apiKey);
-    if (!res.syncedLive) {
+    let syncedLive = res.syncedLive;
+    let syncErr: string | null = null;
+    if (!syncedLive) {
       try {
         await opencodeClient.connectIntegrationKey(providerId, apiKey);
-      } catch {
-        // Fallback: server restart picks up env vars from Keystore vault
+        syncedLive = true;
+      } catch (err) {
+        syncErr = (err as Error).message;
       }
     }
     setSavedProviders(nativeBridge.listSavedProviders());
-    await refreshMetadata();
-    pushToast(`Saved key for ${providerId} (${res.maskedHint})`, "success");
+    await refreshMetadata(false);
+    if (syncedLive) {
+      pushToast(`Connected ${providerId} (${res.maskedHint})`, "success");
+    } else {
+      pushToast(
+        `Saved ${providerId} key to Keystore — tap Restart server or Sync (${syncErr ?? "daemon starting"})`,
+        "caution",
+      );
+    }
   };
 
   const handleSelectWorkspaceFile = async (relPath: string) => {
@@ -824,9 +904,15 @@ export const App: React.FC = () => {
                 motionPref={motionPref}
                 onChangeMotionPref={setMotionPref}
                 serviceStatus={serviceStatus}
+                syncing={syncing}
                 onRestartServer={() => {
                   nativeBridge.restartAgentServer();
-                  pushToast("opencode server restarted", "info");
+                  setSseReconnectTick((n) => n + 1);
+                  pushToast("Restarting opencode server...", "info");
+                }}
+                onRebootstrap={() => {
+                  nativeBridge.rebootstrap();
+                  pushToast("Re-running Termux & opencode bootstrap...", "info");
                 }}
                 onToggleWakeLock={(enabled) => {
                   nativeBridge.setWakeLockEnabled(enabled);
@@ -842,10 +928,10 @@ export const App: React.FC = () => {
                 onDeleteProviderKey={(pid) => {
                   nativeBridge.deleteProviderKey(pid);
                   setSavedProviders(nativeBridge.listSavedProviders());
-                  pushToast(`Removed key for ${pid}`);
+                  pushToast(`Removed key for ${pid} and restarting agent`);
                 }}
                 logs={logs}
-                onRefreshData={() => void refreshMetadata()}
+                onRefreshData={() => void refreshMetadata(true)}
               />
             )}
           </main>

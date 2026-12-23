@@ -18,6 +18,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
 /**
@@ -49,14 +50,23 @@ class BootstrapManager(private val context: Context) {
     private val prefixDir = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
     private val stagingDir = File(TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH)
     private val homeDir = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
+    private val runtimeMarker = File(prefixDir, ".freecode-runtime-v2")
     val workspaceDir = File(homeDir, "workspace")
 
     fun isBootstrapped(): Boolean {
         val bash = File(prefixDir, "bin/bash")
         val node = File(prefixDir, "bin/node")
+        val proot = File(prefixDir, "bin/proot")
         val server = File(prefixDir, "lib/freecode-opencode/opencode-server.mjs")
+        val wasm = File(prefixDir, "lib/freecode-opencode/photon_rs_bg.wasm")
         val launcher = File(prefixDir, "bin/freecode-opencode")
-        return bash.exists() && node.exists() && server.exists() && launcher.exists()
+        return bash.exists() && node.exists() && proot.exists() && server.exists() && wasm.exists() && launcher.exists() && runtimeMarker.exists()
+    }
+
+    fun resetRuntimeMarker() {
+        runCatching { runtimeMarker.delete() }
+        runCatching { File(prefixDir, "bin/node").delete() }
+        runCatching { File(prefixDir, "bin/proot").delete() }
     }
 
     fun runBootstrap(onProgress: (ProgressState) -> Unit): Result<Unit> {
@@ -70,7 +80,7 @@ class BootstrapManager(private val context: Context) {
                 onProgress(ProgressState(StepId.EXTRACT_PREFIX, "Termux execution core installed", 40))
             }
 
-            if (!File(prefixDir, "bin/node").exists() || !File(prefixDir, "bin/proot").exists()) {
+            if (!File(prefixDir, "bin/node").exists() || !File(prefixDir, "bin/proot").exists() || !runtimeMarker.exists()) {
                 onProgress(ProgressState(StepId.PROVISION_RUNTIME, "Resolving Node.js & proot packages", 48))
                 provisionRuntimePackages { msg, pct ->
                     onProgress(ProgressState(StepId.PROVISION_RUNTIME, msg, pct))
@@ -79,6 +89,8 @@ class BootstrapManager(private val context: Context) {
 
             onProgress(ProgressState(StepId.INSTALL_OPENCODE, "Deploying opencode agent runtime", 85))
             installOpencodeRuntime()
+            verifyNodeExecutable()
+            runtimeMarker.writeText("ok\n")
 
             onProgress(ProgressState(StepId.READY, "Runtime provisioned", 100, ready = true))
             Result.success(Unit)
@@ -177,10 +189,14 @@ class BootstrapManager(private val context: Context) {
             ?: TERMUX_MIRRORS.first()
 
         onProgress("Fetching Termux $arch package index", 54)
-        val packagesText = downloadText("$mirrorBase/dists/stable/main/binary-$arch/Packages")
+        val packagesText = try {
+            downloadText("$mirrorBase/dists/stable/main/binary-$arch/Packages")
+        } catch (_: Throwable) {
+            downloadGzipText("$mirrorBase/dists/stable/main/binary-$arch/Packages.gz")
+        }
         val index = parseAptPackagesIndex(packagesText)
 
-        val rootPackages = listOf("nodejs", "proot", "ripgrep")
+        val rootPackages = listOf("ca-certificates", "nodejs", "proot", "ripgrep")
         val needed = resolvePackageClosure(rootPackages, index)
         val stagingExtract = File(prefixDir, "tmp/deb-extract").apply {
             deleteRecursively()
@@ -235,12 +251,13 @@ class BootstrapManager(private val context: Context) {
             val target = File(dst, child.name)
             if (isSymlink(child)) {
                 val linkTarget = Os.readlink(child.absolutePath)
-                if (target.exists() || isSymlink(target)) target.delete()
+                if (target.isDirectory && !isSymlink(target)) target.deleteRecursively() else target.delete()
                 Os.symlink(linkTarget, target.absolutePath)
             } else if (child.isDirectory) {
+                if (isSymlink(target) || (target.exists() && !target.isDirectory)) target.delete()
                 mergeDirectory(child, target)
             } else {
-                if (target.exists() || isSymlink(target)) target.delete()
+                if (target.isDirectory && !isSymlink(target)) target.deleteRecursively() else target.delete()
                 child.copyTo(target, overwrite = true)
                 if (child.canExecute() || dst.absolutePath.endsWith("/bin") || dst.absolutePath.contains("/libexec")) {
                     try {
@@ -329,8 +346,14 @@ class BootstrapManager(private val context: Context) {
             |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
             |export OPENCODE_DISABLE_FILEWATCHER="1"
             |export OPENCODE_DISABLE_FFF="1"
+            |if [ -f "${prefixDir.absolutePath}/etc/tls/cert.pem" ]; then
+            |  export SSL_CERT_FILE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |  export NODE_EXTRA_CA_CERTS="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |fi
             |CA_FLAG=""
-            |if "${prefixDir.absolutePath}/bin/node" --help 2>/dev/null | grep -q -- '--use-system-ca'; then
+            |if "${prefixDir.absolutePath}/bin/node" --help 2>/dev/null | grep -q -- '--use-bundled-ca'; then
+            |  CA_FLAG="--use-bundled-ca"
+            |elif [ -f "${prefixDir.absolutePath}/etc/tls/cert.pem" ] && "${prefixDir.absolutePath}/bin/node" --help 2>/dev/null | grep -q -- '--use-system-ca'; then
             |  CA_FLAG="--use-system-ca"
             |fi
             |exec "${prefixDir.absolutePath}/bin/node" ${'$'}CA_FLAG "${runtimeDir.absolutePath}/opencode-server.mjs" "$@"
@@ -423,6 +446,22 @@ class BootstrapManager(private val context: Context) {
         return map
     }
 
+    private fun verifyNodeExecutable() {
+        val nodeBin = File(prefixDir, "bin/node")
+        val pb = ProcessBuilder(nodeBin.absolutePath, "--version")
+        pb.environment()["PREFIX"] = prefixDir.absolutePath
+        pb.environment()["HOME"] = homeDir.absolutePath
+        pb.environment()["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+        pb.environment()["PATH"] = "${File(prefixDir, "bin").absolutePath}:/system/bin:/system/xbin"
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText().trim()
+        val code = proc.waitFor()
+        if (code != 0) {
+            throw IllegalStateException("Node runtime self-check failed (exit=$code): $output")
+        }
+    }
+
     private fun resolvePackageClosure(roots: List<String>, index: Map<String, AptPkg>): List<String> {
         val ordered = LinkedHashSet<String>()
         val queue = ArrayDeque(roots)
@@ -435,7 +474,8 @@ class BootstrapManager(private val context: Context) {
                 if (!ordered.contains(dep)) queue.addLast(dep)
             }
         }
-        return ordered.toList()
+        // Extract base shared libraries before root executables.
+        return ordered.toList().reversed()
     }
 
     private fun isReachable(urlStr: String): Boolean {
@@ -444,6 +484,7 @@ class BootstrapManager(private val context: Context) {
                 requestMethod = "HEAD"
                 connectTimeout = 5000
                 readTimeout = 5000
+                setRequestProperty("User-Agent", APT_USER_AGENT)
             }
             val code = conn.responseCode
             conn.disconnect()
@@ -457,6 +498,7 @@ class BootstrapManager(private val context: Context) {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 30000
+            setRequestProperty("User-Agent", APT_USER_AGENT)
         }
         try {
             if (conn.responseCode !in 200..299) {
@@ -468,10 +510,27 @@ class BootstrapManager(private val context: Context) {
         }
     }
 
+    private fun downloadGzipText(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+            setRequestProperty("User-Agent", APT_USER_AGENT)
+        }
+        try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("HTTP ${conn.responseCode} fetching $urlStr")
+            }
+            return GZIPInputStream(conn.inputStream).bufferedReader().readText()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun downloadFileWithSha256(urlStr: String, target: File, expectedSha256: String) {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 60000
+            setRequestProperty("User-Agent", APT_USER_AGENT)
         }
         try {
             if (conn.responseCode !in 200..299) {
@@ -501,9 +560,11 @@ class BootstrapManager(private val context: Context) {
 
     companion object {
         private const val TAG = "BootstrapManager"
+        private const val APT_USER_AGENT = "Debian APT-HTTP/1.3 (2.9.8)"
         private val TERMUX_MIRRORS = listOf(
             "https://packages-cf.termux.dev/apt/termux-main",
-            "https://mirror.accum.se/mirror/termux.dev/termux-main"
+            "https://mirror.accum.se/mirror/termux.dev/termux-main",
+            "https://grimler.se/termux/termux-main"
         )
     }
 }
