@@ -1,5 +1,6 @@
 import path from "node:path"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { builtinModules } from "node:module"
 import { readFile } from "node:fs/promises"
 import { build } from "../frontend/node_modules/vite/dist/node/index.js"
 import { compiledModelsSnapshotModule, bundledModelsSnapshot } from "../opencode/packages/core/script/models-snapshot"
@@ -7,6 +8,20 @@ import { compiledModelsSnapshotModule, bundledModelsSnapshot } from "../opencode
 const rootDir = path.resolve(import.meta.dirname)
 const runtimeOutDir = path.resolve(rootDir, "../app/src/main/assets/runtime")
 mkdirSync(runtimeOutDir, { recursive: true })
+
+function resolveWsEntry() {
+  const simWs = path.resolve(rootDir, "../opencode/packages/simulation/node_modules/ws/wrapper.mjs")
+  if (existsSync(simWs)) return simWs
+  const bunStore = path.resolve(rootDir, "../opencode/node_modules/.bun")
+  if (existsSync(bunStore)) {
+    const match = readdirSync(bunStore).filter((d) => d.startsWith("ws@")).sort().pop()
+    if (match) {
+      const cand = path.join(bunStore, match, "node_modules/ws/wrapper.mjs")
+      if (existsSync(cand)) return cand
+    }
+  }
+  return "ws"
+}
 
 console.log("[opencode-runtime] Compiling models.dev snapshot...")
 const snapshotModule = compiledModelsSnapshotModule(await bundledModelsSnapshot())
@@ -84,6 +99,7 @@ const buildResult = await build({
     conditions: ["node"],
     alias: [
       { find: /^virtual:opencode-app-assets$/, replacement: path.resolve(rootDir, "src/empty-assets.ts") },
+      { find: /^ws$/, replacement: resolveWsEntry() },
     ],
   },
   define: {
@@ -108,6 +124,10 @@ const buildResult = await build({
 
 writeFileSync(path.join(runtimeOutDir, "package.json"), JSON.stringify({ type: "module" }, null, 2) + "\n")
 const outputs = Array.isArray(buildResult) ? buildResult.flatMap((r) => r.output ?? []) : buildResult?.output ?? []
-const externalImports = outputs.flatMap((o) => o.imports ?? []).filter((imp) => !imp.startsWith("node:") && !imp.startsWith("./"))
-console.log("[opencode-runtime] External non-node imports in bundle:", JSON.stringify(externalImports))
+const builtinSet = new Set([...builtinModules, ...builtinModules.map((m) => m.replace(/^node:/, ""))])
+const externalImports = outputs.flatMap((o) => o.imports ?? []).filter((imp) => !builtinSet.has(imp) && !imp.startsWith("./"))
+console.log("[opencode-runtime] External non-builtin imports in bundle:", JSON.stringify(externalImports))
+if (externalImports.length > 0) {
+  throw new Error(`Unbundled third-party imports remain in opencode-server.mjs: ${externalImports.join(", ")}`)
+}
 console.log("[opencode-runtime] Built:", path.join(runtimeOutDir, "opencode-server.mjs"))
