@@ -17,6 +17,7 @@ import type {
   IntegrationInfo,
   ModelInfo,
   OpencodeEvent,
+  PendingFormInfo,
   PermissionReplyDecision,
   PermissionRequest,
   PickedAttachment,
@@ -34,6 +35,7 @@ import { SessionDrawer } from "./components/SessionDrawer";
 import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { PermissionDialog } from "./components/PermissionDialog";
+import { FormPromptDialog } from "./components/FormPromptDialog";
 import { AttachmentSheet } from "./components/AttachmentSheet";
 import { ModelPickerSheet } from "./components/ModelPickerSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
@@ -100,6 +102,8 @@ export const App: React.FC = () => {
 
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequest[]>([]);
   const [replyingPermission, setReplyingPermission] = useState(false);
+  const [pendingForms, setPendingForms] = useState<PendingFormInfo[]>([]);
+  const [submittingForm, setSubmittingForm] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [sseReconnectTick, setSseReconnectTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -256,13 +260,15 @@ export const App: React.FC = () => {
   const loadSessionMessages = useCallback(async (sessionId: string) => {
     setLoadingMessages(true);
     try {
-      const [msgs, perms, diffEntries] = await Promise.all([
+      const [msgs, perms, formsList, diffEntries] = await Promise.all([
         opencodeClient.listMessages(sessionId),
         opencodeClient.listPendingPermissions(sessionId).catch(() => [] as PermissionRequest[]),
+        opencodeClient.listPendingForms(sessionId).catch(() => [] as PendingFormInfo[]),
         opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[]),
       ]);
       setMessages(msgs);
       if (perms.length > 0) setPendingPermissions(perms);
+      if (formsList.length > 0) setPendingForms(formsList);
 
       // Merge any edit/write tool metadata diffs as fallback when git repo isn't initialized
       if (diffEntries.length > 0) {
@@ -452,6 +458,20 @@ export const App: React.FC = () => {
     if (ev.type === "permission.replied") {
       const reqId = ev.data?.requestID;
       setPendingPermissions((prev) => prev.filter((p) => p.id !== reqId));
+      return;
+    }
+
+    if (ev.type === "form.created") {
+      const f = ev.data?.form as PendingFormInfo | undefined;
+      if (f && f.id) {
+        setPendingForms((prev) => (prev.some((x) => x.id === f.id) ? prev : [...prev, f]));
+      }
+      return;
+    }
+
+    if (ev.type === "form.replied" || ev.type === "form.cancelled") {
+      const fid = ev.data?.id as string | undefined;
+      if (fid) setPendingForms((prev) => prev.filter((f) => f.id !== fid));
       return;
     }
 
@@ -732,6 +752,31 @@ export const App: React.FC = () => {
       pushToast(`Permission reply failed: ${(err as Error).message}`, "danger");
     } finally {
       setReplyingPermission(false);
+    }
+  };
+
+  const handleSubmitForm = async (form: PendingFormInfo, answer: Record<string, unknown>) => {
+    setSubmittingForm(true);
+    try {
+      await opencodeClient.replyForm(form.sessionID, form.id, answer);
+      setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+    } catch (err) {
+      pushToast(`Form reply failed: ${(err as Error).message}`, "danger");
+    } finally {
+      setSubmittingForm(false);
+    }
+  };
+
+  const handleCancelForm = async (form: PendingFormInfo) => {
+    setSubmittingForm(true);
+    try {
+      await opencodeClient.cancelForm(form.sessionID, form.id, "Cancelled by user");
+      setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+      pushToast("Cancelled prompt", "caution");
+    } catch (err) {
+      pushToast(`Cancel failed: ${(err as Error).message}`, "danger");
+    } finally {
+      setSubmittingForm(false);
     }
   };
 
@@ -1035,6 +1080,14 @@ export const App: React.FC = () => {
         request={pendingPermissions[0] ?? null}
         submitting={replyingPermission}
         onReply={(req, decision, msg) => void handleReplyPermission(req, decision, msg)}
+      />
+
+      {/* Interactive Tool Form Modal (websearch provider prompt, question tool, etc.) */}
+      <FormPromptDialog
+        form={pendingForms[0] ?? null}
+        submitting={submittingForm}
+        onSubmit={(f, ans) => void handleSubmitForm(f, ans)}
+        onCancel={(f) => void handleCancelForm(f)}
       />
 
       {/* Quick Model Picker Sheet (replaces nested Modal/BottomSheet) */}

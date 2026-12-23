@@ -8,6 +8,7 @@ import { CustomSwitch } from "../components/ui/CustomSwitch";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { ModelPickerSheet } from "../components/ModelPickerSheet";
 import { AttachmentSheet } from "../components/AttachmentSheet";
+import { FormPromptDialog } from "../components/FormPromptDialog";
 import { App } from "../App";
 
 function assertZeroNativeStockChrome(container: HTMLElement) {
@@ -223,6 +224,40 @@ describe("FREE-CODE custom UI & DOM audit", () => {
         name: "demo.txt",
         uri: "file:///storage/emulated/0/Download/demo.txt",
       }),
+    );
+  });
+
+  it("renders FormPromptDialog for websearch/question prompts with zero native chrome", () => {
+    const onSubmit = vi.fn();
+    render(
+      <FormPromptDialog
+        form={{
+          id: "frm_123",
+          sessionID: "ses_1",
+          title: "Web Search",
+          fields: [
+            {
+              key: "choice",
+              type: "string",
+              description: "Allow OpenCode to search the web?",
+              required: true,
+              options: [
+                { value: "allow", label: "Allow search via OpenCode Web Search" },
+                { value: "disable", label: "Disable web search" },
+              ],
+            },
+          ],
+        }}
+        submitting={false}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+    assertZeroNativeStockChrome(document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "frm_123" }),
+      { choice: "allow" },
     );
   });
 });

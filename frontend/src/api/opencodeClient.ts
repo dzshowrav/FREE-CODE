@@ -4,6 +4,7 @@ import type {
   IntegrationInfo,
   ModelInfo,
   OpencodeEvent,
+  PendingFormInfo,
   PermissionReplyDecision,
   PermissionRequest,
   ProviderInfo,
@@ -170,6 +171,39 @@ export class OpencodeApiClient {
         method: "POST",
         body: JSON.stringify({ decision, ...(message ? { message } : {}) }),
       },
+    );
+  }
+
+  async listPendingForms(sessionId: string): Promise<PendingFormInfo[]> {
+    const res = await this.request<{ data: PendingFormInfo[] }>(
+      `/api/session/${encodeURIComponent(sessionId)}/form`,
+      {},
+      true,
+    );
+    return res.data ?? [];
+  }
+
+  async replyForm(
+    sessionId: string,
+    formId: string,
+    answer: Record<string, unknown>,
+  ): Promise<void> {
+    await this.request<void>(
+      `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/reply`,
+      {
+        method: "POST",
+        body: JSON.stringify({ answer }),
+      },
+      true,
+    );
+  }
+
+  async cancelForm(sessionId: string, formId: string, message?: string): Promise<void> {
+    const qs = message ? `?message=${encodeURIComponent(message)}` : "";
+    await this.request<void>(
+      `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}${qs}`,
+      { method: "DELETE" },
+      true,
     );
   }
 

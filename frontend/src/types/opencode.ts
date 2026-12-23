@@ -187,6 +187,41 @@ export interface PermissionRequest {
 
 export type PermissionReplyDecision = "once" | "always" | "reject";
 
+export interface FormFieldOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface FormWhenCondition {
+  key: string;
+  op: "eq" | "neq";
+  value: string | number | boolean;
+}
+
+export interface FormFieldInfo {
+  key: string;
+  type: "string" | "number" | "integer" | "boolean" | "multiselect" | "external";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  hidden?: boolean;
+  placeholder?: string;
+  default?: unknown;
+  options?: FormFieldOption[];
+  custom?: boolean;
+  url?: string;
+  when?: FormWhenCondition[];
+}
+
+export interface PendingFormInfo {
+  id: string;
+  sessionID: string;
+  title: string;
+  metadata?: Record<string, unknown>;
+  fields: FormFieldInfo[];
+}
+
 export interface ProviderInfo {
   id: string;
   name: string;
