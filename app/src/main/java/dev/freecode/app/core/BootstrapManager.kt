@@ -332,7 +332,7 @@ class BootstrapManager(private val context: Context) {
             |if "${prefixDir.absolutePath}/bin/node" --help 2>/dev/null | grep -q -- '--use-system-ca'; then
             |  CA_FLAG="--use-system-ca"
             |fi
-            |exec "${prefixDir.absolutePath}/bin/node" $CA_FLAG "${runtimeDir.absolutePath}/opencode-server.mjs" "$@"
+            |exec "${prefixDir.absolutePath}/bin/node" ${'$'}CA_FLAG "${runtimeDir.absolutePath}/opencode-server.mjs" "$@"
             """.trimMargin() + "\n"
         )
         Os.chmod(launcher.absolutePath, 493) // 0755
