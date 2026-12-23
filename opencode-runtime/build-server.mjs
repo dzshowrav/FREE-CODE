@@ -70,23 +70,27 @@ const buildResult = await build({
             code.replace("    var domino = require('@mixmark-io/domino');", "")
           )
         }
+        if (norm.endsWith("/fff-node/dist/index.js") || norm.endsWith("/fff-node/dist/index.cjs")) {
+          return "export const FileFinder = undefined;\nexport default { FileFinder: undefined };"
+        }
         if (norm.endsWith("/ffi-rs/index.js")) {
           return [
-            "const noop = () => { throw new Error('ffi-rs unavailable on Android Bionic'); };",
+            "const noop = () => undefined;",
             "export const DataType = new Proxy({}, { get: (_t, k) => k });",
             "export const PointerType = {};",
             "export const FFITypeTag = {};",
             "export const open = noop;",
             "export const close = noop;",
-            "export const load = noop;",
-            "export const isNullPointer = noop;",
+            "export const load = () => ({});",
+            "export const define = () => ({});",
+            "export const isNullPointer = () => true;",
             "export const createPointer = noop;",
             "export const restorePointer = noop;",
             "export const unwrapPointer = noop;",
             "export const wrapPointer = noop;",
             "export const freePointer = noop;",
-            "export const funcConstructor = noop;",
-            "export default { DataType, PointerType, FFITypeTag, open, close, load, isNullPointer, createPointer, restorePointer, unwrapPointer, wrapPointer, freePointer, funcConstructor };",
+            "export const funcConstructor = () => noop;",
+            "export default { DataType, PointerType, FFITypeTag, open, close, load, define, isNullPointer, createPointer, restorePointer, unwrapPointer, wrapPointer, freePointer, funcConstructor };",
           ].join("\n")
         }
         if (norm.endsWith("/fff-node/dist/src/binary.js")) {
