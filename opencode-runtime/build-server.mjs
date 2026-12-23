@@ -1,5 +1,5 @@
 import path from "node:path"
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import { builtinModules } from "node:module"
 import { readFile } from "node:fs/promises"
 import { build } from "../frontend/node_modules/vite/dist/node/index.js"
@@ -8,6 +8,20 @@ import { compiledModelsSnapshotModule, bundledModelsSnapshot } from "../opencode
 const rootDir = path.resolve(import.meta.dirname)
 const runtimeOutDir = path.resolve(rootDir, "../app/src/main/assets/runtime")
 mkdirSync(runtimeOutDir, { recursive: true })
+
+function resolvePhotonWasm() {
+  const coreWasm = path.resolve(rootDir, "../opencode/packages/core/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm")
+  if (existsSync(coreWasm)) return coreWasm
+  const bunStore = path.resolve(rootDir, "../opencode/node_modules/.bun")
+  if (existsSync(bunStore)) {
+    const match = readdirSync(bunStore).filter((d) => d.startsWith("@silvia-odwyer+photon-node@")).sort().pop()
+    if (match) {
+      const cand = path.join(bunStore, match, "node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm")
+      if (existsSync(cand)) return cand
+    }
+  }
+  return null
+}
 
 function resolveWsEntry() {
   const simWs = path.resolve(rootDir, "../opencode/packages/simulation/node_modules/ws/wrapper.mjs")
@@ -119,7 +133,11 @@ const buildResult = await build({
           ].join("\n")
         }
         if (norm.endsWith("/packages/core/src/image/photon-wasm.node.ts")) {
-          return 'export default process.env.OPENCODE_PHOTON_WASM_PATH ?? ""'
+          return [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'export default process.env.OPENCODE_PHOTON_WASM_PATH ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "photon_rs_bg.wasm");',
+          ].join("\n")
         }
         if (norm.endsWith("/fff-node/dist/index.js") || norm.endsWith("/fff-node/dist/index.cjs")) {
           return "export const FileFinder = undefined;\nexport default { FileFinder: undefined };"
@@ -184,6 +202,11 @@ const buildResult = await build({
 })
 
 writeFileSync(path.join(runtimeOutDir, "package.json"), JSON.stringify({ type: "module" }, null, 2) + "\n")
+const photonWasmSrc = resolvePhotonWasm()
+if (!photonWasmSrc) {
+  throw new Error("Could not locate @silvia-odwyer/photon-node/photon_rs_bg.wasm")
+}
+copyFileSync(photonWasmSrc, path.join(runtimeOutDir, "photon_rs_bg.wasm"))
 const outputs = Array.isArray(buildResult) ? buildResult.flatMap((r) => r.output ?? []) : buildResult?.output ?? []
 const builtinSet = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)])
 const externalImports = outputs.flatMap((o) => o.imports ?? []).filter((imp) => !imp.startsWith("node:") && !builtinSet.has(imp) && !imp.startsWith("./"))

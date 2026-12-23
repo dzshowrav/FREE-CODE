@@ -315,6 +315,7 @@ class BootstrapManager(private val context: Context) {
         val runtimeDir = File(prefixDir, "lib/freecode-opencode").apply { mkdirs() }
         copyAsset("runtime/opencode-server.mjs", File(runtimeDir, "opencode-server.mjs"))
         copyAsset("runtime/package.json", File(runtimeDir, "package.json"))
+        copyAsset("runtime/photon_rs_bg.wasm", File(runtimeDir, "photon_rs_bg.wasm"))
 
         val binDir = File(prefixDir, "bin").apply { mkdirs() }
         val launcher = File(binDir, "freecode-opencode")
