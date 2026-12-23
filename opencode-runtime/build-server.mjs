@@ -70,6 +70,54 @@ const buildResult = await build({
             code.replace("    var domino = require('@mixmark-io/domino');", "")
           )
         }
+        if (norm.endsWith("/packages/core/src/pty/pty.node.ts")) {
+          return [
+            'import { createRequire } from "node:module";',
+            'import { spawn as cpSpawn } from "node:child_process";',
+            "let cachedPty;",
+            "function getNativePty() {",
+            "  if (cachedPty !== undefined) return cachedPty;",
+            "  try {",
+            '    cachedPty = createRequire(import.meta.url)(process.env.OPENCODE_NODE_PTY_PATH ?? "@lydell/node-pty");',
+            "  } catch {",
+            "    cachedPty = null;",
+            "  }",
+            "  return cachedPty;",
+            "}",
+            "export function spawn(file, args, opts = {}) {",
+            "  const native = getNativePty();",
+            "  if (native) {",
+            "    const proc = native.spawn(file, args, opts);",
+            "    return {",
+            "      pid: proc.pid,",
+            "      onData: (fn) => proc.onData(fn),",
+            "      onExit: (fn) => proc.onExit(fn),",
+            "      write: (d) => proc.write(d),",
+            "      resize: (c, r) => proc.resize(c, r),",
+            "      kill: (sig) => proc.kill(sig),",
+            "    };",
+            "  }",
+            '  const proc = cpSpawn(file, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });',
+            "  return {",
+            "    pid: proc.pid ?? 0,",
+            "    onData(fn) {",
+            '      const onOut = (buf) => fn(buf.toString("utf8"));',
+            '      proc.stdout?.on("data", onOut);',
+            '      proc.stderr?.on("data", onOut);',
+            '      return { dispose: () => { proc.stdout?.off("data", onOut); proc.stderr?.off("data", onOut); } };',
+            "    },",
+            "    onExit(fn) {",
+            '      const onClose = (code, signal) => fn({ exitCode: code ?? 0, signal: signal ?? undefined });',
+            '      proc.once("exit", onClose);',
+            '      return { dispose: () => proc.off("exit", onClose) };',
+            "    },",
+            "    write: (d) => { proc.stdin?.write(d); },",
+            "    resize: () => {},",
+            "    kill: (sig) => { proc.kill(sig); },",
+            "  };",
+            "}",
+          ].join("\n")
+        }
         if (norm.endsWith("/packages/core/src/image/photon-wasm.node.ts")) {
           return 'export default process.env.OPENCODE_PHOTON_WASM_PATH ?? ""'
         }
