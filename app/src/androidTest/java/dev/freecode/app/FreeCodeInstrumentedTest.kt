@@ -110,11 +110,11 @@ class FreeCodeInstrumentedTest {
                 val msgs = reqJson.optJSONArray("messages") ?: JSONArray()
                 val lastMsg = if (msgs.length() > 0) msgs.getJSONObject(msgs.length() - 1) else JSONObject()
                 val lastRole = lastMsg.optString("role", "")
-                val userTexts = StringBuilder()
+                var lastUserText = ""
                 for (i in 0 until msgs.length()) {
                     val m = msgs.getJSONObject(i)
                     if (m.optString("role") == "user") {
-                        userTexts.append(' ').append(m.opt("content")?.toString() ?: "")
+                        lastUserText = m.opt("content")?.toString() ?: ""
                     }
                 }
                 val turn = turnCounter.incrementAndGet()
@@ -127,10 +127,10 @@ class FreeCodeInstrumentedTest {
                         sseChunks += deltaChunk("chatcmpl-$turn", content = "$word ")
                     }
                     sseChunks += finishChunk("chatcmpl-$turn", "stop")
-                } else if (userTexts.toString().contains("STEP_DESTRUCTIVE")) {
+                } else if (lastUserText.contains("STEP_DESTRUCTIVE")) {
                     sseChunks += toolCallChunk("chatcmpl-$turn", callId, "shell", "{\"command\":\"rm -rf /tmp/opencode-perm-test-target\"}")
                     sseChunks += finishChunk("chatcmpl-$turn", "tool_calls")
-                } else if (userTexts.toString().contains("STEP_EDIT")) {
+                } else if (lastUserText.contains("STEP_EDIT")) {
                     sseChunks += toolCallChunk("chatcmpl-$turn", callId, "edit", "{\"path\":\"demo.txt\",\"oldString\":\"hello world\",\"newString\":\"hello free-code\"}")
                     sseChunks += finishChunk("chatcmpl-$turn", "tool_calls")
                 } else {

@@ -781,7 +781,10 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 aria-label="Settings"
-                onClick={() => setActiveTab((t) => (t === "settings" ? "chat" : "settings"))}
+                onClick={() => {
+                  setArtifactOpen(false);
+                  setActiveTab((t) => (t === "settings" ? "chat" : "settings"));
+                }}
                 className={`hidden md:inline-flex fc-tap-target fc-focus-ring items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
                   activeTab === "settings"
                     ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
@@ -886,6 +889,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              setArtifactOpen(false);
               setActiveTab("settings");
               void refreshMetadata();
             }}
