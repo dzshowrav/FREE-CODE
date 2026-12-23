@@ -4,8 +4,31 @@ import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect } from "effect"
 import { randomBytes } from "node:crypto"
-import { join } from "node:path"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { start } from "../../opencode/packages/server/src/process"
+
+declare const __OPENCODE_PKG_VERSION__: string | undefined
+
+// Enable full OpenCode capabilities (artifacts, todowrite, sqlite_fts, session_asset, subagent_join, etc.)
+if (!process.env.OPENCODE_FLAGS) {
+  process.env.OPENCODE_FLAGS = "all,todo"
+}
+
+function resolveOpencodeVersion(): string {
+  if (typeof __OPENCODE_PKG_VERSION__ === "string" && __OPENCODE_PKG_VERSION__.trim()) {
+    return __OPENCODE_PKG_VERSION__.trim()
+  }
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const pkg = JSON.parse(readFileSync(join(here, "package.json"), "utf8")) as { version?: string }
+    if (pkg.version && /^\d+\.\d+\.\d+/.test(pkg.version)) return pkg.version
+  } catch {
+    // Fallback to synchronized upstream version
+  }
+  return "2.6.7"
+}
 
 function argValue(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag)
@@ -26,11 +49,12 @@ const password =
 
 const main = Effect.gen(function* () {
   const global = yield* Global.Service
+  const opencodeVersion = resolveOpencodeVersion()
   yield* start({
     app: {
-      name: process.env.OPENCODE_CLIENT ?? "free-code-android",
-      version: "1.0.0",
-      channel: "release",
+      name: process.env.OPENCODE_CLIENT ?? "cli",
+      version: opencodeVersion,
+      channel: process.env.OPENCODE_CHANNEL ?? "latest",
     },
     hostname,
     port,
@@ -47,12 +71,12 @@ const main = Effect.gen(function* () {
     config: {
       directory: process.env.OPENCODE_CONFIG_DIR,
       project: !truthy(process.env.OPENCODE_DISABLE_PROJECT_CONFIG),
-      claude: false,
+      claude: true,
       file: process.env.OPENCODE_CONFIG,
       content: process.env.OPENCODE_CONFIG_CONTENT,
     },
     instructions: {
-      claude: false,
+      claude: true,
     },
     fs: {
       filewatcher: false,

@@ -70,18 +70,41 @@ export interface ServerInfoResponse {
   paths: { tmp: string };
 }
 
+export interface TokenUsageInfo {
+  input: number;
+  output: number;
+  reasoning: number;
+  cache: {
+    read: number;
+    write: number;
+  };
+}
+
+export interface SessionRevertInfo {
+  messageID: string;
+  snapshot?: string;
+  diff?: string;
+}
+
 export interface SessionInfo {
   id: string;
+  parentID?: string;
   projectID: string;
   title?: string;
   agent?: string;
   model?: { id: string; providerID: string; variant?: string };
+  cost?: number;
+  tokens?: TokenUsageInfo;
+  outcome?: "succeeded" | "failed" | "interrupted";
   archived?: boolean;
+  revert?: SessionRevertInfo;
   time: {
     created: number;
     updated: number;
     busy?: number;
     idle?: number;
+    viewed?: number;
+    archived?: number;
   };
   location: {
     directory: string;
@@ -90,6 +113,11 @@ export interface SessionInfo {
 }
 
 export type ToolStatus = "streaming" | "running" | "completed" | "error";
+
+export interface TodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed" | "cancelled";
+}
 
 export interface FileDiffInfo {
   file: string;
@@ -106,12 +134,15 @@ export interface ToolPart {
   state: {
     status: ToolStatus;
     input?: unknown;
+    output?: unknown;
     content?: Array<{ type: string; text?: string }>;
     metadata?: {
       status?: string;
       exit?: number;
       truncated?: boolean;
       files?: FileDiffInfo[];
+      todos?: TodoItem[];
+      sessionID?: string;
       [key: string]: unknown;
     };
     error?: { type: string; message?: string };
@@ -131,6 +162,7 @@ export interface TextPart {
 export interface ReasoningPart {
   type: "reasoning";
   text: string;
+  time?: { created?: number; completed?: number };
 }
 
 export type AssistantPart = ToolPart | TextPart | ReasoningPart;
@@ -148,6 +180,8 @@ export interface UserMessage {
     description?: string;
     source?: { type: string; uri?: string };
   }>;
+  agents?: Array<{ name: string }>;
+  skills?: Array<{ id: string }>;
   time: { created: number };
 }
 
@@ -155,21 +189,42 @@ export interface AssistantMessage {
   id: string;
   type: "assistant";
   agent: string;
-  model: { id: string; providerID: string };
+  model: { id: string; providerID: string; variant?: string };
   content: AssistantPart[];
   finish?: string;
+  cost?: number;
+  tokens?: TokenUsageInfo;
   error?: { type: string; message?: string };
   time: { created: number; firstToken?: number; streamed?: number; completed?: number };
 }
 
 export interface SystemOrMarkerMessage {
   id: string;
-  type: "idle" | "system" | "synthetic" | "shell" | "compaction" | "agent-switched" | "model-switched" | "location-switched" | "skill";
+  type:
+    | "idle"
+    | "system"
+    | "synthetic"
+    | "shell"
+    | "compaction"
+    | "agent-switched"
+    | "model-switched"
+    | "location-switched"
+    | "skill";
   text?: string;
   description?: string;
   command?: string;
+  status?: string;
+  exit?: number;
+  output?: { text?: string } | string;
+  agent?: string;
+  model?: { id: string; providerID: string; variant?: string };
+  skill?: string;
+  name?: string;
+  summary?: string;
+  cost?: number;
+  tokens?: TokenUsageInfo;
   outcome?: string;
-  time: { created: number };
+  time: { created: number; completed?: number };
 }
 
 export type SessionMessage = UserMessage | AssistantMessage | SystemOrMarkerMessage;
@@ -237,6 +292,11 @@ export interface ModelInfo {
   type?: string;
   status: string;
   enabled: boolean;
+  variants?: Array<{ id: string }>;
+  experimental?: {
+    defaultVariant?: string;
+    promotion?: { factor: number; until: string };
+  };
   limit: { context: number; input?: number; output: number };
 }
 
@@ -252,6 +312,155 @@ export interface FsEntry {
   path: string;
   type: "file" | "directory" | "symlink";
   size?: number;
+}
+
+export interface CommandInfo {
+  name: string;
+  description?: string;
+}
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  description?: string;
+  mode: "subagent" | "primary" | "all";
+  hidden: boolean;
+  color?: string;
+  model?: { id: string; providerID: string; variant?: string };
+}
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description?: string;
+  autoinvoke?: boolean;
+  path: string;
+  content: string;
+}
+
+export type McpServerStatus =
+  | { status: "connected" }
+  | { status: "pending" }
+  | { status: "disabled" }
+  | { status: "failed"; error: string }
+  | { status: "needs_auth"; error: string };
+
+export interface McpServerInfo {
+  name: string;
+  status: McpServerStatus;
+  title?: string;
+  integrationID?: string;
+}
+
+export interface McpResourceCatalog {
+  resources: Array<{
+    server: string;
+    name: string;
+    uri: string;
+    description?: string;
+    mimeType?: string;
+  }>;
+  templates: Array<{
+    server: string;
+    name: string;
+    uriTemplate: string;
+    description?: string;
+    mimeType?: string;
+  }>;
+}
+
+export type McpServerConfigInput =
+  | {
+      type: "local";
+      command: string[];
+      cwd?: string;
+      environment?: Record<string, string>;
+      disabled?: boolean;
+    }
+  | {
+      type: "remote";
+      url: string;
+      headers?: Record<string, string>;
+      disabled?: boolean;
+    };
+
+export interface PluginInfo {
+  id?: string;
+  source:
+    | { type: "builtin" }
+    | { type: "package"; target: string; version?: string; outdated?: true; updating?: true }
+    | { type: "local"; path: string }
+    | { type: "sdk" };
+  features: {
+    server?: true;
+    tui?: true;
+    rpc?: true;
+    gui?: true;
+  };
+  state: { status: "active" } | { status: "failed"; error: string; ref?: string };
+}
+
+export interface ArtifactInfo {
+  id: string;
+  provider: string;
+  sessionID?: string;
+  title: string;
+  entry: string;
+  url: string;
+  visibility?: "local" | "private" | "public";
+  time: { created: number; updated: number };
+}
+
+export interface ArtifactContent {
+  info: ArtifactInfo;
+  files: Record<string, string>;
+  omitted: Record<string, number>;
+  source: "live" | "snapshot";
+}
+
+export interface ContextUsageBucket {
+  id: string;
+  tokens: number;
+  count: number;
+  items: Array<{ id: string; label: string; tokens: number; chars: number }>;
+}
+
+export interface ContextUsageInfo {
+  sessionID: string;
+  throughSeq: number;
+  compacted: boolean;
+  compactionCount: number;
+  estimatedTotal: number;
+  window: {
+    measured: number;
+    limit: number;
+    compactionTrigger?: number;
+    reserve?: number;
+    lastOutput: number;
+    lastReasoning: number;
+    model?: { id: string; providerID: string; variant?: string };
+  };
+  cache: {
+    last: { input: number; cacheRead: number; cacheWrite: number };
+    session: { input: number; cacheRead: number; cacheWrite: number };
+    misses: number;
+  };
+  buckets: ContextUsageBucket[];
+}
+
+export interface UsageLimitsInfo {
+  workspace: { id: string; name?: string; usageURL: string };
+  go?: {
+    rolling: { percent: number; limited: boolean; resetsAt: number };
+    weekly: { percent: number; limited: boolean; resetsAt: number };
+    monthly: { percent: number; limited: boolean; resetsAt: number };
+  };
+  budgets: Array<{
+    id: string;
+    limit: number;
+    spent: number;
+    resetsAt: number;
+  }>;
 }
 
 export interface OpencodeEvent {

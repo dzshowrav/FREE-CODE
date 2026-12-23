@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { MessageSquarePlus, RefreshCw, Search, Settings, Terminal } from "lucide-react";
-import type { SessionInfo } from "../types/opencode";
+import { BookOpen, Bot, Gauge, Layers, MessageSquarePlus, RefreshCw, Search, Server, Settings, Terminal } from "lucide-react";
+import type { SessionInfo } from "../../types/opencode";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -11,6 +11,8 @@ interface CommandPaletteProps {
   onOpenSettings: () => void;
   onOpenFiles: () => void;
   onRestartServer: () => void;
+  onOpenHub?: (tab: "mcp" | "skills" | "plugins" | "agents") => void;
+  onOpenUsage?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -22,9 +24,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSettings,
   onOpenFiles,
   onRestartServer,
+  onOpenHub,
+  onOpenUsage,
 }) => {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) {
@@ -33,14 +39,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
     const timer = setTimeout(() => inputRef.current?.focus(), 30);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const actions = useMemo(
     () => [
@@ -56,14 +62,72 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: "open-files",
-        label: "Open workspace & diffs panel",
-        meta: "Inspect edits and files",
+        label: "Open artifacts, diffs & workspace",
+        meta: "HTML previews, diffs & files",
         icon: <Terminal className="w-4 h-4 text-[var(--fc-text-secondary)]" />,
         run: () => {
           onOpenFiles();
           onClose();
         },
       },
+      ...(onOpenHub
+        ? [
+            {
+              id: "open-mcp",
+              label: "Manage MCP servers (/mcps)",
+              meta: "Stdio & remote SSE/HTTP tools",
+              icon: <Server className="w-4 h-4 text-[var(--fc-accent)]" />,
+              run: () => {
+                onOpenHub("mcp");
+                onClose();
+              },
+            },
+            {
+              id: "open-skills",
+              label: "Browse & activate Skills (/skills)",
+              meta: "SKILL.md workflows",
+              icon: <BookOpen className="w-4 h-4 text-[var(--fc-caution)]" />,
+              run: () => {
+                onOpenHub("skills");
+                onClose();
+              },
+            },
+            {
+              id: "open-plugins",
+              label: "Manage Plugins (/plugins)",
+              meta: "Extensions & updates",
+              icon: <Layers className="w-4 h-4 text-[var(--fc-text-secondary)]" />,
+              run: () => {
+                onOpenHub("plugins");
+                onClose();
+              },
+            },
+            {
+              id: "open-agents",
+              label: "Switch Agents & Subagents (/agents)",
+              meta: "Build, Plan & child runners",
+              icon: <Bot className="w-4 h-4 text-[var(--fc-accent)]" />,
+              run: () => {
+                onOpenHub("agents");
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenUsage
+        ? [
+            {
+              id: "open-usage",
+              label: "Inspect Tokens & Context HUD (/usage)",
+              meta: "Window, cache & cost breakdown",
+              icon: <Gauge className="w-4 h-4 text-[var(--fc-accent)]" />,
+              run: () => {
+                onOpenUsage();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: "open-settings",
         label: "Open settings & providers",

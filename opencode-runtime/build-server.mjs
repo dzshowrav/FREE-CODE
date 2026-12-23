@@ -8,6 +8,8 @@ import { compiledModelsSnapshotModule, bundledModelsSnapshot } from "../opencode
 const rootDir = path.resolve(import.meta.dirname)
 const runtimeOutDir = path.resolve(rootDir, "../app/src/main/assets/runtime")
 mkdirSync(runtimeOutDir, { recursive: true })
+const opencodePkg = JSON.parse(await readFile(path.resolve(rootDir, "../opencode/package.json"), "utf8"))
+const opencodeVersion = opencodePkg.version || "2.6.7"
 
 function resolvePhotonWasm() {
   const coreWasm = path.resolve(rootDir, "../opencode/packages/core/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm")
@@ -177,6 +179,7 @@ const buildResult = await build({
   },
   define: {
     "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
+    "__OPENCODE_PKG_VERSION__": JSON.stringify(opencodeVersion),
   },
   ssr: { noExternal: true },
   build: {

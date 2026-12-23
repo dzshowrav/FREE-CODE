@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle, HardDrive, ShieldCheck } from "lucide-react";
+import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle, HardDrive, ShieldCheck, Layers, BookOpen, Plug, Bot } from "lucide-react";
 import type {
   IntegrationInfo,
   ModelInfo,
@@ -34,6 +34,11 @@ interface SettingsScreenProps {
   onDeleteProviderKey: (providerId: string) => void;
   logs: string[];
   onRefreshData: () => void;
+  onOpenHub?: (tab: "mcp" | "skills" | "plugins" | "agents") => void;
+  mcpCount?: number;
+  skillCount?: number;
+  pluginCount?: number;
+  agentCount?: number;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
@@ -58,6 +63,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onDeleteProviderKey,
   logs,
   onRefreshData,
+  onOpenHub,
+  mcpCount = 0,
+  skillCount = 0,
+  pluginCount = 0,
+  agentCount = 0,
 }) => {
   const [selectedProviderId, setSelectedProviderId] = useState("anthropic");
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -371,6 +381,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </button>
           )}
         </section>
+
+        {/* Capabilities Hub (MCP, Skills, Plugins, Agents) */}
+        {onOpenHub && (
+          <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[var(--fc-accent)]" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
+                OpenCode Capabilities Hub
+              </h2>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                { tab: "mcp" as const, label: "MCP Servers", count: mcpCount, Icon: Server },
+                { tab: "skills" as const, label: "Skills", count: skillCount, Icon: BookOpen },
+                { tab: "plugins" as const, label: "Plugins", count: pluginCount, Icon: Plug },
+                { tab: "agents" as const, label: "Agents", count: agentCount, Icon: Bot },
+              ].map(({ tab, label, count, Icon }) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => onOpenHub(tab)}
+                  className="fc-tap-target fc-focus-ring flex flex-col items-start gap-1 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] hover:border-[var(--fc-accent)]/45 text-left"
+                >
+                  <Icon className="w-4 h-4 text-[var(--fc-accent)]" />
+                  <div className="text-[13px] font-medium text-[var(--fc-text-primary)]">{label}</div>
+                  <div className="text-[11px] fc-mono text-[var(--fc-text-muted)]">{count} loaded</div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Appearance & Motion */}
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-4">

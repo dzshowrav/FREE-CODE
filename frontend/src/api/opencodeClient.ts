@@ -1,16 +1,27 @@
 import type {
+  AgentInfo,
+  ArtifactContent,
+  ArtifactInfo,
+  CommandInfo,
+  ContextUsageInfo,
   FileDiffInfo,
   FsEntry,
   IntegrationInfo,
+  McpResourceCatalog,
+  McpServerConfigInput,
+  McpServerInfo,
   ModelInfo,
   OpencodeEvent,
   PendingFormInfo,
   PermissionReplyDecision,
   PermissionRequest,
+  PluginInfo,
   ProviderInfo,
   ServerInfoResponse,
   SessionInfo,
   SessionMessage,
+  SkillInfo,
+  UsageLimitsInfo,
 } from "../types/opencode";
 
 export class OpencodeApiClient {
@@ -26,6 +37,14 @@ export class OpencodeApiClient {
 
   getWorkspaceDir(): string {
     return this.workspaceDir;
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
+  getAuthHeader(): string {
+    return this.authHeader;
   }
 
   private async request<T>(path: string, init: RequestInit = {}, includeLocation = false): Promise<T> {
@@ -62,21 +81,26 @@ export class OpencodeApiClient {
   }
 
   async listSessions(search?: string): Promise<SessionInfo[]> {
-    const qs = new URLSearchParams({ limit: "50", archived: "false" });
+    const qs = new URLSearchParams({ limit: "80", archived: "false" });
     if (search && search.trim()) qs.set("search", search.trim());
     const res = await this.request<{ data: SessionInfo[] }>(`/api/session?${qs.toString()}`);
     return res.data ?? [];
   }
 
+  async getSession(sessionId: string): Promise<SessionInfo> {
+    const res = await this.request<{ data: SessionInfo }>(`/api/session/${encodeURIComponent(sessionId)}`);
+    return res.data;
+  }
+
   async createSession(input?: {
     title?: string;
-    model?: { id: string; providerID: string };
+    model?: { id: string; providerID: string; variant?: string };
+    agent?: string;
   }): Promise<SessionInfo> {
-    // Include safety permission rules on creation so destructive shell patterns always trigger
-    // our custom PermissionDialog even when the default Build agent allows general tools.
     const payload = {
       title: input?.title,
       model: input?.model,
+      agent: input?.agent,
       location: this.workspaceDir ? { directory: this.workspaceDir } : undefined,
       permissions: [
         { action: "shell", resource: "rm *", effect: "ask" },
@@ -106,16 +130,37 @@ export class OpencodeApiClient {
     });
   }
 
-  async switchSessionModel(sessionId: string, model: { id: string; providerID: string }): Promise<void> {
+  async forkSession(sessionId: string, beforeMessageId?: string): Promise<SessionInfo> {
+    const res = await this.request<{ data: SessionInfo }>(
+      `/api/session/${encodeURIComponent(sessionId)}/fork`,
+      {
+        method: "POST",
+        body: JSON.stringify(beforeMessageId ? { before: beforeMessageId } : {}),
+      },
+    );
+    return res.data;
+  }
+
+  async switchSessionModel(
+    sessionId: string,
+    model: { id: string; providerID: string; variant?: string },
+  ): Promise<void> {
     await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/model`, {
       method: "POST",
       body: JSON.stringify({ model }),
     });
   }
 
+  async switchSessionAgent(sessionId: string, agent: string): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/agent`, {
+      method: "POST",
+      body: JSON.stringify({ agent }),
+    });
+  }
+
   async listMessages(sessionId: string): Promise<SessionMessage[]> {
     const res = await this.request<{ data: SessionMessage[] }>(
-      `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`,
+      `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=300`,
     );
     return res.data ?? [];
   }
@@ -129,20 +174,133 @@ export class OpencodeApiClient {
       description?: string;
       source?: { type: "uri"; uri: string } | { type: "inline" };
     }>,
+    options?: {
+      agents?: Array<{ name: string; mention?: { start: number; end: number; text: string } }>;
+      skills?: Array<{ id: string; mention?: { start: number; end: number; text: string } }>;
+    },
   ): Promise<void> {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",
       body: JSON.stringify({
         text,
         ...(files && files.length > 0 ? { files } : {}),
+        ...(options?.agents && options.agents.length > 0 ? { agents: options.agents } : {}),
+        ...(options?.skills && options.skills.length > 0 ? { skills: options.skills } : {}),
       }),
     });
+  }
+
+  async runSessionCommand(
+    sessionId: string,
+    name: string,
+    text = "",
+    files?: Array<{
+      uri: string;
+      name?: string;
+      description?: string;
+      source?: { type: "uri"; uri: string } | { type: "inline" };
+    }>,
+  ): Promise<void> {
+    await this.request<void>(
+      `/api/session/${encodeURIComponent(sessionId)}/command`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          text,
+          ...(files && files.length > 0 ? { files } : {}),
+        }),
+      },
+      true,
+    );
+  }
+
+  async activateSessionSkill(sessionId: string, skillId: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/skill`,
+      {
+        method: "POST",
+        body: JSON.stringify({ id: skillId, resume: true }),
+      },
+      true,
+    );
+  }
+
+  async runSessionShell(sessionId: string, command: string): Promise<void> {
+    await this.request<void>(
+      `/api/session/${encodeURIComponent(sessionId)}/shell`,
+      {
+        method: "POST",
+        body: JSON.stringify({ command }),
+      },
+      true,
+    );
+  }
+
+  async compactSession(sessionId: string): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/compact`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  async stageSessionRevert(sessionId: string, messageId: string, files = true): Promise<void> {
+    await this.request(
+      `/api/session/${encodeURIComponent(sessionId)}/revert/stage`,
+      {
+        method: "POST",
+        body: JSON.stringify({ messageID: messageId, files }),
+      },
+      true,
+    );
+  }
+
+  async clearSessionRevert(sessionId: string): Promise<void> {
+    await this.request(
+      `/api/session/${encodeURIComponent(sessionId)}/revert`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async commitSessionRevert(sessionId: string): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/revert/commit`, {
+      method: "POST",
+    });
+  }
+
+  async exportSession(sessionId: string): Promise<unknown> {
+    return this.request(`/api/experimental/session/${encodeURIComponent(sessionId)}/export`);
   }
 
   async interruptSession(sessionId: string): Promise<void> {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
       method: "POST",
     });
+  }
+
+  async getSessionContextUsage(sessionId: string): Promise<ContextUsageInfo | null> {
+    try {
+      const res = await this.request<{ data: ContextUsageInfo }>(
+        `/api/experimental/session/${encodeURIComponent(sessionId)}/context/usage?topItems=12`,
+      );
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async getUsageLimits(): Promise<UsageLimitsInfo | null> {
+    try {
+      const res = await this.request<{ data: UsageLimitsInfo | null }>(
+        "/api/experimental/usage/limits",
+        {},
+        true,
+      );
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async listSessionDiffs(sessionId: string): Promise<FileDiffInfo[]> {
@@ -223,15 +381,187 @@ export class OpencodeApiClient {
   }
 
   async connectIntegrationKey(integrationId: string, key: string, label = "FREE-CODE"): Promise<void> {
-    await this.request<void>(`/api/integration/${encodeURIComponent(integrationId)}/connect/key`, {
-      method: "POST",
-      body: JSON.stringify({ key, label }),
-    }, true);
+    await this.request<void>(
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/key`,
+      {
+        method: "POST",
+        body: JSON.stringify({ key, label }),
+      },
+      true,
+    );
+  }
+
+  // Agents
+  async listAgents(): Promise<AgentInfo[]> {
+    const res = await this.request<{ data: AgentInfo[] }>("/api/agent", {}, true);
+    return res.data ?? [];
+  }
+
+  // Commands
+  async listCommands(): Promise<CommandInfo[]> {
+    const res = await this.request<{ data: CommandInfo[] }>("/api/command", {}, true);
+    return res.data ?? [];
+  }
+
+  // Skills
+  async listSkills(): Promise<SkillInfo[]> {
+    const res = await this.request<{ data: SkillInfo[] }>("/api/skill", {}, true);
+    return res.data ?? [];
+  }
+
+  async readSkillFile(skillId: string, relativePath: string): Promise<string> {
+    const clean = relativePath.replace(/^\/+/, "");
+    return this.request<string>(
+      `/api/experimental/skill/${encodeURIComponent(skillId)}/file/${clean}`,
+      {},
+      true,
+    );
+  }
+
+  // MCP
+  async listMcpServers(): Promise<McpServerInfo[]> {
+    const res = await this.request<{ data: McpServerInfo[] }>("/api/mcp", {}, true);
+    return res.data ?? [];
+  }
+
+  async addMcpServer(server: string, config: McpServerConfigInput): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/mcp/${encodeURIComponent(server)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ config }),
+      },
+      true,
+    );
+  }
+
+  async removeMcpServer(server: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/mcp/${encodeURIComponent(server)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async connectMcpServer(server: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/connect`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async disconnectMcpServer(server: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/disconnect`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async listMcpResources(): Promise<McpResourceCatalog> {
+    const res = await this.request<{ data: McpResourceCatalog }>("/api/mcp/resource", {}, true);
+    return res.data ?? { resources: [], templates: [] };
+  }
+
+  // Plugins
+  async listPlugins(): Promise<PluginInfo[]> {
+    const res = await this.request<{ data: PluginInfo[] }>("/api/plugin", {}, true);
+    return res.data ?? [];
+  }
+
+  async checkPluginUpdates(target?: string): Promise<PluginInfo[]> {
+    const res = await this.request<{ data: PluginInfo[] }>(
+      "/api/plugin/check",
+      {
+        method: "POST",
+        body: JSON.stringify(target ? { target } : {}),
+      },
+      true,
+    );
+    return res.data ?? [];
+  }
+
+  async updatePlugins(targets: string[]): Promise<void> {
+    await this.request<void>(
+      "/api/plugin/update",
+      {
+        method: "POST",
+        body: JSON.stringify({ targets }),
+      },
+      true,
+    );
+  }
+
+  async getConfig(): Promise<Array<{ type: string; path?: string; info: Record<string, unknown> }>> {
+    return this.request("/api/config", {}, true);
+  }
+
+  async patchConfig(patch: Record<string, unknown>): Promise<void> {
+    await this.request<void>(
+      "/api/experimental/config",
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+      true,
+    );
+  }
+
+  // Artifacts
+  async listArtifacts(sessionId?: string): Promise<ArtifactInfo[]> {
+    const qs = sessionId ? `?sessionID=${encodeURIComponent(sessionId)}` : "";
+    const res = await this.request<{ data: ArtifactInfo[] }>(
+      `/api/experimental/artifacts${qs}`,
+      {},
+      true,
+    );
+    return res.data ?? [];
+  }
+
+  async createArtifact(input: {
+    title: string;
+    files: Record<string, string>;
+    entry?: string;
+    sessionID?: string;
+  }): Promise<ArtifactInfo> {
+    const res = await this.request<{ data: ArtifactInfo }>(
+      "/api/experimental/artifacts",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      true,
+    );
+    return res.data;
+  }
+
+  async getArtifact(artifactId: string): Promise<ArtifactContent> {
+    const res = await this.request<{ data: ArtifactContent }>(
+      `/api/experimental/artifacts/${encodeURIComponent(artifactId)}`,
+      {},
+      true,
+    );
+    return res.data;
+  }
+
+  async deleteArtifact(artifactId: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: "DELETE" },
+      true,
+    );
   }
 
   async listFiles(dirPath?: string): Promise<FsEntry[]> {
     const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : "";
     const res = await this.request<{ data: FsEntry[] }>(`/api/fs/list${qs}`, {}, true);
+    return res.data ?? [];
+  }
+
+  async findFiles(query: string, limit = 60): Promise<FsEntry[]> {
+    const qs = new URLSearchParams({ query, limit: String(limit) });
+    const res = await this.request<{ data: FsEntry[] }>(`/api/fs/find?${qs.toString()}`, {}, true);
     return res.data ?? [];
   }
 

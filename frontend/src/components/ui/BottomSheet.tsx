@@ -18,31 +18,37 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   children,
 }) => {
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     const prevFocus = document.activeElement as HTMLElement | null;
-    sheetRef.current?.focus();
+    if (sheetRef.current && !sheetRef.current.contains(document.activeElement)) {
+      sheetRef.current.focus();
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      prevFocus?.focus?.();
+      if (prevFocus && prevFocus.isConnected && !prevFocus.closest("[role='dialog']")) {
+        prevFocus.focus?.();
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   const content = (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--fc-bg-scrim)] backdrop-blur-[2px]"
-      onClick={onClose}
+      onClick={() => onCloseRef.current()}
     >
       <div
         ref={sheetRef}
@@ -65,7 +71,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
           <button
             type="button"
             aria-label="Close sheet"
-            onClick={onClose}
+            onClick={() => onCloseRef.current()}
             className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
           >
             <X className="w-5 h-5" />

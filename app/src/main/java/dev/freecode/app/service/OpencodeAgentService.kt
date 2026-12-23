@@ -247,7 +247,9 @@ class OpencodeAgentService : Service() {
             env["XDG_STATE_HOME"] = File(home, ".local/state").apply { mkdirs() }.absolutePath
             env["OPENCODE_DISABLE_FILEWATCHER"] = "1"
             env["OPENCODE_DISABLE_FFF"] = "1"
-            env["OPENCODE_CLIENT"] = "free-code-android"
+            env["OPENCODE_CLIENT"] = "cli"
+            env["OPENCODE_CHANNEL"] = "latest"
+            env["OPENCODE_FLAGS"] = "all,todo"
             env["OPENCODE_PASSWORD"] = vault.getOrCreateServerPassword()
 
             // Inject stored provider API keys directly into child process env only (never logged).

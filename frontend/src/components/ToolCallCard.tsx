@@ -1,10 +1,25 @@
 import React, { useState } from "react";
-import { ChevronRight, FileText, Search, Terminal, Wrench, CheckCircle2, AlertCircle, Loader2, GitCompare } from "lucide-react";
+import {
+  AlertCircle,
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  ChevronRight,
+  FileText,
+  GitCompare,
+  ListChecks,
+  Loader2,
+  Search,
+  Sparkles,
+  Terminal,
+  Wrench,
+} from "lucide-react";
 import type { ToolPart } from "../types/opencode";
 
 interface ToolCallCardProps {
   tool: ToolPart;
   onInspectDiff?: () => void;
+  onOpenSubagent?: (sessionId: string) => void;
 }
 
 function toolMeta(name: string) {
@@ -18,24 +33,52 @@ function toolMeta(name: string) {
   if (lower === "read" || lower === "write" || lower === "edit" || lower === "patch") {
     return { Icon: FileText, kind: "file" };
   }
+  if (lower === "subagent") {
+    return { Icon: Bot, kind: "subagent" };
+  }
+  if (lower === "todowrite") {
+    return { Icon: ListChecks, kind: "todo" };
+  }
+  if (lower.includes("artifact")) {
+    return { Icon: Sparkles, kind: "artifact" };
+  }
+  if (lower.includes("skill")) {
+    return { Icon: BookOpen, kind: "skill" };
+  }
   return { Icon: Wrench, kind: "tool" };
 }
 
 function summarizeTool(tool: ToolPart): string {
   const input = (tool.state.input ?? {}) as Record<string, unknown>;
+  if (typeof input.description === "string") return input.description;
   if (typeof input.command === "string") return input.command;
   if (typeof input.path === "string") return input.path;
   if (typeof input.pattern === "string") return input.pattern;
   if (typeof input.query === "string") return input.query;
+  if (typeof input.title === "string") return input.title;
+  if (tool.name.toLowerCase() === "todowrite" && Array.isArray(input.todos)) {
+    const done = input.todos.filter((t: any) => t?.status === "completed").length;
+    return `${done}/${input.todos.length} tasks completed`;
+  }
   return tool.name;
 }
 
-export const ToolCallCard: React.FC<ToolCallCardProps> = ({ tool, onInspectDiff }) => {
+export const ToolCallCard: React.FC<ToolCallCardProps> = ({
+  tool,
+  onInspectDiff,
+  onOpenSubagent,
+}) => {
   const [expanded, setExpanded] = useState(false);
   const { Icon } = toolMeta(tool.name);
   const status = tool.state.status;
   const summary = summarizeTool(tool);
   const hasDiff = Array.isArray(tool.state.metadata?.files) && tool.state.metadata.files.length > 0;
+
+  const subagentSessionId =
+    tool.name.toLowerCase() === "subagent"
+      ? (tool.state.metadata?.sessionID as string | undefined) ||
+        ((tool.state.output as { sessionID?: string } | undefined)?.sessionID)
+      : undefined;
 
   const outputText = (tool.state.content ?? [])
     .map((c) => c.text)
@@ -87,6 +130,17 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ tool, onInspectDiff 
           >
             <GitCompare className="w-3.5 h-3.5" />
             <span>Diff</span>
+          </button>
+        )}
+
+        {subagentSessionId && onOpenSubagent && (
+          <button
+            type="button"
+            onClick={() => onOpenSubagent(subagentSessionId)}
+            className="fc-tap-target fc-focus-ring px-3 py-2 border-l border-[var(--fc-border-subtle)] text-[12px] font-medium text-[var(--fc-accent)] hover:bg-[var(--fc-bg-hover)] inline-flex items-center gap-1 shrink-0"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Inspect</span>
           </button>
         )}
       </div>

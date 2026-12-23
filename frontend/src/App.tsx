@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Command,
   FolderGit2,
+  Layers,
   Menu,
   MessageSquare,
   PanelLeftOpen,
@@ -10,34 +11,49 @@ import {
 import { opencodeClient } from "./api/opencodeClient";
 import { nativeBridge } from "./bridge/nativeBridge";
 import type {
+  AgentInfo,
+  ArtifactContent,
+  ArtifactInfo,
   AssistantMessage,
   BootstrapState,
+  CommandInfo,
+  ContextUsageInfo,
   FileDiffInfo,
   FsEntry,
   IntegrationInfo,
+  McpResourceCatalog,
+  McpServerConfigInput,
+  McpServerInfo,
   ModelInfo,
   OpencodeEvent,
   PendingFormInfo,
   PermissionReplyDecision,
   PermissionRequest,
   PickedAttachment,
+  PluginInfo,
   ProviderInfo,
   SavedProviderSummary,
   ServiceStatusInfo,
   SessionInfo,
   SessionMessage,
+  SkillInfo,
   StorageStatusInfo,
+  TokenUsageInfo,
   ToolPart,
+  UsageLimitsInfo,
 } from "./types/opencode";
 import { BootstrapSplash } from "./components/BootstrapSplash";
 import { ChatThread } from "./components/ChatThread";
 import { SessionDrawer } from "./components/SessionDrawer";
-import { ArtifactPanel } from "./components/ArtifactPanel";
+import { ArtifactPanel, type LocalPreviewArtifact } from "./components/ArtifactPanel";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { PermissionDialog } from "./components/PermissionDialog";
 import { FormPromptDialog } from "./components/FormPromptDialog";
 import { AttachmentSheet } from "./components/AttachmentSheet";
 import { ModelPickerSheet } from "./components/ModelPickerSheet";
+import { ContextUsageModal } from "./components/ContextUsageModal";
+import { WorkspaceHubModal, type HubTab } from "./components/WorkspaceHubModal";
+import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { Tooltip } from "./components/ui/Tooltip";
@@ -70,9 +86,13 @@ export const App: React.FC = () => {
     () => localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED) === "true",
   );
   const [artifactOpen, setArtifactOpen] = useState(false);
+  const [artifactInitialTab, setArtifactInitialTab] = useState<"artifacts" | "diffs" | "files">("artifacts");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [contextModalOpen, setContextModalOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<HubTab>("mcp");
   const [storageStatus, setStorageStatus] = useState<StorageStatusInfo>(() => nativeBridge.getStorageStatus());
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -83,21 +103,39 @@ export const App: React.FC = () => {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [runningSessions, setRunningSessions] = useState<Set<string>>(() => new Set());
   const [attachments, setAttachments] = useState<PickedAttachment[]>([]);
+  const [externalDraftInsert, setExternalDraftInsert] = useState<string | undefined>(undefined);
 
+  // Workspace, diffs & artifacts
   const [diffs, setDiffs] = useState<FileDiffInfo[]>([]);
   const [files, setFiles] = useState<FsEntry[]>([]);
+  const [currentBrowseDir, setCurrentBrowseDir] = useState("");
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [selectedFileContent, setSelectedFileContent] = useState<string | null>(null);
+  const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
+  const [activeArtifact, setActiveArtifact] = useState<ArtifactContent | null>(null);
+  const [localPreview, setLocalPreview] = useState<LocalPreviewArtifact | null>(null);
 
+  // Models, Providers, Agents, Commands, Skills, MCP, Plugins, Usage
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationInfo[]>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [serverCommands, setServerCommands] = useState<CommandInfo[]>([]);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([]);
+  const [mcpResources, setMcpResources] = useState<McpResourceCatalog>({ resources: [], templates: [] });
+  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [contextUsage, setContextUsage] = useState<ContextUsageInfo | null>(null);
+  const [usageLimits, setUsageLimits] = useState<UsageLimitsInfo | null>(null);
+
   const [savedProviders, setSavedProviders] = useState<SavedProviderSummary[]>(() =>
     nativeBridge.listSavedProviders(),
   );
   const [activeModelRef, setActiveModelRef] = useState<string>(
     () => localStorage.getItem(STORAGE_ACTIVE_MODEL) ?? "",
   );
+  const [activeVariant, setActiveVariant] = useState<string | undefined>(undefined);
+  const [activeAgentId, setActiveAgentId] = useState<string>("build");
   const [logs, setLogs] = useState<string[]>([]);
 
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequest[]>([]);
@@ -125,7 +163,6 @@ export const App: React.FC = () => {
     }, 3600);
   }, []);
 
-  // Theme & reduced-motion synchronization
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem(STORAGE_THEME, theme);
@@ -139,7 +176,6 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute("data-motion", effectiveReduced ? "reduced" : "full");
   }, [motionPref]);
 
-  // Persist drawer & active session
   useEffect(() => {
     localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED, String(sidebarCollapsedDesktop));
   }, [sidebarCollapsedDesktop]);
@@ -150,9 +186,16 @@ export const App: React.FC = () => {
     }
   }, [activeSessionId]);
 
-  // Android back button integration
   useEffect(() => {
     window.__freeCodeHandleBack = () => {
+      if (hubOpen) {
+        setHubOpen(false);
+        return true;
+      }
+      if (contextModalOpen) {
+        setContextModalOpen(false);
+        return true;
+      }
       if (paletteOpen) {
         setPaletteOpen(false);
         return true;
@@ -179,9 +222,17 @@ export const App: React.FC = () => {
       }
       return false;
     };
-  }, [paletteOpen, modelModalOpen, attachSheetOpen, drawerOpenMobile, artifactOpen, activeTab]);
+  }, [
+    hubOpen,
+    contextModalOpen,
+    paletteOpen,
+    modelModalOpen,
+    attachSheetOpen,
+    drawerOpenMobile,
+    artifactOpen,
+    activeTab,
+  ]);
 
-  // Keyboard shortcut Ctrl+K / Cmd+K for Command Palette
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -193,9 +244,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Native Android events (bootstrap, service status, file picker)
   useEffect(() => {
-    // Re-read current state immediately on mount so events emitted before React hydration are never lost.
     setBootstrap(nativeBridge.getBootstrapState());
     setServiceStatus(nativeBridge.getServiceStatus());
     setStorageStatus(nativeBridge.getStorageStatus());
@@ -242,139 +291,164 @@ export const App: React.FC = () => {
     };
   }, [pushToast, syncConnectionFromNative]);
 
-  const loadWorkspaceArtifacts = useCallback(async (sessionId: string | null) => {
-    try {
-      const [fileEntries, diffEntries] = await Promise.all([
-        opencodeClient.listFiles().catch(() => [] as FsEntry[]),
-        sessionId ? opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[]) : Promise.resolve([]),
-      ]);
-      setFiles(fileEntries);
-      if (diffEntries.length > 0) {
-        setDiffs(diffEntries);
+  const loadWorkspaceArtifacts = useCallback(
+    async (sessionId: string | null, dirPath = currentBrowseDir) => {
+      try {
+        const [fileEntries, diffEntries, artifactList] = await Promise.all([
+          opencodeClient.listFiles(dirPath || undefined).catch(() => [] as FsEntry[]),
+          sessionId
+            ? opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[])
+            : Promise.resolve([]),
+          opencodeClient.listArtifacts(sessionId || undefined).catch(() => [] as ArtifactInfo[]),
+        ]);
+        setFiles(fileEntries);
+        if (diffEntries.length > 0) setDiffs(diffEntries);
+        setArtifacts(artifactList);
+      } catch {
+        // Ignore transient boot errors
       }
-    } catch {
-      // Ignore transient errors while booting
-    }
+    },
+    [currentBrowseDir],
+  );
+
+  const loadCapabilities = useCallback(async () => {
+    const [agList, cmdList, skList, mcpList, mcpRes, plList, limits] = await Promise.all([
+      opencodeClient.listAgents().catch(() => [] as AgentInfo[]),
+      opencodeClient.listCommands().catch(() => [] as CommandInfo[]),
+      opencodeClient.listSkills().catch(() => [] as SkillInfo[]),
+      opencodeClient.listMcpServers().catch(() => [] as McpServerInfo[]),
+      opencodeClient.listMcpResources().catch(() => ({ resources: [], templates: [] })),
+      opencodeClient.listPlugins().catch(() => [] as PluginInfo[]),
+      opencodeClient.getUsageLimits().catch(() => null),
+    ]);
+    setAgents(agList);
+    setServerCommands(cmdList);
+    setSkills(skList);
+    setMcpServers(mcpList);
+    setMcpResources(mcpRes);
+    setPlugins(plList);
+    if (limits) setUsageLimits(limits);
   }, []);
 
-  const loadSessionMessages = useCallback(async (sessionId: string) => {
-    setLoadingMessages(true);
-    try {
-      const [msgs, perms, formsList, diffEntries] = await Promise.all([
-        opencodeClient.listMessages(sessionId),
-        opencodeClient.listPendingPermissions(sessionId).catch(() => [] as PermissionRequest[]),
-        opencodeClient.listPendingForms(sessionId).catch(() => [] as PendingFormInfo[]),
-        opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[]),
-      ]);
-      setMessages(msgs);
-      if (perms.length > 0) setPendingPermissions(perms);
-      if (formsList.length > 0) setPendingForms(formsList);
+  const loadSessionMessages = useCallback(
+    async (sessionId: string) => {
+      setLoadingMessages(true);
+      try {
+        const [msgs, perms, formsList, diffEntries, ctxUsage] = await Promise.all([
+          opencodeClient.listMessages(sessionId),
+          opencodeClient.listPendingPermissions(sessionId).catch(() => [] as PermissionRequest[]),
+          opencodeClient.listPendingForms(sessionId).catch(() => [] as PendingFormInfo[]),
+          opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[]),
+          opencodeClient.getSessionContextUsage(sessionId).catch(() => null),
+        ]);
+        setMessages(msgs);
+        if (perms.length > 0) setPendingPermissions(perms);
+        if (formsList.length > 0) setPendingForms(formsList);
+        setContextUsage(ctxUsage);
 
-      // Merge any edit/write tool metadata diffs as fallback when git repo isn't initialized
-      if (diffEntries.length > 0) {
-        setDiffs(diffEntries);
-      } else {
-        const metaDiffs: FileDiffInfo[] = [];
-        for (const m of msgs) {
-          if (m.type !== "assistant") continue;
-          for (const part of m.content) {
-            if (part.type === "tool" && Array.isArray(part.state.metadata?.files)) {
-              metaDiffs.push(...part.state.metadata.files);
+        if (diffEntries.length > 0) {
+          setDiffs(diffEntries);
+        } else {
+          const metaDiffs: FileDiffInfo[] = [];
+          for (const m of msgs) {
+            if (m.type !== "assistant") continue;
+            for (const part of m.content) {
+              if (part.type === "tool" && Array.isArray(part.state.metadata?.files)) {
+                metaDiffs.push(...part.state.metadata.files);
+              }
             }
           }
+          setDiffs(metaDiffs);
         }
-        setDiffs(metaDiffs);
+      } catch (err) {
+        pushToast(`Failed to load messages: ${(err as Error).message}`, "danger");
+      } finally {
+        setLoadingMessages(false);
       }
-    } catch (err) {
-      pushToast(`Failed to load messages: ${(err as Error).message}`, "danger");
-    } finally {
-      setLoadingMessages(false);
-    }
-  }, [pushToast]);
+    },
+    [pushToast],
+  );
 
-  const refreshMetadata = useCallback(async (manual = false) => {
-    if (manual) setSyncing(true);
-    try {
-      syncConnectionFromNative();
-      setServiceStatus(nativeBridge.getServiceStatus());
-      setSavedProviders(nativeBridge.listSavedProviders());
-      setLogs(nativeBridge.getRecentLogs());
+  const refreshMetadata = useCallback(
+    async (manual = false) => {
+      if (manual) setSyncing(true);
+      try {
+        syncConnectionFromNative();
+        setServiceStatus(nativeBridge.getServiceStatus());
+        setSavedProviders(nativeBridge.listSavedProviders());
+        setLogs(nativeBridge.getRecentLogs());
 
-      await opencodeClient.getInfo();
+        await opencodeClient.getInfo();
 
-      const [provList, modelList, integList, sessList] = await Promise.all([
-        opencodeClient.listProviders(),
-        opencodeClient.listModels(),
-        opencodeClient.listIntegrations(),
-        opencodeClient.listSessions(),
-      ]);
-      setProviders(provList);
-      setModels(modelList);
-      setIntegrations(integList);
-      setSessions(sessList);
+        const [provList, modelList, integList, sessList] = await Promise.all([
+          opencodeClient.listProviders(),
+          opencodeClient.listModels(),
+          opencodeClient.listIntegrations(),
+          opencodeClient.listSessions(),
+        ]);
+        setProviders(provList);
+        setModels(modelList);
+        setIntegrations(integList);
+        setSessions(sessList);
+        void loadCapabilities();
 
-      const chatModels = modelList.filter((m) => m.enabled && (!m.type || m.type === "chat"));
-      const currentValid =
-        activeModelRef && chatModels.some((m) => `${m.providerID}/${m.id}` === activeModelRef);
-      if (!currentValid && chatModels.length > 0) {
-        const savedIds = new Set(nativeBridge.listSavedProviders().map((p) => p.providerId));
-        const preferred = chatModels.find((m) => savedIds.has(m.providerID)) || chatModels[0];
-        const ref = `${preferred.providerID}/${preferred.id}`;
-        setActiveModelRef(ref);
-        localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
-      }
-
-      if (manual) {
-        if (!sseConnected) {
-          setSseReconnectTick((n) => n + 1);
+        const chatModels = modelList.filter((m) => m.enabled && (!m.type || m.type === "chat"));
+        const currentValid =
+          activeModelRef && chatModels.some((m) => `${m.providerID}/${m.id}` === activeModelRef);
+        if (!currentValid && chatModels.length > 0) {
+          const savedIds = new Set(nativeBridge.listSavedProviders().map((p) => p.providerId));
+          const preferred = chatModels.find((m) => savedIds.has(m.providerID)) || chatModels[0];
+          const ref = `${preferred.providerID}/${preferred.id}`;
+          setActiveModelRef(ref);
+          localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
         }
-        if (chatModels.length === 0) {
-          pushToast(
-            `Synced ${integList.length} integrations — add an API key below to enable models`,
-            "info",
-          );
-        } else {
-          pushToast(
-            `Synced ${provList.length} providers, ${chatModels.length} models, ${sessList.length} sessions`,
-            "success",
-          );
-        }
-      }
-      return sessList;
-    } catch (err) {
-      setSavedProviders(nativeBridge.listSavedProviders());
-      setLogs(nativeBridge.getRecentLogs());
-      const svc = nativeBridge.getServiceStatus();
-      setServiceStatus(svc);
-      if (manual) {
-        if (svc.status === "stopped" || svc.status === "error") {
-          nativeBridge.ensureAgentStarted();
-        }
-        pushToast(`Sync failed: ${(err as Error).message} (${svc.label}: ${svc.detail})`, "danger");
-      }
-      return [];
-    } finally {
-      if (manual) setSyncing(false);
-    }
-  }, [activeModelRef, pushToast, sseConnected, syncConnectionFromNative]);
 
-  // Configure opencode client and subscribe to SSE once bootstrap is ready & server is up
+        if (manual) {
+          if (!sseConnected) setSseReconnectTick((n) => n + 1);
+          if (chatModels.length === 0) {
+            pushToast(
+              `Synced ${integList.length} integrations — add an API key below to enable models`,
+              "info",
+            );
+          } else {
+            pushToast(
+              `Synced ${provList.length} providers, ${chatModels.length} models, ${sessList.length} sessions`,
+              "success",
+            );
+          }
+        }
+        return sessList;
+      } catch (err) {
+        setSavedProviders(nativeBridge.listSavedProviders());
+        setLogs(nativeBridge.getRecentLogs());
+        const svc = nativeBridge.getServiceStatus();
+        setServiceStatus(svc);
+        if (manual) {
+          if (svc.status === "stopped" || svc.status === "error") {
+            nativeBridge.ensureAgentStarted();
+          }
+          pushToast(`Sync failed: ${(err as Error).message} (${svc.label}: ${svc.detail})`, "danger");
+        }
+        return [];
+      } finally {
+        if (manual) setSyncing(false);
+      }
+    },
+    [activeModelRef, loadCapabilities, pushToast, sseConnected, syncConnectionFromNative],
+  );
+
   useEffect(() => {
     if (!bootstrap.ready) return;
 
     syncConnectionFromNative();
-
     let cancelled = false;
     let unsubscribeSse: (() => void) | null = null;
 
     const init = async () => {
       try {
         const svcNow = nativeBridge.getServiceStatus();
-        if (svcNow.status === "stopped") {
-          nativeBridge.ensureAgentStarted();
-        }
+        if (svcNow.status === "stopped") nativeBridge.ensureAgentStarted();
 
-        // Wait for server /api/info readiness (up to 60s for cold models.dev snapshot init)
         let serverUp = false;
         for (let i = 0; i < 120; i++) {
           if (cancelled) return;
@@ -406,8 +480,11 @@ export const App: React.FC = () => {
         }
         if (targetId && !cancelled) {
           setActiveSessionId(targetId);
+          const chosen = sessList.find((s) => s.id === targetId);
+          if (chosen?.agent) setActiveAgentId(chosen.agent);
+          if (chosen?.model?.variant) setActiveVariant(chosen.model.variant);
           await loadSessionMessages(targetId);
-          await loadWorkspaceArtifacts(targetId);
+          await loadWorkspaceArtifacts(targetId, "");
         }
 
         if (!cancelled) {
@@ -417,14 +494,11 @@ export const App: React.FC = () => {
           );
         }
       } catch (err) {
-        if (!cancelled) {
-          pushToast(`Agent connection error: ${(err as Error).message}`, "danger");
-        }
+        if (!cancelled) pushToast(`Agent connection error: ${(err as Error).message}`, "danger");
       }
     };
 
     void init();
-
     return () => {
       cancelled = true;
       unsubscribeSse?.();
@@ -432,195 +506,276 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bootstrap.ready, serviceStatus.status === "running" || serviceStatus.status === "idle", sseReconnectTick]);
 
-  const handleOpencodeEvent = useCallback((ev: OpencodeEvent) => {
-    const sid = ev.data?.sessionID as string | undefined;
+  const handleOpencodeEvent = useCallback(
+    (ev: OpencodeEvent) => {
+      const sid = ev.data?.sessionID as string | undefined;
 
-    if (ev.type === "session.created") {
-      void opencodeClient.listSessions().then(setSessions).catch(() => {});
-      return;
-    }
-
-    if (ev.type === "permission.asked") {
-      const req: PermissionRequest = {
-        id: ev.data.id,
-        sessionID: ev.data.sessionID,
-        action: ev.data.action,
-        resources: ev.data.resources ?? [],
-        save: ev.data.save,
-        metadata: ev.data.metadata,
-        source: ev.data.source,
-        message: ev.data.message,
-      };
-      setPendingPermissions((prev) => (prev.some((p) => p.id === req.id) ? prev : [...prev, req]));
-      return;
-    }
-
-    if (ev.type === "permission.replied") {
-      const reqId = ev.data?.requestID;
-      setPendingPermissions((prev) => prev.filter((p) => p.id !== reqId));
-      return;
-    }
-
-    if (ev.type === "form.created") {
-      const f = ev.data?.form as PendingFormInfo | undefined;
-      if (f && f.id) {
-        setPendingForms((prev) => (prev.some((x) => x.id === f.id) ? prev : [...prev, f]));
+      if (
+        ev.type === "session.created" ||
+        ev.type === "session.renamed" ||
+        ev.type === "session.revert.staged" ||
+        ev.type === "session.revert.cleared" ||
+        ev.type === "session.revert.committed"
+      ) {
+        void opencodeClient.listSessions().then(setSessions).catch(() => {});
+        if (sid && sid === activeSessionRef.current) {
+          void loadSessionMessages(sid);
+        }
+        return;
       }
-      return;
-    }
 
-    if (ev.type === "form.replied" || ev.type === "form.cancelled") {
-      const fid = ev.data?.id as string | undefined;
-      if (fid) setPendingForms((prev) => prev.filter((f) => f.id !== fid));
-      return;
-    }
-
-    if (ev.type === "provider.updated" || ev.type === "model.updated") {
-      void refreshMetadata();
-      return;
-    }
-
-    if (!sid) return;
-
-    if (ev.type === "session.execution.started") {
-      setRunningSessions((prev) => new Set(prev).add(sid));
-    } else if (
-      ev.type === "session.execution.succeeded" ||
-      ev.type === "session.execution.failed" ||
-      ev.type === "session.execution.interrupted"
-    ) {
-      setRunningSessions((prev) => {
-        const next = new Set(prev);
-        next.delete(sid);
-        return next;
-      });
-      if (ev.type === "session.execution.failed") {
-        const errMsg =
-          (ev.data?.error?.message as string | undefined) ||
-          (ev.data?.error?.type as string | undefined) ||
-          (ev.data?.message as string | undefined) ||
-          "Agent execution failed — check model/API key in Settings";
-        pushToast(errMsg, "danger");
+      if (
+        ev.type === "mcp.updated" ||
+        ev.type === "mcp.tools.changed" ||
+        ev.type === "plugin.updated" ||
+        ev.type === "skill.updated" ||
+        ev.type === "agent.updated" ||
+        ev.type === "command.updated"
+      ) {
+        void loadCapabilities();
+        return;
       }
-      if (sid === activeSessionRef.current) {
-        void loadSessionMessages(sid);
-        void loadWorkspaceArtifacts(sid);
+
+      if (
+        ev.type === "artifact.created" ||
+        ev.type === "artifact.updated" ||
+        ev.type === "artifact.deleted"
+      ) {
+        void loadWorkspaceArtifacts(activeSessionRef.current);
+        return;
       }
-      return;
-    }
 
-    if (sid !== activeSessionRef.current) return;
-
-    // Live incremental updates for active conversation
-    if (ev.type === "session.step.started") {
-      const msgId = ev.data.assistantMessageID as string;
-      const model = ev.data.model ?? { id: "agent", providerID: "opencode" };
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === msgId)) return prev;
-        const placeholder: AssistantMessage = {
-          id: msgId,
-          type: "assistant",
-          agent: ev.data.agent ?? "build",
-          model,
-          content: [],
-          time: { created: ev.created ?? Date.now() },
+      if (ev.type === "permission.asked") {
+        const req: PermissionRequest = {
+          id: ev.data.id,
+          sessionID: ev.data.sessionID,
+          action: ev.data.action,
+          resources: ev.data.resources ?? [],
+          save: ev.data.save,
+          metadata: ev.data.metadata,
+          source: ev.data.source,
+          message: ev.data.message,
         };
-        return [...prev, placeholder];
-      });
-    } else if (ev.type === "session.text.delta") {
-      const msgId = ev.data.assistantMessageID as string;
-      const delta = (ev.data.delta as string) ?? "";
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== msgId || m.type !== "assistant") return m;
-          const parts = [...m.content];
-          const last = parts[parts.length - 1];
-          if (last && last.type === "text") {
-            parts[parts.length - 1] = { ...last, text: last.text + delta };
-          } else {
-            parts.push({ type: "text", text: delta });
-          }
-          return { ...m, content: parts };
-        }),
-      );
-    } else if (ev.type === "session.tool.input.started") {
-      const msgId = ev.data.assistantMessageID as string;
-      const callId = ev.data.id as string;
-      const name = ev.data.name as string;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== msgId || m.type !== "assistant") return m;
-          if (m.content.some((p) => p.type === "tool" && p.id === callId)) return m;
-          const toolPart: ToolPart = {
-            type: "tool",
-            id: callId,
-            name,
-            state: { status: "streaming", input: "" },
-          };
-          return { ...m, content: [...m.content, toolPart] };
-        }),
-      );
-    } else if (ev.type === "session.tool.called") {
-      const msgId = ev.data.assistantMessageID as string;
-      const callId = ev.data.id as string;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== msgId || m.type !== "assistant") return m;
-          return {
-            ...m,
-            content: m.content.map((p) =>
-              p.type === "tool" && p.id === callId
-                ? { ...p, state: { ...p.state, status: "running", input: ev.data.input } }
-                : p,
-            ),
-          };
-        }),
-      );
-    } else if (ev.type === "session.tool.success") {
-      const msgId = ev.data.assistantMessageID as string;
-      const callId = ev.data.id as string;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== msgId || m.type !== "assistant") return m;
-          return {
-            ...m,
-            content: m.content.map((p) =>
-              p.type === "tool" && p.id === callId
-                ? {
-                    ...p,
-                    state: {
-                      ...p.state,
-                      status: "completed",
-                      content: ev.data.content,
-                      metadata: ev.data.metadata,
-                    },
-                  }
-                : p,
-            ),
-          };
-        }),
-      );
-      if (Array.isArray(ev.data.metadata?.files)) {
-        setDiffs((prev) => [...prev, ...ev.data.metadata.files]);
+        setPendingPermissions((prev) =>
+          prev.some((p) => p.id === req.id) ? prev : [...prev, req],
+        );
+        return;
       }
-    } else if (ev.type === "session.tool.failed") {
-      const msgId = ev.data.assistantMessageID as string;
-      const callId = ev.data.id as string;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== msgId || m.type !== "assistant") return m;
-          return {
-            ...m,
-            content: m.content.map((p) =>
-              p.type === "tool" && p.id === callId
-                ? { ...p, state: { ...p.state, status: "error", error: ev.data.error } }
-                : p,
-            ),
+
+      if (ev.type === "permission.replied") {
+        const reqId = ev.data?.requestID;
+        setPendingPermissions((prev) => prev.filter((p) => p.id !== reqId));
+        return;
+      }
+
+      if (ev.type === "form.created") {
+        const f = ev.data?.form as PendingFormInfo | undefined;
+        if (f && f.id) {
+          setPendingForms((prev) => (prev.some((x) => x.id === f.id) ? prev : [...prev, f]));
+        }
+        return;
+      }
+
+      if (ev.type === "form.replied" || ev.type === "form.cancelled") {
+        const fid = ev.data?.id as string | undefined;
+        if (fid) setPendingForms((prev) => prev.filter((f) => f.id !== fid));
+        return;
+      }
+
+      if (ev.type === "provider.updated" || ev.type === "model.updated") {
+        void refreshMetadata();
+        return;
+      }
+
+      if (!sid) return;
+
+      if (ev.type === "session.agent.selected" && sid === activeSessionRef.current) {
+        if (ev.data?.agent) setActiveAgentId(String(ev.data.agent));
+        return;
+      }
+
+      if (ev.type === "session.model.selected" && sid === activeSessionRef.current) {
+        const m = ev.data?.model as { providerID?: string; id?: string; variant?: string } | undefined;
+        if (m?.providerID && m?.id) {
+          const ref = `${m.providerID}/${m.id}`;
+          setActiveModelRef(ref);
+          localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
+          setActiveVariant(m.variant);
+        }
+        return;
+      }
+
+      if (ev.type === "session.execution.started") {
+        setRunningSessions((prev) => new Set(prev).add(sid));
+      } else if (
+        ev.type === "session.execution.succeeded" ||
+        ev.type === "session.execution.failed" ||
+        ev.type === "session.execution.interrupted"
+      ) {
+        setRunningSessions((prev) => {
+          const next = new Set(prev);
+          next.delete(sid);
+          return next;
+        });
+        if (ev.type === "session.execution.failed") {
+          const errMsg =
+            (ev.data?.error?.message as string | undefined) ||
+            (ev.data?.error?.type as string | undefined) ||
+            (ev.data?.message as string | undefined) ||
+            "Agent execution failed — check model/API key in Settings";
+          pushToast(errMsg, "danger");
+        }
+        if (sid === activeSessionRef.current) {
+          void loadSessionMessages(sid);
+          void loadWorkspaceArtifacts(sid);
+          void opencodeClient.listSessions().then(setSessions).catch(() => {});
+        }
+        return;
+      }
+
+      if (ev.type === "shell.started" || ev.type === "shell.ended") {
+        if (sid === activeSessionRef.current) {
+          void loadSessionMessages(sid);
+        }
+        return;
+      }
+
+      if (sid !== activeSessionRef.current) return;
+
+      if (ev.type === "session.step.started") {
+        const msgId = ev.data.assistantMessageID as string;
+        const model = ev.data.model ?? { id: "agent", providerID: "opencode" };
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msgId)) return prev;
+          const placeholder: AssistantMessage = {
+            id: msgId,
+            type: "assistant",
+            agent: ev.data.agent ?? activeAgentId,
+            model,
+            content: [],
+            time: { created: ev.created ?? Date.now() },
           };
-        }),
-      );
-    }
-  }, [loadSessionMessages, loadWorkspaceArtifacts, pushToast, refreshMetadata]);
+          return [...prev, placeholder];
+        });
+      } else if (ev.type === "session.text.delta") {
+        const msgId = ev.data.assistantMessageID as string;
+        const delta = (ev.data.delta as string) ?? "";
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            const parts = [...m.content];
+            const last = parts[parts.length - 1];
+            if (last && last.type === "text") {
+              parts[parts.length - 1] = { ...last, text: last.text + delta };
+            } else {
+              parts.push({ type: "text", text: delta });
+            }
+            return { ...m, content: parts };
+          }),
+        );
+      } else if (ev.type === "session.reasoning.delta") {
+        const msgId = ev.data.assistantMessageID as string;
+        const delta = (ev.data.delta as string) ?? "";
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            const parts = [...m.content];
+            const last = parts[parts.length - 1];
+            if (last && last.type === "reasoning") {
+              parts[parts.length - 1] = { ...last, text: last.text + delta };
+            } else {
+              parts.push({ type: "reasoning", text: delta });
+            }
+            return { ...m, content: parts };
+          }),
+        );
+      } else if (ev.type === "session.tool.input.started") {
+        const msgId = ev.data.assistantMessageID as string;
+        const callId = ev.data.id as string;
+        const name = ev.data.name as string;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            if (m.content.some((p) => p.type === "tool" && p.id === callId)) return m;
+            const toolPart: ToolPart = {
+              type: "tool",
+              id: callId,
+              name,
+              state: { status: "streaming", input: "" },
+            };
+            return { ...m, content: [...m.content, toolPart] };
+          }),
+        );
+      } else if (ev.type === "session.tool.called") {
+        const msgId = ev.data.assistantMessageID as string;
+        const callId = ev.data.id as string;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            return {
+              ...m,
+              content: m.content.map((p) =>
+                p.type === "tool" && p.id === callId
+                  ? { ...p, state: { ...p.state, status: "running", input: ev.data.input } }
+                  : p,
+              ),
+            };
+          }),
+        );
+      } else if (ev.type === "session.tool.success") {
+        const msgId = ev.data.assistantMessageID as string;
+        const callId = ev.data.id as string;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            return {
+              ...m,
+              content: m.content.map((p) =>
+                p.type === "tool" && p.id === callId
+                  ? {
+                      ...p,
+                      state: {
+                        ...p.state,
+                        status: "completed",
+                        content: ev.data.content,
+                        metadata: ev.data.metadata,
+                      },
+                    }
+                  : p,
+              ),
+            };
+          }),
+        );
+        if (Array.isArray(ev.data.metadata?.files)) {
+          setDiffs((prev) => [...prev, ...ev.data.metadata.files]);
+        }
+      } else if (ev.type === "session.tool.failed") {
+        const msgId = ev.data.assistantMessageID as string;
+        const callId = ev.data.id as string;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            return {
+              ...m,
+              content: m.content.map((p) =>
+                p.type === "tool" && p.id === callId
+                  ? { ...p, state: { ...p.state, status: "error", error: ev.data.error } }
+                  : p,
+              ),
+            };
+          }),
+        );
+      }
+    },
+    [
+      activeAgentId,
+      loadCapabilities,
+      loadSessionMessages,
+      loadWorkspaceArtifacts,
+      pushToast,
+      refreshMetadata,
+    ],
+  );
 
   const handleSelectSession = async (id: string) => {
     setActiveSessionId(id);
@@ -629,6 +784,10 @@ export const App: React.FC = () => {
       const ref = `${chosen.model.providerID}/${chosen.model.id}`;
       setActiveModelRef(ref);
       localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
+      setActiveVariant(chosen.model.variant);
+    }
+    if (chosen?.agent) {
+      setActiveAgentId(chosen.agent);
     }
     setActiveTab("chat");
     await loadSessionMessages(id);
@@ -637,15 +796,17 @@ export const App: React.FC = () => {
 
   const handleNewSession = async () => {
     try {
-      const modelParsed = parseModelRef(activeModelRef);
+      const modelParsed = parseModelRef(activeModelRef, activeVariant);
       const created = await opencodeClient.createSession({
         title: "New conversation",
         model: modelParsed,
+        agent: activeAgentId,
       });
       setSessions((prev) => [created, ...prev]);
       setActiveSessionId(created.id);
       setMessages([]);
       setDiffs([]);
+      setContextUsage(null);
       setActiveTab("chat");
       pushToast("Created new session", "success");
     } catch (err) {
@@ -671,20 +832,34 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRenameSession = async (id: string, title: string) => {
+    try {
+      await opencodeClient.updateSession(id, { title });
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)));
+      pushToast(`Renamed session to "${title}"`, "success");
+    } catch (err) {
+      pushToast(`Rename failed: ${(err as Error).message}`, "danger");
+    }
+  };
+
+  const ensureActiveSession = async (fallbackTitle: string): Promise<string> => {
+    if (activeSessionId) return activeSessionId;
+    const created = await opencodeClient.createSession({
+      title: fallbackTitle.slice(0, 40) || "New session",
+      model: parseModelRef(activeModelRef, activeVariant),
+      agent: activeAgentId,
+    });
+    setSessions((prev) => [created, ...prev]);
+    setActiveSessionId(created.id);
+    return created.id;
+  };
+
   const handleSend = async (text: string) => {
     let sid = activeSessionId;
     const pendingAttachments = [...attachments];
     try {
       syncConnectionFromNative();
-      if (!sid) {
-        const created = await opencodeClient.createSession({
-          title: text.slice(0, 40) || pendingAttachments[0]?.name || "New session",
-          model: parseModelRef(activeModelRef),
-        });
-        setSessions((prev) => [created, ...prev]);
-        sid = created.id;
-        setActiveSessionId(sid);
-      }
+      sid = await ensureActiveSession(text || pendingAttachments[0]?.name || "New session");
 
       const filesToSend = pendingAttachments.map((a) => ({
         uri: a.uri,
@@ -699,6 +874,20 @@ export const App: React.FC = () => {
       }));
       setAttachments([]);
 
+      // Extract @agent mentions matching known agents
+      const agentMentions: Array<{ name: string; mention?: { start: number; end: number; text: string } }> = [];
+      for (const m of text.matchAll(/(?:^|\s)(@([a-zA-Z0-9_-]+))/g)) {
+        const mentionText = m[1];
+        const aName = m[2];
+        if (agents.some((a) => a.name === aName || a.id === aName)) {
+          const start = (m.index ?? 0) + (m[0].length - mentionText.length);
+          agentMentions.push({
+            name: aName,
+            mention: { start, end: start + mentionText.length, text: mentionText },
+          });
+        }
+      }
+
       const optimisticUser: SessionMessage = {
         id: `local_${Date.now()}`,
         type: "user",
@@ -709,7 +898,12 @@ export const App: React.FC = () => {
       setMessages((prev) => [...prev, optimisticUser]);
       setRunningSessions((prev) => new Set(prev).add(sid!));
 
-      await opencodeClient.sendPrompt(sid, text, filesToSend);
+      await opencodeClient.sendPrompt(
+        sid,
+        text,
+        filesToSend,
+        agentMentions.length > 0 ? { agents: agentMentions } : undefined,
+      );
     } catch (err) {
       if (pendingAttachments.length > 0) {
         setAttachments((prev) => (prev.length === 0 ? pendingAttachments : prev));
@@ -722,6 +916,166 @@ export const App: React.FC = () => {
         });
       }
       pushToast(`Prompt failed: ${(err as Error).message}`, "danger");
+    }
+  };
+
+  const handleRunSlashCommand = async (cmd: BuiltinSlashCommand, args: string) => {
+    const name = cmd.name.toLowerCase();
+    try {
+      switch (name) {
+        case "new":
+          await handleNewSession();
+          return;
+        case "models":
+          setModelModalOpen(true);
+          return;
+        case "agents":
+          setHubTab("agents");
+          setHubOpen(true);
+          return;
+        case "mcps":
+        case "mcp":
+          setHubTab("mcp");
+          setHubOpen(true);
+          return;
+        case "skills":
+        case "skill":
+          setHubTab("skills");
+          setHubOpen(true);
+          return;
+        case "plugins":
+          setHubTab("plugins");
+          setHubOpen(true);
+          return;
+        case "artifacts":
+          setArtifactInitialTab("artifacts");
+          setArtifactOpen(true);
+          void loadWorkspaceArtifacts(activeSessionId);
+          return;
+        case "usage":
+          if (activeSessionId) {
+            const u = await opencodeClient.getSessionContextUsage(activeSessionId);
+            setContextUsage(u);
+          }
+          setContextModalOpen(true);
+          return;
+        case "sessions":
+        case "resume":
+          setDrawerOpenMobile(true);
+          setPaletteOpen(true);
+          return;
+        case "settings":
+          setActiveTab("settings");
+          return;
+        case "restart":
+          nativeBridge.restartAgentServer();
+          pushToast("Restarting opencode server...", "info");
+          return;
+        case "compact": {
+          const sid = await ensureActiveSession("Compacted session");
+          await opencodeClient.compactSession(sid);
+          pushToast("Context compaction queued", "success");
+          return;
+        }
+        case "fork": {
+          const sid = await ensureActiveSession("Forked session");
+          const forked = await opencodeClient.forkSession(sid);
+          setSessions((prev) => [forked, ...prev]);
+          await handleSelectSession(forked.id);
+          pushToast("Forked conversation", "success");
+          return;
+        }
+        case "undo": {
+          if (!activeSessionId || messages.length === 0) return;
+          const lastUser = [...messages].reverse().find((m) => m.type === "user");
+          const targetId = lastUser?.id || messages[messages.length - 1].id;
+          await opencodeClient.stageSessionRevert(activeSessionId, targetId, true);
+          await loadSessionMessages(activeSessionId);
+          pushToast("Reverted last turn", "caution");
+          return;
+        }
+        case "redo": {
+          if (!activeSessionId) return;
+          await opencodeClient.clearSessionRevert(activeSessionId);
+          await loadSessionMessages(activeSessionId);
+          pushToast("Restored reverted turn", "success");
+          return;
+        }
+        case "rename": {
+          if (!activeSessionId || !args.trim()) {
+            pushToast("Usage: /rename <new title>", "caution");
+            return;
+          }
+          await handleRenameSession(activeSessionId, args.trim());
+          return;
+        }
+        case "shell": {
+          if (!args.trim()) {
+            pushToast("Usage: /shell <command>", "caution");
+            return;
+          }
+          const sid = await ensureActiveSession(args.trim());
+          await opencodeClient.runSessionShell(sid, args.trim());
+          pushToast(`Running: ${args.trim()}`, "info");
+          return;
+        }
+        case "export": {
+          if (!activeSessionId) return;
+          const data = await opencodeClient.exportSession(activeSessionId);
+          const jsonText = JSON.stringify(data, null, 2);
+          setLocalPreview({
+            id: `export-${Date.now()}`,
+            title: `Session Export (${activeSessionId.slice(0, 8)})`,
+            lang: "json",
+            code: jsonText,
+          });
+          setArtifactInitialTab("artifacts");
+          setArtifactOpen(true);
+          pushToast("Opened session export in Artifacts", "success");
+          return;
+        }
+        case "help": {
+          const helpMd = [
+            "### Built-in & Server Slash Commands",
+            "- `/init` — Guided `AGENTS.md` workspace setup",
+            "- `/review` — Review uncommitted/commit/PR changes",
+            "- `/compact` — Compact context window",
+            "- `/fork` — Fork conversation into a child branch",
+            "- `/undo` / `/redo` — Revert or restore last turn & file edits",
+            "- `/rename <title>` — Rename current session",
+            "- `/shell <cmd>` — Execute direct shell command in workspace",
+            "- `/mcps`, `/skills`, `/plugins`, `/agents` — Open Capabilities Hub",
+            "- `/artifacts`, `/usage`, `/models`, `/export`, `/restart`",
+          ].join("\n");
+          setLocalPreview({
+            id: `help-${Date.now()}`,
+            title: "Slash Commands Help",
+            lang: "markdown",
+            code: helpMd,
+          });
+          setArtifactInitialTab("artifacts");
+          setArtifactOpen(true);
+          return;
+        }
+        default: {
+          const sid = await ensureActiveSession(`/${cmd.name}`);
+          const matchedSkill = skills.find(
+            (s) => s.name.toLowerCase() === name || s.id.toLowerCase() === name,
+          );
+          if (cmd.source === "skill" || (!serverCommands.some((c) => c.name.toLowerCase() === name) && matchedSkill)) {
+            if (matchedSkill) {
+              await opencodeClient.activateSessionSkill(sid, matchedSkill.id);
+              pushToast(`Activated skill: ${matchedSkill.name}`, "success");
+              return;
+            }
+          }
+          setRunningSessions((prev) => new Set(prev).add(sid));
+          await opencodeClient.runSessionCommand(sid, cmd.name, args);
+          pushToast(`Executed /${cmd.name}`, "success");
+        }
+      }
+    } catch (err) {
+      pushToast(`Command /${cmd.name} failed: ${(err as Error).message}`, "danger");
     }
   };
 
@@ -780,19 +1134,43 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectModel = async (ref: string) => {
+  const handleSelectModel = async (ref: string, variantOverride?: string) => {
     setActiveModelRef(ref);
     localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
-    const parsed = parseModelRef(ref);
+    const parsed = parseModelRef(ref, variantOverride ?? activeVariant);
     if (parsed && activeSessionId) {
       try {
         await opencodeClient.switchSessionModel(activeSessionId, parsed);
-        pushToast(`Switched model to ${parsed.id}`, "success");
+        pushToast(`Switched model to ${parsed.id}${parsed.variant ? ` (${parsed.variant})` : ""}`, "success");
       } catch (err) {
         pushToast(`Model switch failed: ${(err as Error).message}`, "danger");
       }
     }
     setModelModalOpen(false);
+  };
+
+  const handleSelectAgent = async (agentId: string) => {
+    setActiveAgentId(agentId);
+    if (activeSessionId) {
+      try {
+        await opencodeClient.switchSessionAgent(activeSessionId, agentId);
+        pushToast(`Switched agent to ${agentId}`, "success");
+      } catch (err) {
+        pushToast(`Agent switch failed: ${(err as Error).message}`, "danger");
+      }
+    }
+  };
+
+  const handleCycleAgent = () => {
+    const primary = agents.filter((a) => !a.hidden && (a.mode === "primary" || a.mode === "all"));
+    if (primary.length === 0) {
+      setHubTab("agents");
+      setHubOpen(true);
+      return;
+    }
+    const idx = primary.findIndex((a) => a.id === activeAgentId);
+    const next = primary[(idx + 1) % primary.length];
+    void handleSelectAgent(next.id);
   };
 
   const handleSaveProviderKey = async (providerId: string, apiKey: string) => {
@@ -820,6 +1198,25 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleBrowseDir = async (dirPath: string) => {
+    setCurrentBrowseDir(dirPath);
+    try {
+      const entries = await opencodeClient.listFiles(dirPath || undefined);
+      setFiles(entries);
+    } catch (err) {
+      pushToast(`Directory read failed: ${(err as Error).message}`, "danger");
+    }
+  };
+
+  const handleSearchWorkspaceFiles = async (query: string) => {
+    try {
+      const entries = await opencodeClient.findFiles(query, 60);
+      setFiles(entries);
+    } catch {
+      // Fall back silently while typing
+    }
+  };
+
   const handleSelectWorkspaceFile = async (relPath: string) => {
     setSelectedFilePath(relPath);
     try {
@@ -830,8 +1227,85 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleOpenCodeAsArtifact = (code: string, lang: string) => {
+    setLocalPreview({
+      id: `local-art-${Date.now()}`,
+      title: `${(lang || "code").toUpperCase()} Preview`,
+      lang: lang || "txt",
+      code,
+    });
+    setArtifactInitialTab("artifacts");
+    setArtifactOpen(true);
+    void loadWorkspaceArtifacts(activeSessionId);
+  };
+
   const activeSession = sessions.find((s) => s.id === activeSessionId);
   const isActiveRunning = activeSessionId ? runningSessions.has(activeSessionId) : false;
+
+  const activeModelObj = useMemo(
+    () => models.find((m) => `${m.providerID}/${m.id}` === activeModelRef),
+    [models, activeModelRef],
+  );
+  const availableVariants = useMemo(
+    () => (activeModelObj?.variants ?? []).map((v) => v.id),
+    [activeModelObj],
+  );
+
+  // Real token & context calculation from live session/assistant messages + ContextUsage API
+  const { sessionTokens, sessionCost, contextUsed, contextLimit } = useMemo(() => {
+    const totals: TokenUsageInfo = {
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    };
+    let costSum = 0;
+    let lastContext = 0;
+
+    for (const m of messages) {
+      if (m.type !== "assistant") continue;
+      if (m.tokens) {
+        totals.input += m.tokens.input || 0;
+        totals.output += m.tokens.output || 0;
+        totals.reasoning += m.tokens.reasoning || 0;
+        totals.cache.read += m.tokens.cache?.read || 0;
+        totals.cache.write += m.tokens.cache?.write || 0;
+        lastContext =
+          (m.tokens.input || 0) +
+          (m.tokens.cache?.read || 0) +
+          (m.tokens.cache?.write || 0) +
+          (m.tokens.output || 0);
+      }
+      if (typeof m.cost === "number") costSum += m.cost;
+    }
+
+    const finalTokens =
+      totals.input + totals.output > 0
+        ? totals
+        : activeSession?.tokens ?? totals;
+    const finalCost = costSum > 0 ? costSum : activeSession?.cost ?? 0;
+    const measured = contextUsage?.window.measured || lastContext;
+    const limit = contextUsage?.window.limit || activeModelObj?.limit.context || 128_000;
+
+    return {
+      sessionTokens: finalTokens,
+      sessionCost: finalCost,
+      contextUsed: measured,
+      contextLimit: limit,
+    };
+  }, [messages, activeSession, contextUsage, activeModelObj]);
+
+  const activeSubagents = useMemo(
+    () =>
+      sessions
+        .filter((s) => activeSessionId && s.parentID === activeSessionId)
+        .map((s) => ({
+          id: s.id,
+          title: s.title,
+          busy: runningSessions.has(s.id),
+        })),
+    [sessions, activeSessionId, runningSessions],
+  );
 
   if (!bootstrap.ready) {
     return (
@@ -860,6 +1334,7 @@ export const App: React.FC = () => {
         onSelectSession={(id) => void handleSelectSession(id)}
         onNewSession={() => void handleNewSession()}
         onDeleteSession={(id) => void handleDeleteSession(id)}
+        onRenameSession={(id, title) => void handleRenameSession(id, title)}
       />
 
       {/* Main Content Area */}
@@ -906,6 +1381,20 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1">
+            <Tooltip label="Capabilities Hub (MCP, Skills, Plugins, Agents)">
+              <button
+                type="button"
+                aria-label="Open capabilities hub"
+                onClick={() => {
+                  void loadCapabilities();
+                  setHubOpen(true);
+                }}
+                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+              >
+                <Layers className="w-4 h-4" />
+              </button>
+            </Tooltip>
+
             <Tooltip label="Command palette (Ctrl+K)">
               <button
                 type="button"
@@ -917,13 +1406,23 @@ export const App: React.FC = () => {
               </button>
             </Tooltip>
 
-            <Tooltip label="Workspace and diffs">
+            <Tooltip label="Artifacts, diffs & workspace">
               <button
                 type="button"
                 aria-label="Toggle files and diffs panel"
                 onClick={() => {
                   setActiveTab("chat");
-                  setArtifactOpen((v) => !v);
+                  setArtifactOpen((v) => {
+                    const next = !v;
+                    if (next) {
+                      setArtifactInitialTab(
+                        diffs.length > 0 && !localPreview && artifacts.length === 0
+                          ? "diffs"
+                          : "artifacts",
+                      );
+                    }
+                    return next;
+                  });
                   void loadWorkspaceArtifacts(activeSessionId);
                 }}
                 className={`fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
@@ -965,6 +1464,22 @@ export const App: React.FC = () => {
                 loading={loadingMessages}
                 running={isActiveRunning}
                 activeModelLabel={activeModelRef || "Configure in Settings"}
+                activeAgentId={activeAgentId}
+                agents={agents}
+                availableVariants={availableVariants}
+                activeVariant={activeVariant}
+                onSelectVariant={(v) => {
+                  setActiveVariant(v);
+                  if (activeModelRef) void handleSelectModel(activeModelRef, v);
+                }}
+                onCycleAgent={handleCycleAgent}
+                contextUsed={contextUsed}
+                contextLimit={contextLimit}
+                sessionTokens={sessionTokens}
+                sessionCost={sessionCost}
+                activeSubagents={activeSubagents}
+                serverCommands={serverCommands}
+                skills={skills}
                 attachments={attachments}
                 onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
                 onAttachFile={() => {
@@ -972,12 +1487,65 @@ export const App: React.FC = () => {
                   setAttachSheetOpen(true);
                 }}
                 onSend={(text) => void handleSend(text)}
+                onRunSlashCommand={(cmd, args) => void handleRunSlashCommand(cmd, args)}
                 onInterrupt={() => void handleInterrupt()}
                 onOpenDiffPanel={() => {
+                  setArtifactInitialTab("diffs");
                   setArtifactOpen(true);
                   void loadWorkspaceArtifacts(activeSessionId);
                 }}
                 onOpenModelPicker={() => setModelModalOpen(true)}
+                onOpenContextModal={() => {
+                  if (activeSessionId) {
+                    void opencodeClient
+                      .getSessionContextUsage(activeSessionId)
+                      .then((u) => {
+                        if (u) setContextUsage(u);
+                      })
+                      .catch(() => {});
+                  }
+                  setContextModalOpen(true);
+                }}
+                onOpenHub={() => {
+                  void loadCapabilities();
+                  setHubOpen(true);
+                }}
+                onOpenSubagent={(sid) => void handleSelectSession(sid)}
+                onOpenCodeAsArtifact={handleOpenCodeAsArtifact}
+                onForkAtMessage={(msgId) => {
+                  if (!activeSessionId) return;
+                  void opencodeClient
+                    .forkSession(activeSessionId, msgId)
+                    .then((forked) => {
+                      setSessions((prev) => [forked, ...prev]);
+                      void handleSelectSession(forked.id);
+                      pushToast("Forked session from message", "success");
+                    })
+                    .catch((e) => pushToast(`Fork failed: ${(e as Error).message}`, "danger"));
+                }}
+                onRevertToMessage={(msgId) => {
+                  if (!activeSessionId) return;
+                  void opencodeClient
+                    .stageSessionRevert(activeSessionId, msgId, true)
+                    .then(() => {
+                      void loadSessionMessages(activeSessionId);
+                      pushToast("Reverted turn & staged changes", "caution");
+                    })
+                    .catch((e) => pushToast(`Undo failed: ${(e as Error).message}`, "danger"));
+                }}
+                isReverted={Boolean(activeSession?.revert)}
+                onUndoRevert={() => {
+                  if (!activeSessionId) return;
+                  void opencodeClient
+                    .clearSessionRevert(activeSessionId)
+                    .then(() => {
+                      void loadSessionMessages(activeSessionId);
+                      pushToast("Restored reverted turn", "success");
+                    })
+                    .catch((e) => pushToast(`Redo failed: ${(e as Error).message}`, "danger"));
+                }}
+                externalDraftInsert={externalDraftInsert}
+                onClearExternalDraftInsert={() => setExternalDraftInsert(undefined)}
               />
             ) : (
               <SettingsScreen
@@ -1018,6 +1586,15 @@ export const App: React.FC = () => {
                 }}
                 logs={logs}
                 onRefreshData={() => void refreshMetadata(true)}
+                onOpenHub={(tab) => {
+                  void loadCapabilities();
+                  setHubTab(tab);
+                  setHubOpen(true);
+                }}
+                mcpCount={mcpServers.length}
+                skillCount={skills.length}
+                pluginCount={plugins.length}
+                agentCount={agents.length}
               />
             )}
           </main>
@@ -1025,11 +1602,65 @@ export const App: React.FC = () => {
           <ArtifactPanel
             open={artifactOpen}
             onClose={() => setArtifactOpen(false)}
+            initialTab={artifactInitialTab}
             diffs={diffs}
             files={files}
+            currentBrowseDir={currentBrowseDir}
             selectedFilePath={selectedFilePath}
             selectedFileContent={selectedFileContent}
+            artifacts={artifacts}
+            activeArtifact={activeArtifact}
+            localPreview={localPreview}
+            onClearLocalPreview={() => setLocalPreview(null)}
+            onBrowseDir={(dir) => void handleBrowseDir(dir)}
+            onSearchFiles={(q) => void handleSearchWorkspaceFiles(q)}
             onSelectFile={(p) => void handleSelectWorkspaceFile(p)}
+            onAttachWorkspacePath={(entry) => {
+              const abs = entry.path.startsWith("/")
+                ? entry.path
+                : `${opencodeClient.getWorkspaceDir()}/${entry.path}`;
+              const built = nativeBridge.buildAttachmentForPath(abs);
+              if (built.ok && built.attachment) {
+                setAttachments((prev) => [...prev, built.attachment!]);
+                pushToast(`Attached ${built.attachment.name}`, "success");
+              } else {
+                pushToast(built.error || "Could not attach workspace item", "danger");
+              }
+            }}
+            onSelectArtifact={(id) => {
+              void opencodeClient
+                .getArtifact(id)
+                .then(setActiveArtifact)
+                .catch((e) => pushToast(`Could not load artifact: ${(e as Error).message}`, "danger"));
+            }}
+            onDeleteArtifact={(id) => {
+              void opencodeClient
+                .deleteArtifact(id)
+                .then(() => {
+                  setArtifacts((prev) => prev.filter((a) => a.id !== id));
+                  if (activeArtifact?.info.id === id) setActiveArtifact(null);
+                  pushToast("Deleted artifact");
+                })
+                .catch((e) => pushToast(`Delete artifact failed: ${(e as Error).message}`, "danger"));
+            }}
+            onPublishLocalPreview={(prev) => {
+              const ext = prev.lang === "html" || prev.lang === "svg" ? `.${prev.lang}` : ".txt";
+              const entryName = `index${ext}`;
+              void opencodeClient
+                .createArtifact({
+                  title: prev.title,
+                  entry: entryName,
+                  files: { [entryName]: prev.code },
+                  sessionID: activeSessionId || undefined,
+                })
+                .then((created) => {
+                  setLocalPreview(null);
+                  void loadWorkspaceArtifacts(activeSessionId);
+                  void opencodeClient.getArtifact(created.id).then(setActiveArtifact).catch(() => {});
+                  pushToast(`Saved artifact: ${created.title}`, "success");
+                })
+                .catch((e) => pushToast(`Artifact save failed: ${(e as Error).message}`, "danger"));
+            }}
             onRefresh={() => void loadWorkspaceArtifacts(activeSessionId)}
           />
         </div>
@@ -1082,7 +1713,7 @@ export const App: React.FC = () => {
         onReply={(req, decision, msg) => void handleReplyPermission(req, decision, msg)}
       />
 
-      {/* Interactive Tool Form Modal (websearch provider prompt, question tool, etc.) */}
+      {/* Interactive Tool Form Modal */}
       <FormPromptDialog
         form={pendingForms[0] ?? null}
         submitting={submittingForm}
@@ -1090,7 +1721,7 @@ export const App: React.FC = () => {
         onCancel={(f) => void handleCancelForm(f)}
       />
 
-      {/* Quick Model Picker Sheet (replaces nested Modal/BottomSheet) */}
+      {/* Quick Model Picker Sheet */}
       <ModelPickerSheet
         open={modelModalOpen}
         onClose={() => setModelModalOpen(false)}
@@ -1110,6 +1741,103 @@ export const App: React.FC = () => {
           pushToast(`Attached ${att.name}`, "success");
         }}
         onError={(msg) => pushToast(msg, "danger")}
+      />
+
+      {/* Real Token & Context HUD Modal */}
+      <ContextUsageModal
+        open={contextModalOpen}
+        onClose={() => setContextModalOpen(false)}
+        contextLimit={contextLimit}
+        sessionTokens={sessionTokens}
+        sessionCost={sessionCost}
+        contextUsage={contextUsage}
+        usageLimits={usageLimits}
+        running={isActiveRunning}
+        onCompact={() => {
+          if (!activeSessionId) return;
+          void opencodeClient
+            .compactSession(activeSessionId)
+            .then(() => pushToast("Context compaction queued", "success"))
+            .catch((e) => pushToast(`Compact failed: ${(e as Error).message}`, "danger"));
+        }}
+        onRefresh={() => {
+          if (activeSessionId) {
+            void opencodeClient
+              .getSessionContextUsage(activeSessionId)
+              .then((u) => {
+                if (u) setContextUsage(u);
+              })
+              .catch(() => {});
+          }
+          void opencodeClient.getUsageLimits().then((l) => l && setUsageLimits(l)).catch(() => {});
+        }}
+      />
+
+      {/* MCP, Skills, Plugins & Agents Hub */}
+      <WorkspaceHubModal
+        open={hubOpen}
+        initialTab={hubTab}
+        onClose={() => setHubOpen(false)}
+        mcpServers={mcpServers}
+        mcpResources={mcpResources}
+        skills={skills}
+        plugins={plugins}
+        agents={agents}
+        activeAgentId={activeAgentId}
+        onRefresh={() => void loadCapabilities()}
+        onAddMcp={async (name, cfg) => {
+          await opencodeClient.addMcpServer(name, cfg);
+          await loadCapabilities();
+          pushToast(`Added MCP server ${name}`, "success");
+        }}
+        onToggleMcp={async (name, connect) => {
+          if (connect) {
+            await opencodeClient.connectMcpServer(name);
+            pushToast(`Connected MCP: ${name}`, "success");
+          } else {
+            await opencodeClient.disconnectMcpServer(name);
+            pushToast(`Disconnected MCP: ${name}`, "caution");
+          }
+          await loadCapabilities();
+        }}
+        onRemoveMcp={async (name) => {
+          await opencodeClient.removeMcpServer(name);
+          await loadCapabilities();
+          pushToast(`Removed MCP: ${name}`);
+        }}
+        onRunSkill={async (sk) => {
+          const sid = await ensureActiveSession(`Skill: ${sk.name}`);
+          await opencodeClient.activateSessionSkill(sid, sk.id);
+          setActiveTab("chat");
+          pushToast(`Activated skill: ${sk.name}`, "success");
+        }}
+        onCheckPluginUpdates={async () => {
+          const list = await opencodeClient.checkPluginUpdates();
+          setPlugins(list);
+          pushToast("Checked plugin updates", "info");
+        }}
+        onUpdatePlugins={async (targets) => {
+          await opencodeClient.updatePlugins(targets);
+          await loadCapabilities();
+          pushToast("Updated plugins", "success");
+        }}
+        onAddPluginPackage={async (pkg) => {
+          const docs = await opencodeClient.getConfig().catch(() => []);
+          const existing = new Set<string>();
+          for (const d of docs) {
+            const p = d.info?.plugin;
+            if (Array.isArray(p)) p.forEach((x) => typeof x === "string" && existing.add(x));
+          }
+          existing.add(pkg);
+          await opencodeClient.patchConfig({ plugin: Array.from(existing) });
+          await loadCapabilities();
+          pushToast(`Added plugin: ${pkg}`, "success");
+        }}
+        onSelectAgent={handleSelectAgent}
+        onMentionAgent={(name) => {
+          setActiveTab("chat");
+          setExternalDraftInsert(`@${name}`);
+        }}
       />
 
       {/* Command Palette */}
@@ -1132,13 +1860,26 @@ export const App: React.FC = () => {
           nativeBridge.restartAgentServer();
           pushToast("opencode server restarted", "info");
         }}
+        onOpenHub={(tab) => {
+          void loadCapabilities();
+          setHubTab(tab);
+          setHubOpen(true);
+        }}
+        onOpenUsage={() => setContextModalOpen(true)}
       />
     </div>
   );
 };
 
-function parseModelRef(ref: string): { id: string; providerID: string } | undefined {
+function parseModelRef(
+  ref: string,
+  variant?: string,
+): { id: string; providerID: string; variant?: string } | undefined {
   const idx = ref.indexOf("/");
   if (idx <= 0) return undefined;
-  return { providerID: ref.slice(0, idx), id: ref.slice(idx + 1) };
+  return {
+    providerID: ref.slice(0, idx),
+    id: ref.slice(idx + 1),
+    ...(variant ? { variant } : {}),
+  };
 }

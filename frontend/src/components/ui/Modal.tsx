@@ -22,24 +22,30 @@ export const Modal: React.FC<ModalProps> = ({
   children,
 }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     const prevFocus = document.activeElement as HTMLElement | null;
-    panelRef.current?.focus();
+    if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
+      panelRef.current.focus();
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && dismissible) {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      prevFocus?.focus?.();
+      if (prevFocus && prevFocus.isConnected && !prevFocus.closest("[role='dialog']")) {
+        prevFocus.focus?.();
+      }
     };
-  }, [open, dismissible, onClose]);
+  }, [open, dismissible]);
 
   if (!open) return null;
 
@@ -47,7 +53,7 @@ export const Modal: React.FC<ModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--fc-bg-scrim)] backdrop-blur-[2px]"
       onClick={() => {
-        if (dismissible) onClose();
+        if (dismissible) onCloseRef.current();
       }}
     >
       <div
@@ -68,7 +74,7 @@ export const Modal: React.FC<ModalProps> = ({
             <button
               type="button"
               aria-label="Close dialog"
-              onClick={onClose}
+              onClick={() => onCloseRef.current()}
               className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] hover:text-[var(--fc-text-primary)] shrink-0"
             >
               <X className="w-5 h-5" />

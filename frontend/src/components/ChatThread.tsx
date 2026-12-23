@@ -1,7 +1,37 @@
-import React, { useEffect, useRef, useState } from "react";
-import { ArrowUp, Folder, Paperclip, Square, X, Sparkles } from "lucide-react";
-import type { PickedAttachment, SessionMessage } from "../types/opencode";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUp,
+  Bot,
+  Check,
+  Copy,
+  Folder,
+  Gauge,
+  GitFork,
+  Layers,
+  Paperclip,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Terminal,
+  Undo2,
+  X,
+} from "lucide-react";
+import type {
+  AgentInfo,
+  CommandInfo,
+  PickedAttachment,
+  SessionMessage,
+  SkillInfo,
+  TodoItem,
+  TokenUsageInfo,
+} from "../types/opencode";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { LiveThinkingCard } from "./LiveThinkingCard";
+import { SlashCommandSheet, type BuiltinSlashCommand } from "./SlashCommandSheet";
+import { TaskChecklistBar } from "./TaskChecklistBar";
 import { ToolCallCard } from "./ToolCallCard";
+import { formatTokenCount } from "./ContextUsageModal";
+import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
 import { ThreadSkeleton } from "./ui/Skeleton";
 
 interface ChatThreadProps {
@@ -9,36 +39,37 @@ interface ChatThreadProps {
   loading: boolean;
   running: boolean;
   activeModelLabel: string;
+  activeAgentId: string;
+  agents: AgentInfo[];
+  availableVariants: string[];
+  activeVariant?: string;
+  onSelectVariant: (variant: string | undefined) => void;
+  onCycleAgent: () => void;
+  contextUsed: number;
+  contextLimit: number;
+  sessionTokens: TokenUsageInfo;
+  sessionCost: number;
+  activeSubagents: Array<{ id: string; title?: string; busy?: boolean }>;
+  serverCommands: CommandInfo[];
+  skills: SkillInfo[];
   attachments: PickedAttachment[];
   onRemoveAttachment: (index: number) => void;
   onAttachFile: () => void;
   onSend: (text: string) => void;
+  onRunSlashCommand: (cmd: BuiltinSlashCommand, args: string) => void;
   onInterrupt: () => void;
   onOpenDiffPanel: () => void;
   onOpenModelPicker: () => void;
-}
-
-function renderFormattedText(text: string): React.ReactNode {
-  // Lightweight inline/fenced code splitter preserving readable editorial typography
-  const segments = text.split(/(```[\s\S]*?```)/g);
-  return segments.map((seg, idx) => {
-    if (seg.startsWith("```") && seg.endsWith("```")) {
-      const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, "");
-      return (
-        <pre
-          key={idx}
-          className="fc-selectable fc-mono my-2.5 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[13px] leading-relaxed overflow-x-auto whitespace-pre"
-        >
-          <code>{inner}</code>
-        </pre>
-      );
-    }
-    return (
-      <span key={idx} className="whitespace-pre-wrap break-words">
-        {seg}
-      </span>
-    );
-  });
+  onOpenContextModal: () => void;
+  onOpenHub: () => void;
+  onOpenSubagent: (sessionId: string) => void;
+  onOpenCodeAsArtifact: (code: string, lang: string) => void;
+  onForkAtMessage: (messageId: string) => void;
+  onRevertToMessage: (messageId: string) => void;
+  isReverted?: boolean;
+  onUndoRevert?: () => void;
+  externalDraftInsert?: string;
+  onClearExternalDraftInsert?: () => void;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -46,46 +77,231 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   loading,
   running,
   activeModelLabel,
+  activeAgentId,
+  agents,
+  availableVariants,
+  activeVariant,
+  onSelectVariant,
+  onCycleAgent,
+  contextUsed,
+  contextLimit,
+  sessionCost,
+  activeSubagents,
+  serverCommands,
+  skills,
   attachments,
   onRemoveAttachment,
   onAttachFile,
   onSend,
+  onRunSlashCommand,
   onInterrupt,
   onOpenDiffPanel,
   onOpenModelPicker,
+  onOpenContextModal,
+  onOpenHub,
+  onOpenSubagent,
+  onOpenCodeAsArtifact,
+  onForkAtMessage,
+  onRevertToMessage,
+  isReverted,
+  onUndoRevert,
+  externalDraftInsert,
+  onClearExternalDraftInsert,
 }) => {
   const [draft, setDraft] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [trigger, setTrigger] = useState<{
+    mode: "slash" | "mention" | null;
+    query: string;
+    atIndex: number;
+  }>({ mode: null, query: "", atIndex: 0 });
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (externalDraftInsert) {
+      setDraft((prev) => (prev ? `${prev} ${externalDraftInsert}` : externalDraftInsert));
+      onClearExternalDraftInsert?.();
+      setTimeout(() => textareaRef.current?.focus(), 40);
+    }
+  }, [externalDraftInsert, onClearExternalDraftInsert]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, running]);
 
+  // Extract latest todos from any todowrite tool calls
+  const latestTodos = useMemo<TodoItem[]>(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.type !== "assistant") continue;
+      for (let j = m.content.length - 1; j >= 0; j--) {
+        const p = m.content[j];
+        if (p.type === "tool" && p.name.toLowerCase() === "todowrite") {
+          const metaTodos = p.state.metadata?.todos;
+          if (Array.isArray(metaTodos)) return metaTodos;
+          const inputTodos = (p.state.input as { todos?: TodoItem[] } | undefined)?.todos;
+          if (Array.isArray(inputTodos)) return inputTodos;
+        }
+      }
+    }
+    return [];
+  }, [messages]);
+
+  // Live thinking state derivation
+  const { activeStepLabel, runStartedAt, lastCompletedDuration } = useMemo(() => {
+    let step = "Thinking & planning...";
+    let started: number | undefined;
+    let lastSec: number | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.type === "assistant") {
+        if (!started) started = m.time.created;
+        if (m.time.completed && m.time.created && lastSec === undefined) {
+          lastSec = Math.max(1, (m.time.completed - m.time.created) / 1000);
+        }
+        for (let j = m.content.length - 1; j >= 0; j--) {
+          const part = m.content[j];
+          if (part.type === "tool" && (part.state.status === "running" || part.state.status === "streaming")) {
+            step = `Running ${part.name}...`;
+            break;
+          }
+          if (part.type === "reasoning" && part.text.trim()) {
+            const firstLine = part.text.trim().split("\n").pop()?.slice(0, 56) || "Reasoning...";
+            step = firstLine;
+            break;
+          }
+        }
+        break;
+      }
+    }
+    return {
+      activeStepLabel: step,
+      runStartedAt: started,
+      lastCompletedDuration: !running ? lastSec : undefined,
+    };
+  }, [messages, running]);
+
+  const detectTrigger = (val: string) => {
+    if (val.startsWith("/")) {
+      const spaceIdx = val.indexOf(" ");
+      if (spaceIdx === -1) {
+        setTrigger({ mode: "slash", query: val.slice(1), atIndex: 0 });
+        return;
+      }
+    }
+    const mentionMatch = val.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
+    if (mentionMatch) {
+      const idx = val.lastIndexOf("@");
+      setTrigger({ mode: "mention", query: mentionMatch[1] || "", atIndex: idx });
+      return;
+    }
+    setTrigger({ mode: null, query: "", atIndex: 0 });
+  };
+
   const submit = () => {
     const trimmed = draft.trim();
     if (!trimmed && attachments.length === 0) return;
+
+    if (trimmed.startsWith("/")) {
+      const withoutSlash = trimmed.slice(1);
+      const firstSpace = withoutSlash.search(/\s/);
+      const cmdName = (firstSpace === -1 ? withoutSlash : withoutSlash.slice(0, firstSpace)).toLowerCase();
+      const args = firstSpace === -1 ? "" : withoutSlash.slice(firstSpace + 1).trim();
+      const isServer = serverCommands.some((c) => c.name.toLowerCase() === cmdName);
+      const isSkill = skills.some((s) => s.name.toLowerCase() === cmdName);
+      setDraft("");
+      setTrigger({ mode: null, query: "", atIndex: 0 });
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+      onRunSlashCommand(
+        {
+          name: cmdName,
+          description: "",
+          source: isServer ? "server" : isSkill ? "skill" : "client",
+        },
+        args,
+      );
+      return;
+    }
+
     setDraft("");
+    setTrigger({ mode: null, query: "", atIndex: 0 });
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     onSend(trimmed);
   };
 
+  const handleCopyMessage = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+    } catch {
+      // Clipboard blocked in some WebView contexts
+    }
+  };
+
+  const pct =
+    contextLimit > 0 ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0;
+
   return (
     <div className="flex flex-col h-full min-h-0">
+      <TaskChecklistBar
+        todos={latestTodos}
+        activeSubagents={activeSubagents}
+        onOpenSubagent={onOpenSubagent}
+      />
+
+      {isReverted && onUndoRevert && (
+        <div className="border-b border-[var(--fc-caution)]/30 bg-[var(--fc-caution-soft)] px-3 py-1.5 flex items-center justify-between gap-2 text-[12px]">
+          <span className="text-[var(--fc-caution)] font-medium">
+            Reverted turn staged — send a new message or restore
+          </span>
+          <button
+            type="button"
+            onClick={onUndoRevert}
+            className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Redo
+          </button>
+        </div>
+      )}
+
       <div className="fc-scroll flex-1 px-4 py-4">
         {loading ? (
           <ThreadSkeleton />
         ) : messages.length === 0 ? (
-          <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center max-w-md mx-auto px-4 space-y-3">
-            <div className="w-11 h-11 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/30 flex items-center justify-center">
-              <Sparkles className="w-5 h-5 text-[var(--fc-accent)]" />
-            </div>
+          <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center max-w-md mx-auto px-4 space-y-3.5">
+            <InfinityBrandLogo width={88} state="idle" />
             <h2 className="text-[18px] font-semibold text-[var(--fc-text-primary)]">
               Ready in local workspace
             </h2>
-            <p className="text-[14px] text-[var(--fc-text-secondary)]">
-              Ask FREE-CODE to inspect code, edit files with diff previews, or run commands inside the Termux execution sandbox.
+            <p className="text-[13.5px] text-[var(--fc-text-secondary)]">
+              Ask FREE-CODE to edit files, run commands, launch subagents, or type{" "}
+              <span className="fc-mono text-[var(--fc-accent)]">/</span> for slash commands.
             </p>
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+              {["/init", "/review", "/mcps", "/skills", "/agents"].map((cmd) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  onClick={() => {
+                    const name = cmd.slice(1);
+                    onRunSlashCommand(
+                      {
+                        name,
+                        description: "",
+                        source: name === "init" || name === "review" ? "server" : "client",
+                      },
+                      "",
+                    );
+                  }}
+                  className="fc-focus-ring px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] fc-mono text-[11.5px] text-[var(--fc-text-secondary)] hover:text-[var(--fc-accent)] hover:border-[var(--fc-accent)]/40"
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <div className="max-w-3xl mx-auto space-y-5 pb-4">
@@ -109,20 +325,38 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           ))}
                         </div>
                       )}
-                      <div className="fc-selectable">{renderFormattedText(msg.text)}</div>
+                      <div className="fc-selectable whitespace-pre-wrap break-words">{msg.text}</div>
                     </div>
                   </div>
                 );
               }
 
               if (msg.type === "assistant") {
+                const plainText = msg.content
+                  .filter((p) => p.type === "text")
+                  .map((p) => (p as { text: string }).text)
+                  .join("\n\n");
+                const tokTotal = msg.tokens
+                  ? msg.tokens.input +
+                    msg.tokens.output +
+                    msg.tokens.reasoning +
+                    msg.tokens.cache.read
+                  : 0;
+
                 return (
-                  <div key={msg.id} className="fc-animate-enter space-y-1.5">
+                  <div key={msg.id} className="fc-animate-enter space-y-1.5 group">
                     <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--fc-text-muted)]">
                       <span className="uppercase tracking-wider text-[var(--fc-accent)]">FREE-CODE</span>
                       <span>·</span>
-                      <span className="fc-mono">{msg.model.id}</span>
+                      <span className="fc-mono truncate">{msg.model.id}</span>
+                      {msg.agent && (
+                        <>
+                          <span>·</span>
+                          <span>{msg.agent}</span>
+                        </>
+                      )}
                     </div>
+
                     <div className="fc-selectable text-[15px] leading-relaxed text-[var(--fc-text-primary)]">
                       {msg.content.map((part, idx) => {
                         if (part.type === "tool") {
@@ -131,6 +365,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                               key={part.id || idx}
                               tool={part}
                               onInspectDiff={onOpenDiffPanel}
+                              onOpenSubagent={onOpenSubagent}
                             />
                           );
                         }
@@ -140,12 +375,25 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                               key={idx}
                               className="my-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-subtle)] px-3 py-2 text-[13px] text-[var(--fc-text-secondary)]"
                             >
-                              <summary className="cursor-pointer font-medium select-none">Reasoning</summary>
-                              <div className="mt-1.5 whitespace-pre-wrap">{part.text}</div>
+                              <summary className="cursor-pointer font-medium select-none">
+                                Reasoning
+                              </summary>
+                              <div className="mt-1.5">
+                                <MarkdownRenderer
+                                  text={part.text}
+                                  onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+                                />
+                              </div>
                             </details>
                           );
                         }
-                        return <div key={idx}>{renderFormattedText(part.text)}</div>;
+                        return (
+                          <MarkdownRenderer
+                            key={idx}
+                            text={part.text}
+                            onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+                          />
+                        );
                       })}
                       {msg.error && (
                         <div className="mt-2 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/35 text-[13px] text-[var(--fc-danger)]">
@@ -153,6 +401,107 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {/* Message Token / Cost / Actions Row */}
+                    {msg.time.completed && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--fc-text-muted)]">
+                        <div className="flex items-center gap-2 fc-mono">
+                          {tokTotal > 0 && (
+                            <span>
+                              {formatTokenCount(msg.tokens!.input)} in ·{" "}
+                              {formatTokenCount(msg.tokens!.output)} out
+                            </span>
+                          )}
+                          {typeof msg.cost === "number" && msg.cost > 0 && (
+                            <span>· ${msg.cost.toFixed(4)}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {plainText && (
+                            <button
+                              type="button"
+                              aria-label="Copy response"
+                              onClick={() => handleCopyMessage(msg.id, plainText)}
+                              className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                            >
+                              {copiedId === msg.id ? (
+                                <Check className="w-3 h-3 text-[var(--fc-accent)]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedId === msg.id ? "Copied" : "Copy"}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Fork from here"
+                            onClick={() => onForkAtMessage(msg.id)}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                          >
+                            <GitFork className="w-3 h-3" />
+                            <span>Fork</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Undo to before this response"
+                            onClick={() => onRevertToMessage(msg.id)}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-caution)]"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            <span>Undo</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (msg.type === "shell") {
+                const out =
+                  typeof msg.output === "string" ? msg.output : msg.output?.text || "";
+                return (
+                  <div
+                    key={msg.id}
+                    className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[12px] fc-mono text-[var(--fc-text-secondary)]">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fc-text-primary)]">
+                        <Terminal className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
+                        $ {msg.command}
+                      </span>
+                      {typeof msg.exit === "number" && (
+                        <span>exit {msg.exit}</span>
+                      )}
+                    </div>
+                    {out && (
+                      <pre className="fc-selectable fc-mono text-[12px] max-h-48 overflow-auto whitespace-pre-wrap break-words text-[var(--fc-text-secondary)]">
+                        {out}
+                      </pre>
+                    )}
+                  </div>
+                );
+              }
+
+              if (msg.type === "skill") {
+                return (
+                  <div
+                    key={msg.id}
+                    className="flex items-center justify-center gap-1.5 text-[12px] text-[var(--fc-text-secondary)] py-1"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--fc-caution)]" />
+                    <span>Skill activated: {msg.name || msg.skill}</span>
+                  </div>
+                );
+              }
+
+              if (msg.type === "compaction") {
+                return (
+                  <div
+                    key={msg.id}
+                    className="my-1 px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-subtle)] text-[12px] text-[var(--fc-text-secondary)] text-center"
+                  >
+                    Context compacted{msg.summary ? ` — ${msg.summary.slice(0, 120)}` : ""}
                   </div>
                 );
               }
@@ -168,106 +517,206 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               return null;
             })}
 
-            {running && (
-              <div className="flex items-center gap-2 text-[13px] text-[var(--fc-text-secondary)] py-1">
-                <span className="inline-block w-2 h-2 rounded-full bg-[var(--fc-accent)] animate-pulse" />
-                <span>Agent running...</span>
-              </div>
+            {(running || lastCompletedDuration !== undefined) && (
+              <LiveThinkingCard
+                running={running}
+                modelLabel={activeModelLabel}
+                agentLabel={activeAgentId}
+                activeStepLabel={activeStepLabel}
+                startedAt={runStartedAt}
+                completedDurationSec={lastCompletedDuration}
+              />
             )}
             <div ref={endRef} />
           </div>
         )}
       </div>
 
-      {/* Composer */}
-      <div className="border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 py-2.5">
-        <div className="max-w-3xl mx-auto space-y-2">
-          {attachments.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {attachments.map((att, idx) => (
-                <span
-                  key={idx}
-                  title={att.path || att.uri}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
+      {/* Composer + Live Token HUD */}
+      <div className="border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 pt-2 pb-2.5">
+        <div className="max-w-3xl mx-auto">
+          <SlashCommandSheet
+            mode={trigger.mode}
+            query={trigger.query}
+            serverCommands={serverCommands}
+            agents={agents}
+            skills={skills}
+            onPickSlash={(cmd) => {
+              if (cmd.argsHint) {
+                setDraft(`/${cmd.name} `);
+                setTrigger({ mode: null, query: "", atIndex: 0 });
+                setTimeout(() => textareaRef.current?.focus(), 20);
+              } else {
+                setDraft("");
+                setTrigger({ mode: null, query: "", atIndex: 0 });
+                onRunSlashCommand(cmd, "");
+              }
+            }}
+            onPickMention={(agentName) => {
+              const next = `${draft.slice(0, trigger.atIndex)}@${agentName} `;
+              setDraft(next);
+              setTrigger({ mode: null, query: "", atIndex: 0 });
+              setTimeout(() => textareaRef.current?.focus(), 20);
+            }}
+          />
+
+          <div className="space-y-2">
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {attachments.map((att, idx) => (
+                  <span
+                    key={idx}
+                    title={att.path || att.uri}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
+                  >
+                    {att.kind === "directory" && (
+                      <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
+                    )}
+                    <span className="truncate max-w-[180px]">{att.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.name}`}
+                      onClick={() => onRemoveAttachment(idx)}
+                      className="p-0.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-end gap-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] px-2.5 py-1.5 focus-within:border-[var(--fc-border-focus)] transition-colors">
+              <button
+                type="button"
+                aria-label="Attach file"
+                onClick={onAttachFile}
+                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
+              >
+                <Paperclip className="w-5 h-5" />
+              </button>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraft(val);
+                  detectTrigger(val);
+                  e.target.style.height = "auto";
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submit();
+                  }
+                }}
+                placeholder="Ask or type / for commands..."
+                aria-label="Message prompt"
+                className="flex-1 min-h-[44px] max-h-[140px] py-2.5 bg-transparent text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)] resize-none outline-none leading-snug"
+              />
+
+              {running ? (
+                <button
+                  type="button"
+                  aria-label="Stop running task"
+                  onClick={onInterrupt}
+                  className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] bg-[var(--fc-danger-soft)] text-[var(--fc-danger)] border border-[var(--fc-danger)]/40 shrink-0"
                 >
-                  {att.kind === "directory" && (
-                    <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
-                  )}
-                  <span className="truncate max-w-[180px]">{att.name}</span>
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="Send message"
+                  onClick={submit}
+                  disabled={!draft.trim() && attachments.length === 0}
+                  className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] disabled:opacity-40 hover:bg-[var(--fc-accent-hover)] transition-colors shrink-0"
+                >
+                  <ArrowUp className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            {/* Bottom Chips + Real Context / Token HUD */}
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fc-text-muted)] px-0.5">
+              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={onOpenModelPicker}
+                  aria-label="Change active model"
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
+                >
+                  <span className="fc-mono text-[var(--fc-text-primary)] truncate">
+                    {activeModelLabel}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onCycleAgent}
+                  aria-label="Switch active agent"
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                >
+                  <Bot className="w-3 h-3 text-[var(--fc-accent)]" />
+                  <span className="font-medium text-[var(--fc-text-primary)]">{activeAgentId}</span>
+                </button>
+
+                {availableVariants.length > 0 && (
                   <button
                     type="button"
-                    aria-label={`Remove ${att.name}`}
-                    onClick={() => onRemoveAttachment(idx)}
-                    className="p-0.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                    aria-label="Cycle reasoning effort variant"
+                    onClick={() => {
+                      const idx = activeVariant ? availableVariants.indexOf(activeVariant) : -1;
+                      const next =
+                        idx + 1 < availableVariants.length
+                          ? availableVariants[idx + 1]
+                          : undefined;
+                      onSelectVariant(next);
+                    }}
+                    className="fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] shrink-0"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    {activeVariant ? `effort: ${activeVariant}` : "effort: auto"}
                   </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onOpenHub}
+                  aria-label="Open MCP, Skills, Plugins & Agents hub"
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>Tools</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenContextModal}
+                aria-label="Inspect token and context usage"
+                className="fc-focus-ring inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 shrink-0 fc-mono"
+              >
+                <Gauge
+                  className={`w-3 h-3 ${
+                    pct >= 85
+                      ? "text-[var(--fc-danger)]"
+                      : pct >= 65
+                        ? "text-[var(--fc-caution)]"
+                        : "text-[var(--fc-accent)]"
+                  }`}
+                />
+                <span className="text-[var(--fc-text-primary)]">
+                  {formatTokenCount(contextUsed)}/{formatTokenCount(contextLimit)}
                 </span>
-              ))}
+                <span className="text-[var(--fc-text-muted)]">{pct}%</span>
+                {sessionCost > 0 && (
+                  <span className="text-[var(--fc-accent)]">${sessionCost.toFixed(3)}</span>
+                )}
+              </button>
             </div>
-          )}
-
-          <div className="flex items-end gap-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] px-2.5 py-1.5 focus-within:border-[var(--fc-border-focus)] transition-colors">
-            <button
-              type="button"
-              aria-label="Attach file"
-              onClick={onAttachFile}
-              className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
-            >
-              <Paperclip className="w-5 h-5" />
-            </button>
-
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                e.target.style.height = "auto";
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-              placeholder="Ask FREE-CODE to build, edit, or run..."
-              aria-label="Message prompt"
-              className="flex-1 min-h-[44px] max-h-[140px] py-2.5 bg-transparent text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)] resize-none outline-none leading-snug"
-            />
-
-            {running ? (
-              <button
-                type="button"
-                aria-label="Stop running task"
-                onClick={onInterrupt}
-                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] bg-[var(--fc-danger-soft)] text-[var(--fc-danger)] border border-[var(--fc-danger)]/40 shrink-0"
-              >
-                <Square className="w-4 h-4 fill-current" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                aria-label="Send message"
-                disabled={!draft.trim() && attachments.length === 0}
-                onClick={submit}
-                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] hover:bg-[var(--fc-accent-hover)] disabled:opacity-40 shrink-0 transition-colors"
-              >
-                <ArrowUp className="w-5 h-5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between px-1 text-[12px] text-[var(--fc-text-muted)]">
-            <button
-              type="button"
-              onClick={onOpenModelPicker}
-              className="fc-focus-ring rounded px-1.5 py-0.5 hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-secondary)] truncate max-w-[70%]"
-            >
-              Model: <span className="text-[var(--fc-text-primary)] font-medium">{activeModelLabel}</span>
-            </button>
-            <span className="hidden sm:inline">Enter to send · Shift+Enter newline</span>
           </div>
         </div>
       </div>

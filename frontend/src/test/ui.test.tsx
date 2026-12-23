@@ -9,6 +9,12 @@ import { SettingsScreen } from "../components/SettingsScreen";
 import { ModelPickerSheet } from "../components/ModelPickerSheet";
 import { AttachmentSheet } from "../components/AttachmentSheet";
 import { FormPromptDialog } from "../components/FormPromptDialog";
+import { MarkdownRenderer } from "../components/MarkdownRenderer";
+import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
+import { ArtifactPanel } from "../components/ArtifactPanel";
+import { ContextUsageModal } from "../components/ContextUsageModal";
+import { ChatThread } from "../components/ChatThread";
+import { BootstrapSplash } from "../components/BootstrapSplash";
 import { App } from "../App";
 
 function assertZeroNativeStockChrome(container: HTMLElement) {
@@ -259,5 +265,216 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       expect.objectContaining({ id: "frm_123" }),
       { choice: "allow" },
     );
+  });
+
+  it("renders MarkdownRenderer GFM tables, inline code, and code blocks", () => {
+    const onOpenArt = vi.fn();
+    const { container } = render(
+      <MarkdownRenderer
+        text={[
+          "## Tool Matrix",
+          "",
+          "| Tool | Status |",
+          "|---|---|",
+          "| `write` | Works |",
+          "",
+          "```html",
+          "<h1>Hello</h1>",
+          "```",
+        ].join("\n")}
+        onOpenCodeAsArtifact={onOpenArt}
+      />,
+    );
+    assertZeroNativeStockChrome(container);
+    expect(container.querySelector("table")).toBeInTheDocument();
+    expect(screen.getByText("Tool Matrix")).toBeInTheDocument();
+    expect(screen.getByText("write")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(onOpenArt).toHaveBeenCalledWith("<h1>Hello</h1>", "html");
+  });
+
+  it("keeps focus on search input inside BottomSheet while typing across re-renders", () => {
+    const Wrapper: React.FC = () => {
+      const [tick, setTick] = React.useState(0);
+      return (
+        <div>
+          <span data-testid="tick">{tick}</span>
+          <ModelPickerSheet
+            open
+            onClose={() => setTick((t) => t + 1)}
+            providers={[{ id: "openrouter", name: "OpenRouter", activation: "enabled" }]}
+            models={[
+              {
+                id: "deepseek-chat",
+                modelID: "deepseek-chat",
+                providerID: "openrouter",
+                name: "DeepSeek Chat",
+                status: "active",
+                enabled: true,
+                limit: { context: 128000, output: 8192 },
+              },
+            ]}
+            activeModelRef="openrouter/deepseek-chat"
+            onSelectModel={vi.fn()}
+          />
+        </div>
+      );
+    };
+    render(<Wrapper />);
+    const input = screen.getByLabelText("Search models") as HTMLInputElement;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "d" } });
+    fireEvent.change(input, { target: { value: "de" } });
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("renders ChatThread with Token HUD, TaskChecklistBar, LiveThinkingCard, and Slash Commands", () => {
+    const onRunSlash = vi.fn();
+    const { container } = render(
+      <ChatThread
+        messages={[
+          {
+            id: "msg_1",
+            type: "assistant",
+            agent: "build",
+            model: { id: "claude-sonnet", providerID: "anthropic" },
+            content: [
+              {
+                type: "tool",
+                id: "call_todo",
+                name: "todowrite",
+                state: {
+                  status: "completed",
+                  metadata: {
+                    todos: [
+                      { content: "Parse markdown", status: "completed" },
+                      { content: "Build HUD", status: "in_progress" },
+                    ],
+                  },
+                },
+              },
+              { type: "text", text: "Done checking!" },
+            ],
+            tokens: { input: 42100, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
+            cost: 0.012,
+            time: { created: 1000, completed: 4000 },
+          },
+        ]}
+        loading={false}
+        running={false}
+        activeModelLabel="anthropic/claude-sonnet"
+        activeAgentId="build"
+        agents={[{ id: "build", name: "build", mode: "primary", hidden: false }]}
+        availableVariants={["low", "high"]}
+        onSelectVariant={vi.fn()}
+        onCycleAgent={vi.fn()}
+        contextUsed={42100}
+        contextLimit={128000}
+        sessionTokens={{ input: 42100, output: 500, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0.012}
+        activeSubagents={[]}
+        serverCommands={[{ name: "review", description: "review git diff" }]}
+        skills={[]}
+        attachments={[]}
+        onRemoveAttachment={vi.fn()}
+        onAttachFile={vi.fn()}
+        onSend={vi.fn()}
+        onRunSlashCommand={onRunSlash}
+        onInterrupt={vi.fn()}
+        onOpenDiffPanel={vi.fn()}
+        onOpenModelPicker={vi.fn()}
+        onOpenContextModal={vi.fn()}
+        onOpenHub={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenCodeAsArtifact={vi.fn()}
+        onForkAtMessage={vi.fn()}
+        onRevertToMessage={vi.fn()}
+      />,
+    );
+    assertZeroNativeStockChrome(container);
+    expect(screen.getByText("42.1k/128.0k")).toBeInTheDocument();
+    expect(screen.getByText("Build HUD")).toBeInTheDocument();
+    const textarea = screen.getByLabelText("Message prompt");
+    fireEvent.change(textarea, { target: { value: "/rev" } });
+    expect(screen.getByRole("listbox", { name: "Slash commands" })).toBeInTheDocument();
+    fireEvent.click(screen.getByText("/review"));
+    expect(onRunSlash).toHaveBeenCalledWith(expect.objectContaining({ name: "review" }), "");
+  });
+
+  it("renders WorkspaceHubModal, ArtifactPanel, ContextUsageModal, and Infinity BootstrapSplash with zero native chrome", () => {
+    const onBrowseDir = vi.fn();
+    render(
+      <>
+        <BootstrapSplash
+          state={{
+            step: "provision_runtime",
+            stepLabel: "Provision",
+            message: "Installing runtime",
+            progress: 45,
+            ready: false,
+            error: null,
+          }}
+          onRetry={vi.fn()}
+        />
+        <WorkspaceHubModal
+          open
+          initialTab="mcp"
+          onClose={vi.fn()}
+          mcpServers={[{ name: "fs", status: { status: "connected" }, title: "Filesystem MCP" }]}
+          mcpResources={{ resources: [], templates: [] }}
+          skills={[]}
+          plugins={[]}
+          agents={[]}
+          activeAgentId="build"
+          onRefresh={vi.fn()}
+          onAddMcp={vi.fn().mockResolvedValue(undefined)}
+          onToggleMcp={vi.fn().mockResolvedValue(undefined)}
+          onRemoveMcp={vi.fn().mockResolvedValue(undefined)}
+          onRunSkill={vi.fn().mockResolvedValue(undefined)}
+          onCheckPluginUpdates={vi.fn().mockResolvedValue(undefined)}
+          onUpdatePlugins={vi.fn().mockResolvedValue(undefined)}
+          onAddPluginPackage={vi.fn().mockResolvedValue(undefined)}
+          onSelectAgent={vi.fn().mockResolvedValue(undefined)}
+          onMentionAgent={vi.fn()}
+        />
+        <ArtifactPanel
+          open
+          initialTab="files"
+          onClose={vi.fn()}
+          diffs={[]}
+          files={[{ name: "src", path: "src", type: "directory" }]}
+          currentBrowseDir=""
+          selectedFileContent={null}
+          selectedFilePath={null}
+          artifacts={[]}
+          activeArtifact={null}
+          localPreview={null}
+          onClearLocalPreview={vi.fn()}
+          onBrowseDir={onBrowseDir}
+          onSearchFiles={vi.fn()}
+          onSelectFile={vi.fn()}
+          onSelectArtifact={vi.fn()}
+          onDeleteArtifact={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+        <ContextUsageModal
+          open
+          onClose={vi.fn()}
+          contextLimit={128000}
+          sessionTokens={{ input: 1000, output: 200, reasoning: 50, cache: { read: 0, write: 0 } }}
+          sessionCost={0.005}
+          contextUsage={null}
+          usageLimits={null}
+          running={false}
+          onCompact={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("Filesystem MCP")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("src"));
+    expect(onBrowseDir).toHaveBeenCalledWith("src");
   });
 });

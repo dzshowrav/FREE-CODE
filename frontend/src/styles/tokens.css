@@ -122,12 +122,18 @@ code {
   -webkit-touch-callout: default;
 }
 
-/* Prevent Android WebView zoom-on-focus */
+/* Prevent Android WebView zoom-on-focus while keeping placeholders compact */
 input,
 textarea {
   font-size: 16px !important;
   appearance: none;
   -webkit-appearance: none;
+}
+
+input::placeholder,
+textarea::placeholder {
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 /* Hide stock scrollbars cleanly while keeping custom subtle styling */
@@ -202,13 +208,145 @@ textarea {
   animation: fc-shimmer 1.4s infinite linear;
 }
 
+/* Infinity brand logo animations (hero splash + mini thinking indicator) */
+.fc-logo-aura {
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(66, 133, 244, 0.24),
+    rgba(234, 67, 53, 0.20),
+    rgba(251, 188, 5, 0.18),
+    rgba(52, 168, 83, 0.24),
+    rgba(66, 133, 244, 0.24)
+  );
+  filter: blur(26px);
+  opacity: 0;
+  transition: opacity 0.45s ease;
+  pointer-events: none;
+}
+
+.fc-logo-thinking .fc-logo-aura {
+  opacity: 1;
+  animation: fc-aura-spin 5s linear infinite;
+}
+
+.fc-static-ribbons {
+  opacity: 1;
+  transition: opacity 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.fc-logo-thinking .fc-static-ribbons {
+  opacity: 0.28;
+}
+
+.fc-logo-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.fc-logo-thinking .fc-logo-eye {
+  animation: fc-natural-blink 3.8s ease-in-out infinite;
+}
+
+.fc-loop-lines {
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+
+.fc-logo-thinking .fc-loop-lines {
+  opacity: 1;
+}
+
+.fc-loop-line {
+  fill: none;
+  stroke-width: 44;
+  stroke-linecap: butt;
+  stroke-linejoin: round;
+  stroke-dasharray: 44 56;
+  stroke-dashoffset: 0;
+}
+
+.fc-logo-thinking .fc-loop-line.fc-l1 {
+  animation: fc-infinite-glide 2.4s linear infinite;
+}
+
+.fc-logo-thinking .fc-loop-line.fc-l2 {
+  animation: fc-infinite-glide 2.4s linear -1.2s infinite;
+}
+
+.fc-logo-complete .fc-brand-logo {
+  animation: fc-settle-pop 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes fc-infinite-glide {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes fc-natural-blink {
+  0%,
+  78%,
+  100% {
+    transform: scaleY(1);
+  }
+  82% {
+    transform: scaleY(0.08);
+  }
+  86% {
+    transform: scaleY(1);
+  }
+  90% {
+    transform: scaleY(0.08);
+  }
+  94% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes fc-aura-spin {
+  0% {
+    transform: rotate(0deg) scale(0.96);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.05);
+  }
+  100% {
+    transform: rotate(360deg) scale(0.96);
+  }
+}
+
+@keyframes fc-settle-pop {
+  0% {
+    transform: scale(0.93);
+    filter: brightness(1.22);
+  }
+  55% {
+    transform: scale(1.04);
+    filter: brightness(1.06);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --fc-duration-fast: 0ms;
     --fc-duration-base: 0ms;
   }
   .fc-animate-enter,
-  .fc-skeleton {
+  .fc-skeleton,
+  .fc-logo-thinking .fc-logo-aura,
+  .fc-logo-thinking .fc-logo-eye,
+  .fc-logo-thinking .fc-loop-line,
+  .fc-logo-complete .fc-brand-logo {
     animation: none !important;
   }
   *,
@@ -224,7 +362,11 @@ textarea {
 }
 
 [data-motion="reduced"] .fc-animate-enter,
-[data-motion="reduced"] .fc-skeleton {
+[data-motion="reduced"] .fc-skeleton,
+[data-motion="reduced"] .fc-logo-thinking .fc-logo-aura,
+[data-motion="reduced"] .fc-logo-thinking .fc-logo-eye,
+[data-motion="reduced"] .fc-logo-thinking .fc-loop-line,
+[data-motion="reduced"] .fc-logo-complete .fc-brand-logo {
   animation: none !important;
 }
 
