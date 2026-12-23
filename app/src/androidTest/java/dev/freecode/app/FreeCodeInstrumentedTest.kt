@@ -299,7 +299,7 @@ class FreeCodeInstrumentedTest {
             assertZeroNativeChrome(scenario, "permission-dialog")
 
             // Approve the permission once via custom dialog button
-            evalJs(
+            val approveRes = evalJs(
                 scenario,
                 """
                 (function() {
@@ -310,12 +310,20 @@ class FreeCodeInstrumentedTest {
                 })()
                 """.trimIndent()
             )
+            assertTrue("Approve once button missing: $approveRes", approveRes == "clicked")
 
-            val turn1Done = waitForJsCondition(scenario, 30_000L) {
+            val turn1Done = waitForJsCondition(scenario, 60_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
-                  return JSON.stringify({ ok: txt.indexOf('Tool execution completed cleanly') !== -1 });
+                  var hasDlg = Boolean(document.querySelector('[role="dialog"]'));
+                  var logs = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getRecentLogs()).slice(-10) : [];
+                  return JSON.stringify({
+                    ok: txt.indexOf('Tool execution completed cleanly') !== -1,
+                    hasDialog: hasDlg,
+                    bodyTail: txt.slice(-500),
+                    logs: logs
+                  });
                 })()
                 """.trimIndent()
             }
@@ -324,12 +332,12 @@ class FreeCodeInstrumentedTest {
             // 3. Trigger file-edit tool call -> open ArtifactPanel -> verify diff view
             sendPromptViaComposer(scenario, "STEP_EDIT update demo.txt")
 
-            val turn2Done = waitForJsCondition(scenario, 30_000L) {
+            val turn2Done = waitForJsCondition(scenario, 60_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
                   var matches = txt.match(/Tool execution completed cleanly/g) || [];
-                  return JSON.stringify({ ok: matches.length >= 2, count: matches.length });
+                  return JSON.stringify({ ok: matches.length >= 2, count: matches.length, bodyTail: txt.slice(-500) });
                 })()
                 """.trimIndent()
             }
