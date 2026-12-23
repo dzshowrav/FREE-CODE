@@ -1,0 +1,110 @@
+import path from "node:path"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { build } from "../frontend/node_modules/vite/dist/node/index.js"
+import { compiledModelsSnapshotModule, bundledModelsSnapshot } from "../opencode/packages/core/script/models-snapshot"
+
+const rootDir = path.resolve(import.meta.dirname)
+const runtimeOutDir = path.resolve(rootDir, "../app/src/main/assets/runtime")
+mkdirSync(runtimeOutDir, { recursive: true })
+
+console.log("[opencode-runtime] Compiling models.dev snapshot...")
+const snapshotModule = compiledModelsSnapshotModule(await bundledModelsSnapshot())
+
+console.log("[opencode-runtime] Bundling headless opencode-server.mjs via Vite SSR...")
+await build({
+  configFile: false,
+  root: rootDir,
+  plugins: [
+    {
+      name: "freecode:resolve-workspace",
+      enforce: "pre",
+      resolveId(source, importer, options) {
+        if (
+          importer &&
+          importer.replaceAll("\\", "/").endsWith("/opencode-runtime/src/freecode-entry.ts") &&
+          !source.startsWith(".") &&
+          !path.isAbsolute(source) &&
+          !source.startsWith("node:") &&
+          !source.startsWith("virtual:")
+        ) {
+          return this.resolve(source, path.resolve(rootDir, "../opencode/packages/server/src/process.ts"), {
+            ...options,
+            skipSelf: true,
+          })
+        }
+      },
+    },
+    {
+      name: "freecode:raw-text",
+      enforce: "pre",
+      async load(id) {
+        if (snapshotModule && /models-dev[/\\]bundled\.[jt]s$/.test(id)) return snapshotModule
+        if (!id.endsWith(".md") && !id.endsWith(".txt")) return
+        return `export default ${JSON.stringify(await readFile(id, "utf8"))}`
+      },
+    },
+    {
+      name: "freecode:runtime-fixes",
+      enforce: "pre",
+      transform(code, id) {
+        const norm = id.replaceAll("\\", "/")
+        if (norm.endsWith("turndown/lib/turndown.es.js")) {
+          return (
+            `import domino from "@mixmark-io/domino"\n` +
+            code.replace("    var domino = require('@mixmark-io/domino');", "")
+          )
+        }
+        if (norm.endsWith("/ffi-rs/index.js")) {
+          return [
+            "const noop = () => { throw new Error('ffi-rs unavailable on Android Bionic'); };",
+            "export const DataType = new Proxy({}, { get: (_t, k) => k });",
+            "export const PointerType = {};",
+            "export const FFITypeTag = {};",
+            "export const open = noop;",
+            "export const close = noop;",
+            "export const load = noop;",
+            "export const isNullPointer = noop;",
+            "export const createPointer = noop;",
+            "export const restorePointer = noop;",
+            "export const unwrapPointer = noop;",
+            "export const wrapPointer = noop;",
+            "export const freePointer = noop;",
+            "export const funcConstructor = noop;",
+            "export default { DataType, PointerType, FFITypeTag, open, close, load, isNullPointer, createPointer, restorePointer, unwrapPointer, wrapPointer, freePointer, funcConstructor };",
+          ].join("\n")
+        }
+        if (norm.endsWith("/fff-node/dist/src/binary.js")) {
+          return code.replace("export function findBinary() {", "export function findBinary() { return '';")
+        }
+      },
+    },
+  ],
+  resolve: {
+    conditions: ["node"],
+    alias: [
+      { find: /^virtual:opencode-app-assets$/, replacement: path.resolve(rootDir, "src/empty-assets.ts") },
+    ],
+  },
+  define: {
+    "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
+  },
+  ssr: { noExternal: true },
+  build: {
+    ssr: "src/freecode-entry.ts",
+    target: "node26",
+    outDir: runtimeOutDir,
+    emptyOutDir: false,
+    minify: true,
+    rollupOptions: {
+      output: {
+        format: "esm",
+        entryFileNames: "opencode-server.mjs",
+        inlineDynamicImports: true,
+      },
+    },
+  },
+})
+
+writeFileSync(path.join(runtimeOutDir, "package.json"), JSON.stringify({ type: "module" }, null, 2) + "\n")
+console.log("[opencode-runtime] Built:", path.join(runtimeOutDir, "opencode-server.mjs"))

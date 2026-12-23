@@ -1,0 +1,508 @@
+package dev.freecode.app.core
+
+import android.content.Context
+import android.os.Build
+import android.system.Os
+import android.util.Log
+import com.termux.shared.file.FileUtils
+import com.termux.shared.termux.TermuxConstants
+import com.termux.shared.termux.file.TermuxFileUtils
+import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
+/**
+ * First-run bootstrap & provisioning coordinator for FREE-CODE:
+ *  1. Extracts the embedded Termux core prefix from libtermux-bootstrap.so (reusing Termux's
+ *     SYMLINKS.txt + staging atomic rename flow).
+ *  2. Provisions Termux proot + Node.js v26 runtime packages for the device ABI with SHA-256 verification.
+ *  3. Installs the vendored opencode headless server runtime into $PREFIX/lib/freecode-opencode.
+ */
+class BootstrapManager(private val context: Context) {
+
+    enum class StepId(val label: String) {
+        CHECK("Checking environment"),
+        EXTRACT_PREFIX("Installing Termux execution core"),
+        PROVISION_RUNTIME("Provisioning Node.js & proot runtime"),
+        INSTALL_OPENCODE("Installing opencode agent engine"),
+        READY("Ready"),
+        ERROR("Bootstrap failed")
+    }
+
+    data class ProgressState(
+        val step: StepId,
+        val message: String,
+        val progressPercent: Int,
+        val ready: Boolean = false,
+        val error: String? = null
+    )
+
+    private val prefixDir = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
+    private val stagingDir = File(TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH)
+    private val homeDir = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
+    val workspaceDir = File(homeDir, "workspace")
+
+    fun isBootstrapped(): Boolean {
+        val bash = File(prefixDir, "bin/bash")
+        val node = File(prefixDir, "bin/node")
+        val server = File(prefixDir, "lib/freecode-opencode/opencode-server.mjs")
+        val launcher = File(prefixDir, "bin/freecode-opencode")
+        return bash.exists() && node.exists() && server.exists() && launcher.exists()
+    }
+
+    fun runBootstrap(onProgress: (ProgressState) -> Unit): Result<Unit> {
+        return try {
+            onProgress(ProgressState(StepId.CHECK, "Checking Termux core and agent runtime", 5))
+            ensureBaseDirectories()
+
+            if (!File(prefixDir, "bin/bash").exists() || TermuxFileUtils.isTermuxPrefixDirectoryEmpty()) {
+                onProgress(ProgressState(StepId.EXTRACT_PREFIX, "Extracting Termux core filesystem", 18))
+                extractEmbeddedPrefix()
+                onProgress(ProgressState(StepId.EXTRACT_PREFIX, "Termux execution core installed", 40))
+            }
+
+            if (!File(prefixDir, "bin/node").exists() || !File(prefixDir, "bin/proot").exists()) {
+                onProgress(ProgressState(StepId.PROVISION_RUNTIME, "Resolving Node.js & proot packages", 48))
+                provisionRuntimePackages { msg, pct ->
+                    onProgress(ProgressState(StepId.PROVISION_RUNTIME, msg, pct))
+                }
+            }
+
+            onProgress(ProgressState(StepId.INSTALL_OPENCODE, "Deploying opencode agent runtime", 85))
+            installOpencodeRuntime()
+
+            onProgress(ProgressState(StepId.READY, "Runtime provisioned", 100, ready = true))
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Bootstrap failed", t)
+            val errMsg = t.message ?: t.javaClass.simpleName
+            onProgress(ProgressState(StepId.ERROR, errMsg, 0, ready = false, error = errMsg))
+            Result.failure(t)
+        }
+    }
+
+    private fun ensureBaseDirectories() {
+        TermuxFileUtils.isTermuxFilesDirectoryAccessible(context, true, true)?.let {
+            throw IllegalStateException("Files directory inaccessible: ${it.message}")
+        }
+        if (!homeDir.exists()) homeDir.mkdirs()
+        if (!workspaceDir.exists()) workspaceDir.mkdirs()
+        val tmpDir = File(TermuxConstants.TERMUX_TMP_PREFIX_DIR_PATH)
+        if (!tmpDir.exists()) tmpDir.mkdirs()
+    }
+
+    private fun extractEmbeddedPrefix() {
+        FileUtils.deleteFile("staging prefix", stagingDir.absolutePath, true)
+        FileUtils.deleteFile("prefix", prefixDir.absolutePath, true)
+        TermuxFileUtils.isTermuxPrefixStagingDirectoryAccessible(true, true)?.let {
+            throw IllegalStateException("Staging directory inaccessible: ${it.message}")
+        }
+
+        val zipBytes = BootstrapNative.getZip()
+        val symlinks = ArrayList<Pair<String, String>>(64)
+        val buffer = ByteArray(16384)
+
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val name = entry.name
+                if (name == "SYMLINKS.txt") {
+                    val reader = InputStreamReader(zis).buffered()
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val parts = line!!.split("←")
+                        if (parts.size != 2) throw IllegalStateException("Malformed SYMLINKS.txt line")
+                        val target = parts[0]
+                        val linkPath = File(stagingDir, parts[1]).absolutePath
+                        File(linkPath).parentFile?.mkdirs()
+                        symlinks.add(target to linkPath)
+                    }
+                } else {
+                    val outFile = File(stagingDir, name)
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read == -1) break
+                                fos.write(buffer, 0, read)
+                            }
+                        }
+                        if (name.startsWith("bin/") ||
+                            name.startsWith("libexec") ||
+                            name.startsWith("lib/apt/apt-helper") ||
+                            name.startsWith("lib/apt/methods")
+                        ) {
+                            Os.chmod(outFile.absolutePath, 448) // 0700
+                        }
+                    }
+                }
+            }
+        }
+
+        if (symlinks.isEmpty()) {
+            throw IllegalStateException("Bootstrap archive missing SYMLINKS.txt")
+        }
+        for ((target, linkPath) in symlinks) {
+            try {
+                File(linkPath).delete()
+                Os.symlink(target, linkPath)
+            } catch (e: Exception) {
+                Log.w(TAG, "Symlink warning for $linkPath -> $target: ${e.message}")
+            }
+        }
+
+        if (!stagingDir.renameTo(prefixDir)) {
+            throw IllegalStateException("Failed to rename staging prefix to $prefixDir")
+        }
+
+        File(prefixDir, "tmp").mkdirs()
+        TermuxShellEnvironment.writeEnvironmentToFile(context)
+    }
+
+    private fun provisionRuntimePackages(onProgress: (String, Int) -> Unit) {
+        val arch = detectTermuxArch()
+        val mirrorBase = TERMUX_MIRRORS.firstOrNull { isReachable("$it/dists/stable/Release") }
+            ?: TERMUX_MIRRORS.first()
+
+        onProgress("Fetching Termux $arch package index", 54)
+        val packagesText = downloadText("$mirrorBase/dists/stable/main/binary-$arch/Packages")
+        val index = parseAptPackagesIndex(packagesText)
+
+        val rootPackages = listOf("nodejs", "proot", "ripgrep")
+        val needed = resolvePackageClosure(rootPackages, index)
+        val stagingExtract = File(prefixDir, "tmp/deb-extract").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val total = needed.size.coerceAtLeast(1)
+        needed.forEachIndexed { idx, pkgName ->
+            val pkg = index[pkgName] ?: return@forEachIndexed
+            val pct = 58 + ((idx + 1) * 24) / total
+            onProgress("Installing $pkgName (${pkg.version})", pct)
+            val debFile = File(stagingExtract, "${pkgName}.deb")
+            downloadFileWithSha256("$mirrorBase/${pkg.filename}", debFile, pkg.sha256)
+            extractDebIntoPrefix(debFile, stagingExtract)
+            debFile.delete()
+        }
+        stagingExtract.deleteRecursively()
+    }
+
+    private fun extractDebIntoPrefix(debFile: File, workDir: File) {
+        val dataTar = extractDataMemberFromAr(debFile, workDir)
+            ?: throw IllegalStateException("No data.tar.* found in ${debFile.name}")
+        val unpackDir = File(workDir, "unpacked").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val tarBin = File(prefixDir, "bin/tar").absolutePath
+        val pb = ProcessBuilder(tarBin, "-xf", dataTar.absolutePath, "-C", unpackDir.absolutePath)
+        pb.environment()["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+        pb.environment()["PATH"] = "${File(prefixDir, "bin").absolutePath}:/system/bin"
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        dataTar.delete()
+        if (code != 0) {
+            throw IllegalStateException("tar extraction failed ($code): $output")
+        }
+
+        val embeddedUsr = File(unpackDir, "data/data/com.termux/files/usr")
+        if (embeddedUsr.exists()) {
+            mergeDirectory(embeddedUsr, prefixDir)
+        }
+        unpackDir.deleteRecursively()
+    }
+
+    private fun mergeDirectory(src: File, dst: File) {
+        if (!dst.exists()) dst.mkdirs()
+        val children = src.listFiles() ?: return
+        for (child in children) {
+            val target = File(dst, child.name)
+            if (isSymlink(child)) {
+                val linkTarget = Os.readlink(child.absolutePath)
+                if (target.exists() || isSymlink(target)) target.delete()
+                Os.symlink(linkTarget, target.absolutePath)
+            } else if (child.isDirectory) {
+                mergeDirectory(child, target)
+            } else {
+                if (target.exists() || isSymlink(target)) target.delete()
+                child.copyTo(target, overwrite = true)
+                if (child.canExecute() || dst.absolutePath.endsWith("/bin") || dst.absolutePath.contains("/libexec")) {
+                    try {
+                        Os.chmod(target.absolutePath, 493) // 0755
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isSymlink(file: File): Boolean {
+        return try {
+            val stat = Os.lstat(file.absolutePath)
+            (stat.st_mode and 61440) == 40960 // S_ISLNK
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Minimal POSIX `ar` archive reader extracting `data.tar.xz` / `data.tar.gz` / `data.tar.zst` / `data.tar`.
+     */
+    private fun extractDataMemberFromAr(arFile: File, outDir: File): File? {
+        BufferedInputStream(FileInputStream(arFile)).use { input ->
+            val magic = ByteArray(8)
+            if (input.read(magic) != 8 || String(magic) != "!<arch>\n") {
+                throw IllegalStateException("Invalid .deb ar header in ${arFile.name}")
+            }
+            val header = ByteArray(60)
+            while (true) {
+                var readTotal = 0
+                while (readTotal < 60) {
+                    val r = input.read(header, readTotal, 60 - readTotal)
+                    if (r == -1) return null
+                    readTotal += r
+                }
+                val rawName = String(header, 0, 16).trim().trimEnd('/')
+                val sizeStr = String(header, 48, 10).trim()
+                val size = sizeStr.toLongOrNull() ?: return null
+                if (rawName.startsWith("data.tar")) {
+                    val outFile = File(outDir, rawName)
+                    BufferedOutputStream(FileOutputStream(outFile)).use { out ->
+                        var remaining = size
+                        val buf = ByteArray(16384)
+                        while (remaining > 0) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val r = input.read(buf, 0, toRead)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            remaining -= r
+                        }
+                    }
+                    return outFile
+                } else {
+                    var toSkip = size + (size % 2)
+                    while (toSkip > 0) {
+                        val skipped = input.skip(toSkip)
+                        if (skipped <= 0) {
+                            if (input.read() == -1) break
+                            toSkip -= 1
+                        } else {
+                            toSkip -= skipped
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun installOpencodeRuntime() {
+        val runtimeDir = File(prefixDir, "lib/freecode-opencode").apply { mkdirs() }
+        copyAsset("runtime/opencode-server.mjs", File(runtimeDir, "opencode-server.mjs"))
+        copyAsset("runtime/package.json", File(runtimeDir, "package.json"))
+
+        val binDir = File(prefixDir, "bin").apply { mkdirs() }
+        val launcher = File(binDir, "freecode-opencode")
+        launcher.writeText(
+            """
+            |#!${prefixDir.absolutePath}/bin/sh
+            |export PREFIX="${prefixDir.absolutePath}"
+            |export HOME="${homeDir.absolutePath}"
+            |export TMPDIR="${prefixDir.absolutePath}/tmp"
+            |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
+            |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
+            |export OPENCODE_DISABLE_FILEWATCHER="1"
+            |export OPENCODE_DISABLE_FFF="1"
+            |CA_FLAG=""
+            |if "${prefixDir.absolutePath}/bin/node" --help 2>/dev/null | grep -q -- '--use-system-ca'; then
+            |  CA_FLAG="--use-system-ca"
+            |fi
+            |exec "${prefixDir.absolutePath}/bin/node" $CA_FLAG "${runtimeDir.absolutePath}/opencode-server.mjs" "$@"
+            """.trimMargin() + "\n"
+        )
+        Os.chmod(launcher.absolutePath, 493) // 0755
+
+        val execWrapper = File(binDir, "fc-exec")
+        execWrapper.writeText(
+            """
+            |#!${prefixDir.absolutePath}/bin/sh
+            |export PREFIX="${prefixDir.absolutePath}"
+            |export HOME="${homeDir.absolutePath}"
+            |export TMPDIR="${prefixDir.absolutePath}/tmp"
+            |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
+            |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
+            |if [ -x "${prefixDir.absolutePath}/bin/proot" ]; then
+            |  exec "${prefixDir.absolutePath}/bin/proot" -b "${prefixDir.absolutePath}:/data/data/com.termux/files/usr" -b "${homeDir.absolutePath}:/data/data/com.termux/files/home" "$@"
+            |fi
+            |exec "$@"
+            """.trimMargin() + "\n"
+        )
+        Os.chmod(execWrapper.absolutePath, 493) // 0755
+    }
+
+    private fun copyAsset(assetPath: String, target: File) {
+        context.assets.open(assetPath).use { input ->
+            FileOutputStream(target).use { output ->
+                input.copyTo(output)
+            }
+        }
+    }
+
+    private fun detectTermuxArch(): String {
+        for (abi in Build.SUPPORTED_ABIS) {
+            when (abi) {
+                "arm64-v8a" -> return "aarch64"
+                "armeabi-v7a" -> return "arm"
+                "x86_64" -> return "x86_64"
+                "x86" -> return "i686"
+            }
+        }
+        return "aarch64"
+    }
+
+    private data class AptPkg(
+        val name: String,
+        val version: String,
+        val filename: String,
+        val sha256: String,
+        val depends: List<String>
+    )
+
+    private fun parseAptPackagesIndex(text: String): Map<String, AptPkg> {
+        val map = HashMap<String, AptPkg>(4096)
+        var name = ""
+        var version = ""
+        var filename = ""
+        var sha256 = ""
+        var depends = emptyList<String>()
+
+        fun commit() {
+            if (name.isNotEmpty() && filename.isNotEmpty() && sha256.isNotEmpty()) {
+                map[name] = AptPkg(name, version, filename, sha256, depends)
+            }
+            name = ""
+            version = ""
+            filename = ""
+            sha256 = ""
+            depends = emptyList()
+        }
+
+        for (line in text.lineSequence()) {
+            when {
+                line.isBlank() -> commit()
+                line.startsWith("Package: ") -> name = line.removePrefix("Package: ").trim()
+                line.startsWith("Version: ") -> version = line.removePrefix("Version: ").trim()
+                line.startsWith("Filename: ") -> filename = line.removePrefix("Filename: ").trim()
+                line.startsWith("SHA256: ") -> sha256 = line.removePrefix("SHA256: ").trim()
+                line.startsWith("Depends: ") -> {
+                    depends = line.removePrefix("Depends: ")
+                        .split(",")
+                        .mapNotNull { dep ->
+                            dep.trim().split("|").firstOrNull()?.trim()?.substringBefore(" ")?.takeIf { it.isNotEmpty() }
+                        }
+                }
+            }
+        }
+        commit()
+        return map
+    }
+
+    private fun resolvePackageClosure(roots: List<String>, index: Map<String, AptPkg>): List<String> {
+        val ordered = LinkedHashSet<String>()
+        val queue = ArrayDeque(roots)
+        while (queue.isNotEmpty()) {
+            val pkg = queue.removeFirst()
+            if (ordered.contains(pkg)) continue
+            val entry = index[pkg] ?: continue
+            ordered.add(pkg)
+            for (dep in entry.depends) {
+                if (!ordered.contains(dep)) queue.addLast(dep)
+            }
+        }
+        return ordered.toList()
+    }
+
+    private fun isReachable(urlStr: String): Boolean {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..399
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun downloadText(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+        }
+        try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("HTTP ${conn.responseCode} fetching $urlStr")
+            }
+            return conn.inputStream.bufferedReader().readText()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadFileWithSha256(urlStr: String, target: File, expectedSha256: String) {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 60000
+        }
+        try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("HTTP ${conn.responseCode} downloading $urlStr")
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(16384)
+            conn.inputStream.use { input ->
+                FileOutputStream(target).use { out ->
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r == -1) break
+                        digest.update(buf, 0, r)
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                target.delete()
+                throw SecurityException("SHA-256 mismatch for ${target.name}: expected $expectedSha256 got $actual")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    companion object {
+        private const val TAG = "BootstrapManager"
+        private val TERMUX_MIRRORS = listOf(
+            "https://packages-cf.termux.dev/apt/termux-main",
+            "https://mirror.accum.se/mirror/termux.dev/termux-main"
+        )
+    }
+}

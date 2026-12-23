@@ -1,0 +1,169 @@
+import React, { useMemo, useState } from "react";
+import { MessageSquare, Plus, Search, Trash2, PanelLeftClose, X } from "lucide-react";
+import type { SessionInfo } from "../types/opencode";
+import { BrandMark } from "./ui/BrandMark";
+
+interface SessionDrawerProps {
+  openMobile: boolean;
+  onCloseMobile: () => void;
+  collapsedDesktop: boolean;
+  onToggleCollapseDesktop: () => void;
+  sessions: SessionInfo[];
+  activeSessionId: string | null;
+  runningSessions: Set<string>;
+  onSelectSession: (id: string) => void;
+  onNewSession: () => void;
+  onDeleteSession: (id: string) => void;
+}
+
+export const SessionDrawer: React.FC<SessionDrawerProps> = ({
+  openMobile,
+  onCloseMobile,
+  collapsedDesktop,
+  onToggleCollapseDesktop,
+  sessions,
+  activeSessionId,
+  runningSessions,
+  onSelectSession,
+  onNewSession,
+  onDeleteSession,
+}) => {
+  const [search, setSearch] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => (s.title || s.id).toLowerCase().includes(q));
+  }, [sessions, search]);
+
+  const railBody = (isMobileDrawer: boolean) => (
+    <div className="flex flex-col h-full bg-[var(--fc-bg-surface)] border-r border-[var(--fc-border)]">
+      <div
+        className="flex items-center justify-between px-3.5 py-3 border-b border-[var(--fc-border-subtle)]"
+        style={isMobileDrawer ? { paddingTop: "calc(12px + var(--fc-safe-top))" } : undefined}
+      >
+        <BrandMark size={26} />
+        <button
+          type="button"
+          aria-label={isMobileDrawer ? "Close sessions drawer" : "Collapse sidebar"}
+          onClick={isMobileDrawer ? onCloseMobile : onToggleCollapseDesktop}
+          className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+        >
+          {isMobileDrawer ? <X className="w-5 h-5" /> : <PanelLeftClose className="w-4 h-4" />}
+        </button>
+      </div>
+
+      <div className="p-3 space-y-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            onNewSession();
+            if (isMobileDrawer) onCloseMobile();
+          }}
+          className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] font-semibold text-[14px] hover:bg-[var(--fc-accent-hover)] transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+          <span>New session</span>
+        </button>
+
+        <div className="relative">
+          <Search className="w-4 h-4 text-[var(--fc-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter sessions..."
+            aria-label="Filter sessions"
+            className="fc-focus-ring w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
+          />
+        </div>
+      </div>
+
+      <div className="fc-scroll flex-1 px-2.5 pb-4 space-y-1">
+        {filtered.length === 0 ? (
+          <div className="py-8 text-center text-[13px] text-[var(--fc-text-muted)]">No sessions yet</div>
+        ) : (
+          filtered.map((s) => {
+            const active = s.id === activeSessionId;
+            const busy = runningSessions.has(s.id);
+            return (
+              <div
+                key={s.id}
+                className={`fc-animate-enter group flex items-center gap-1 rounded-[var(--fc-radius-md)] border transition-colors ${
+                  active
+                    ? "bg-[var(--fc-bg-active)] border-[var(--fc-accent)]/40"
+                    : "border-transparent hover:bg-[var(--fc-bg-hover)]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectSession(s.id);
+                    if (isMobileDrawer) onCloseMobile();
+                  }}
+                  className="fc-tap-target fc-focus-ring flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left"
+                >
+                  <MessageSquare
+                    className={`w-4 h-4 shrink-0 ${
+                      busy
+                        ? "text-[var(--fc-accent)] animate-pulse"
+                        : active
+                          ? "text-[var(--fc-accent)]"
+                          : "text-[var(--fc-text-muted)]"
+                    }`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-medium text-[var(--fc-text-primary)] truncate">
+                      {s.title || "New conversation"}
+                    </div>
+                    <div className="text-[11px] text-[var(--fc-text-muted)] truncate">
+                      {new Date(s.time.updated || s.time.created).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                      {busy ? " · running" : ""}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete session ${s.title || s.id}`}
+                  onClick={() => onDeleteSession(s.id)}
+                  className="fc-tap-target fc-focus-ring px-2 text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {/* Persistent collapsible rail on >=768px */}
+      {!collapsedDesktop && (
+        <aside aria-label="Session history" className="hidden md:block w-[272px] shrink-0 h-full">
+          {railBody(false)}
+        </aside>
+      )}
+
+      {/* Swipe-in drawer on phone */}
+      {openMobile && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex bg-[var(--fc-bg-scrim)] backdrop-blur-[2px]"
+          onClick={onCloseMobile}
+        >
+          <div
+            className="fc-animate-enter w-[84vw] max-w-[320px] h-full"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {railBody(true)}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

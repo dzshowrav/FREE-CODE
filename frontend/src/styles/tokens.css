@@ -1,0 +1,235 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --fc-bg-canvas: #0E1116;
+  --fc-bg-surface: #151A22;
+  --fc-bg-elevated: #1C232E;
+  --fc-bg-tool: #11161E;
+  --fc-bg-user: #192432;
+  --fc-bg-hover: rgba(255, 255, 255, 0.05);
+  --fc-bg-active: rgba(20, 184, 138, 0.12);
+  --fc-bg-scrim: rgba(6, 9, 13, 0.72);
+
+  --fc-border: #252E3C;
+  --fc-border-subtle: rgba(255, 255, 255, 0.07);
+  --fc-border-focus: #14B88A;
+
+  --fc-text-primary: #E9EEF5;
+  --fc-text-secondary: #9AA6B8;
+  --fc-text-muted: #6E7B8F;
+  --fc-text-on-accent: #062119;
+
+  --fc-accent: #14B88A;
+  --fc-accent-hover: #19CE9B;
+  --fc-accent-soft: rgba(20, 184, 138, 0.14);
+  --fc-caution: #F59E0B;
+  --fc-caution-soft: rgba(245, 158, 11, 0.14);
+  --fc-danger: #EF4444;
+  --fc-danger-soft: rgba(239, 68, 68, 0.14);
+  --fc-diff-add-bg: rgba(20, 184, 138, 0.13);
+  --fc-diff-add-text: #6EE7B7;
+  --fc-diff-del-bg: rgba(239, 68, 68, 0.13);
+  --fc-diff-del-text: #FCA5A5;
+
+  --fc-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --fc-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.48);
+}
+
+[data-theme="light"] {
+  --fc-bg-canvas: #F6F7F9;
+  --fc-bg-surface: #FFFFFF;
+  --fc-bg-elevated: #ECEFF4;
+  --fc-bg-tool: #F2F4F8;
+  --fc-bg-user: #E8F3F0;
+  --fc-bg-hover: rgba(17, 24, 39, 0.045);
+  --fc-bg-active: rgba(13, 148, 110, 0.1);
+  --fc-bg-scrim: rgba(15, 23, 42, 0.45);
+
+  --fc-border: #DCE2EB;
+  --fc-border-subtle: rgba(15, 23, 42, 0.08);
+  --fc-border-focus: #0D946E;
+
+  --fc-text-primary: #111827;
+  --fc-text-secondary: #4B5565;
+  --fc-text-muted: #717D91;
+  --fc-text-on-accent: #FFFFFF;
+
+  --fc-accent: #0D946E;
+  --fc-accent-hover: #0B7D5D;
+  --fc-accent-soft: rgba(13, 148, 110, 0.12);
+  --fc-caution: #D97706;
+  --fc-caution-soft: rgba(217, 119, 6, 0.12);
+  --fc-danger: #DC2626;
+  --fc-danger-soft: rgba(220, 38, 38, 0.1);
+  --fc-diff-add-bg: rgba(13, 148, 110, 0.12);
+  --fc-diff-add-text: #065F46;
+  --fc-diff-del-bg: rgba(220, 38, 38, 0.1);
+  --fc-diff-del-text: #991B1B;
+
+  --fc-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --fc-shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+
+:root {
+  --fc-radius-sm: 8px;
+  --fc-radius-md: 12px;
+  --fc-radius-lg: 16px;
+  --fc-radius-pill: 9999px;
+
+  --fc-safe-top: env(safe-area-inset-top, 0px);
+  --fc-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --fc-safe-left: env(safe-area-inset-left, 0px);
+  --fc-safe-right: env(safe-area-inset-right, 0px);
+
+  --fc-duration-fast: 140ms;
+  --fc-duration-base: 220ms;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--fc-bg-canvas);
+  color: var(--fc-text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Keep normal text selection inside message content, code blocks, diffs, and text inputs */
+.fc-selectable,
+.fc-selectable *,
+input,
+textarea,
+pre,
+code {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* Prevent Android WebView zoom-on-focus */
+input,
+textarea {
+  font-size: 16px !important;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+/* Hide stock scrollbars cleanly while keeping custom subtle styling */
+.fc-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fc-border) transparent;
+}
+
+.fc-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.fc-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fc-scroll::-webkit-scrollbar-thumb {
+  background: var(--fc-border);
+  border-radius: 9999px;
+}
+
+.fc-tap-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.fc-focus-ring:focus-visible {
+  outline: 2px solid var(--fc-border-focus);
+  outline-offset: 2px;
+}
+
+.fc-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Micro-interactions and animations */
+@keyframes fc-fade-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fc-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.fc-animate-enter {
+  animation: fc-fade-slide-up var(--fc-duration-base) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fc-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--fc-bg-surface) 25%,
+    var(--fc-bg-elevated) 50%,
+    var(--fc-bg-surface) 75%
+  );
+  background-size: 200% 100%;
+  animation: fc-shimmer 1.4s infinite linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fc-duration-fast: 0ms;
+    --fc-duration-base: 0ms;
+  }
+  .fc-animate-enter,
+  .fc-skeleton {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+[data-motion="reduced"] {
+  --fc-duration-fast: 0ms;
+  --fc-duration-base: 0ms;
+}
+
+[data-motion="reduced"] .fc-animate-enter,
+[data-motion="reduced"] .fc-skeleton {
+  animation: none !important;
+}
+
+[data-motion="reduced"] *,
+[data-motion="reduced"] *::before,
+[data-motion="reduced"] *::after {
+  transition-duration: 0.01ms !important;
+}

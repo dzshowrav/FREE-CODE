@@ -1,0 +1,32 @@
+# Gradle & Android
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.keystore
+*.jks
+app/src/main/cpp/bootstrap-*.zip
+
+# Frontend & Node
+node_modules/
+frontend/dist/
+app/src/main/assets/www/
+app/src/main/assets/runtime/opencode-server.mjs
+opencode/node_modules/
+opencode/*/node_modules/
+opencode/packages/*/node_modules/
+opencode/packages/*/dist/
+opencode/packages/*/dist-node/
+
+# IDE & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+captures/
+*.log

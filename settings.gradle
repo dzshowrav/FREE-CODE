@@ -1,0 +1,2 @@
+include ':app', ':terminal-emulator', ':termux-shared'
+rootProject.name = 'FREE-CODE'

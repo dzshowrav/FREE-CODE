@@ -1,0 +1,448 @@
+package dev.freecode.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Binder
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Base64
+import android.util.Log
+import com.termux.shared.termux.TermuxConstants
+import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment
+import dev.freecode.app.R
+import dev.freecode.app.core.BootstrapManager
+import dev.freecode.app.security.ApiKeyVault
+import dev.freecode.app.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Foreground Service supervising the vendored opencode agent server running inside
+ * the Termux $PREFIX environment. Maintains process liveness while backgrounded,
+ * displays a persistent status notification, and isolates provider API keys from logs.
+ */
+class OpencodeAgentService : Service() {
+
+    enum class AgentStatus(val label: String) {
+        STOPPED("Stopped"),
+        STARTING("Starting"),
+        RUNNING("Running"),
+        IDLE("Idle"),
+        ERROR("Error")
+    }
+
+    data class ServiceSnapshot(
+        val status: AgentStatus,
+        val detail: String,
+        val port: Int = DEFAULT_PORT,
+        val pid: Long? = null,
+        val wakeLockHeld: Boolean = false
+    )
+
+    inner class LocalBinder : Binder() {
+        fun getService(): OpencodeAgentService = this@OpencodeAgentService
+    }
+
+    private val binder = LocalBinder()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var vault: ApiKeyVault
+    private lateinit var bootstrapManager: BootstrapManager
+
+    private var agentProcess: Process? = null
+    private var monitorJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val recentLogs = CopyOnWriteArrayList<String>()
+
+    @Volatile
+    private var wantsStop = false
+
+    private val _state = MutableStateFlow(ServiceSnapshot(AgentStatus.STOPPED, "Not started"))
+    val state: StateFlow<ServiceSnapshot> = _state.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        vault = ApiKeyVault(applicationContext)
+        bootstrapManager = BootstrapManager(applicationContext)
+        ensureNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification(_state.value))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification(_state.value))
+
+        when (intent?.action) {
+            ACTION_STOP -> {
+                wantsStop = true
+                stopAgentProcess()
+                releaseLocks()
+                stopForeground(true)
+                stopSelf()
+            }
+            ACTION_RESTART -> {
+                wantsStop = false
+                restartAgent()
+            }
+            ACTION_START, null -> {
+                wantsStop = false
+                ensureAgentStarted()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        wantsStop = true
+        stopAgentProcess()
+        releaseLocks()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    fun ensureAgentStarted() {
+        val current = _state.value.status
+        if ((current == AgentStatus.STARTING || current == AgentStatus.RUNNING || current == AgentStatus.IDLE) &&
+            agentProcess?.isAlive == true
+        ) {
+            return
+        }
+        startAgentInternal()
+    }
+
+    fun restartAgent() {
+        stopAgentProcess()
+        startAgentInternal()
+    }
+
+    fun setWakeLockEnabled(enabled: Boolean) {
+        if (enabled) acquireLocks() else releaseLocks()
+        updateState(_state.value.copy(wakeLockHeld = wakeLock != null))
+    }
+
+    fun getRecentSanitizedLogs(): List<String> = recentLogs.toList()
+
+    fun getServerUrl(): String = "http://127.0.0.1:$DEFAULT_PORT"
+
+    fun getAuthHeader(): String {
+        val password = vault.getOrCreateServerPassword()
+        val token = Base64.encodeToString("opencode:$password".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return "Basic $token"
+    }
+
+    private fun startAgentInternal() {
+        monitorJob?.cancel()
+        monitorJob = serviceScope.launch {
+            if (!bootstrapManager.isBootstrapped()) {
+                updateState(ServiceSnapshot(AgentStatus.ERROR, "Runtime not bootstrapped yet"))
+                return@launch
+            }
+
+            updateState(ServiceSnapshot(AgentStatus.STARTING, "Booting opencode agent server", wakeLockHeld = wakeLock != null))
+
+            val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
+            val home = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
+            val workspace = bootstrapManager.workspaceDir.apply { mkdirs() }
+            val launcher = File(prefix, "bin/freecode-opencode")
+            val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
+
+            env["HOME"] = home.absolutePath
+            env["PREFIX"] = prefix.absolutePath
+            env["TMPDIR"] = File(prefix, "tmp").apply { mkdirs() }.absolutePath
+            env["LD_LIBRARY_PATH"] = File(prefix, "lib").absolutePath
+            env["PATH"] = "${File(prefix, "bin").absolutePath}:/system/bin:/system/xbin"
+            env["SHELL"] = File(prefix, "bin/bash").let { if (it.exists()) it.absolutePath else File(prefix, "bin/sh").absolutePath }
+            env["XDG_DATA_HOME"] = File(home, ".local/share").apply { mkdirs() }.absolutePath
+            env["XDG_CONFIG_HOME"] = File(home, ".config").apply { mkdirs() }.absolutePath
+            env["XDG_CACHE_HOME"] = File(home, ".cache").apply { mkdirs() }.absolutePath
+            env["XDG_STATE_HOME"] = File(home, ".local/state").apply { mkdirs() }.absolutePath
+            env["OPENCODE_DISABLE_FILEWATCHER"] = "1"
+            env["OPENCODE_DISABLE_FFF"] = "1"
+            env["OPENCODE_CLIENT"] = "free-code-android"
+            env["OPENCODE_PASSWORD"] = vault.getOrCreateServerPassword()
+
+            // Inject stored provider API keys directly into child process env only (never logged).
+            env.putAll(vault.buildProviderEnvironmentMap())
+
+            try {
+                val pb = ProcessBuilder(
+                    launcher.absolutePath,
+                    "serve",
+                    "--hostname", "127.0.0.1",
+                    "--port", DEFAULT_PORT.toString()
+                )
+                pb.directory(workspace)
+                pb.environment().clear()
+                pb.environment().putAll(env)
+                pb.redirectErrorStream(true)
+
+                val proc = pb.start()
+                agentProcess = proc
+                appendSanitizedLog("opencode process launched")
+
+                val readerJob = launch(Dispatchers.IO) {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            appendSanitizedLog(line!!)
+                        }
+                    }
+                }
+
+                // Poll loopback /api/info until server responds 200
+                var healthy = false
+                for (attempt in 0 until 60) {
+                    if (!isActive || !proc.isAlive) break
+                    if (checkServerHealth()) {
+                        healthy = true
+                        break
+                    }
+                    delay(500)
+                }
+
+                if (healthy) {
+                    updateState(
+                        ServiceSnapshot(
+                            status = AgentStatus.RUNNING,
+                            detail = "Listening on 127.0.0.1:$DEFAULT_PORT",
+                            port = DEFAULT_PORT,
+                            wakeLockHeld = wakeLock != null
+                        )
+                    )
+                    // Supervise until exit and keep notification reflecting idle/running
+                    while (isActive && proc.isAlive) {
+                        delay(4000)
+                        val activeSessions = checkActiveSessionCount()
+                        val targetStatus = if (activeSessions > 0) AgentStatus.RUNNING else AgentStatus.IDLE
+                        val detail = if (activeSessions > 0) {
+                            "$activeSessions active task${if (activeSessions == 1) "" else "s"} on :$DEFAULT_PORT"
+                        } else {
+                            "Ready on 127.0.0.1:$DEFAULT_PORT"
+                        }
+                        if (_state.value.status != targetStatus || _state.value.detail != detail) {
+                            updateState(
+                                ServiceSnapshot(
+                                    status = targetStatus,
+                                    detail = detail,
+                                    port = DEFAULT_PORT,
+                                    wakeLockHeld = wakeLock != null
+                                )
+                            )
+                        }
+                    }
+                } else if (!wantsStop) {
+                    val code = runCatching { proc.exitValue() }.getOrNull()
+                    updateState(
+                        ServiceSnapshot(
+                            status = AgentStatus.ERROR,
+                            detail = "Agent server failed health check (exit=$code)",
+                            wakeLockHeld = wakeLock != null
+                        )
+                    )
+                }
+
+                readerJob.cancel()
+                val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
+                if (!wantsStop && _state.value.status != AgentStatus.ERROR) {
+                    updateState(
+                        ServiceSnapshot(
+                            status = AgentStatus.ERROR,
+                            detail = "opencode exited unexpectedly (code $exitCode)",
+                            wakeLockHeld = wakeLock != null
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                val safeMsg = vault.redactSecrets(t.message ?: t.javaClass.simpleName)
+                Log.e(TAG, "Failed to supervise opencode: $safeMsg")
+                appendSanitizedLog("Supervisor error: $safeMsg")
+                updateState(ServiceSnapshot(AgentStatus.ERROR, safeMsg, wakeLockHeld = wakeLock != null))
+            }
+        }
+    }
+
+    private fun stopAgentProcess() {
+        monitorJob?.cancel()
+        monitorJob = null
+        agentProcess?.let { proc ->
+            runCatching {
+                proc.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        proc.destroyForcibly()
+                    }
+                }
+            }
+        }
+        agentProcess = null
+        updateState(ServiceSnapshot(AgentStatus.STOPPED, "Agent server stopped", wakeLockHeld = wakeLock != null))
+    }
+
+    private fun checkServerHealth(): Boolean {
+        return try {
+            val conn = (URL("${getServerUrl()}/api/info").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1000
+                readTimeout = 1500
+                setRequestProperty("Authorization", getAuthHeader())
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code == 200
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun checkActiveSessionCount(): Int {
+        return try {
+            val conn = (URL("${getServerUrl()}/api/session/active").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1000
+                readTimeout = 1500
+                setRequestProperty("Authorization", getAuthHeader())
+            }
+            val code = conn.responseCode
+            val body = if (code == 200) conn.inputStream.bufferedReader().readText() else ""
+            conn.disconnect()
+            if (code != 200) return 0
+            // Count occurrences of "\"running\"" in { data: { ses_...: { type: "running" } } }
+            Regex("\"running\"").findAll(body).count()
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun appendSanitizedLog(line: String) {
+        val safe = vault.redactSecrets(line)
+        recentLogs.add(safe)
+        while (recentLogs.size > 150) {
+            recentLogs.removeAt(0)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireLocks() {
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecode:agent-wakelock").apply {
+                acquire()
+            }
+        }
+        if (wifiLock == null) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "freecode:agent-wifilock").apply {
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { wakeLock?.release() }
+        wakeLock = null
+        runCatching { wifiLock?.release() }
+        wifiLock = null
+    }
+
+    private fun updateState(snapshot: ServiceSnapshot) {
+        _state.value = snapshot
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(snapshot))
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                setShowBadge(false)
+                description = "Persistent status for the local FREE-CODE agent runtime"
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(snapshot: ServiceSnapshot): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val immutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val contentPi = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag)
+
+        val restartPi = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, OpencodeAgentService::class.java).setAction(ACTION_RESTART),
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+        )
+        val stopPi = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, OpencodeAgentService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val statusTitle = "FREE-CODE · ${snapshot.status.label}"
+        val contentText = buildString {
+            append(snapshot.detail)
+            if (snapshot.wakeLockHeld) append(" · WakeLock")
+        }
+
+        return builder
+            .setContentTitle(statusTitle)
+            .setContentText(contentText)
+            .setSmallIcon(R.drawable.ic_service_notification)
+            .setColor(0xFF14B88A.toInt())
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setContentIntent(contentPi)
+            .addAction(android.R.drawable.ic_menu_rotate, getString(R.string.notification_action_restart), restartPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.notification_action_stop), stopPi)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "OpencodeAgentService"
+        private const val CHANNEL_ID = "freecode_agent_channel"
+        private const val NOTIFICATION_ID = 4096
+        const val DEFAULT_PORT = 4096
+        const val ACTION_START = "dev.freecode.app.action.START_AGENT"
+        const val ACTION_RESTART = "dev.freecode.app.action.RESTART_AGENT"
+        const val ACTION_STOP = "dev.freecode.app.action.STOP_AGENT"
+    }
+}
