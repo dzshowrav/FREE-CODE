@@ -160,7 +160,7 @@ export class OpencodeApiClient {
 
   async listMessages(sessionId: string): Promise<SessionMessage[]> {
     const res = await this.request<{ data: SessionMessage[] }>(
-      `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=300`,
+      `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`,
     );
     return res.data ?? [];
   }
@@ -568,6 +568,19 @@ export class OpencodeApiClient {
   async readFileText(relativePath: string): Promise<string> {
     const clean = relativePath.replace(/^\/+/, "");
     return this.request<string>(`/api/fs/read/${clean}`, {}, true);
+  }
+
+  async writeFileText(filePath: string, content: string): Promise<void> {
+    const qs = new URLSearchParams({ path: filePath });
+    await this.request<void>(
+      `/api/experimental/fs/write?${qs.toString()}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: content,
+      },
+      true,
+    );
   }
 
   subscribeEvents(

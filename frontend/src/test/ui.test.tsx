@@ -15,6 +15,7 @@ import { ArtifactPanel } from "../components/ArtifactPanel";
 import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
 import { BootstrapSplash } from "../components/BootstrapSplash";
+import { opencodeClient } from "../api/opencodeClient";
 import { App } from "../App";
 
 function assertZeroNativeStockChrome(container: HTMLElement) {
@@ -476,5 +477,18 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("Filesystem MCP")).toBeInTheDocument();
     fireEvent.click(screen.getByText("src"));
     expect(onBrowseDir).toHaveBeenCalledWith("src");
+  });
+
+  it("queries session messages with limit <= 200 matching opencode schema", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await opencodeClient.listMessages("ses_test123");
+    const requestedUrl = String(fetchSpy.mock.calls[0]?.[0] ?? "");
+    expect(requestedUrl).toContain("limit=200");
+    fetchSpy.mockRestore();
   });
 });

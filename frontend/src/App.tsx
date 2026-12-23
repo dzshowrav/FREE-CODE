@@ -1823,15 +1823,22 @@ export const App: React.FC = () => {
         }}
         onAddPluginPackage={async (pkg) => {
           const docs = await opencodeClient.getConfig().catch(() => []);
-          const existing = new Set<string>();
-          for (const d of docs) {
-            const p = d.info?.plugin;
-            if (Array.isArray(p)) p.forEach((x) => typeof x === "string" && existing.add(x));
+          const globalDoc = docs.find((d) => d.type === "document" && d.path && d.path.includes(".config/opencode"));
+          const configPath =
+            globalDoc?.path ||
+            (storageStatus.homeDir ? `${storageStatus.homeDir}/.config/opencode/opencode.json` : "opencode.json");
+          const baseInfo: Record<string, unknown> = globalDoc?.info ? { ...globalDoc.info } : {};
+          const existingList = Array.isArray(baseInfo.plugins) ? [...baseInfo.plugins] : [];
+          const already = existingList.some(
+            (item) => item === pkg || (typeof item === "object" && item !== null && (item as { package?: string }).package === pkg),
+          );
+          if (!already) {
+            existingList.push(pkg);
           }
-          existing.add(pkg);
-          await opencodeClient.patchConfig({ plugin: Array.from(existing) });
+          baseInfo.plugins = existingList;
+          await opencodeClient.writeFileText(configPath, JSON.stringify(baseInfo, null, 2) + "\n");
           await loadCapabilities();
-          pushToast(`Added plugin: ${pkg}`, "success");
+          pushToast(`Added plugin "${pkg}" to opencode.json — restart server to load`, "success");
         }}
         onSelectAgent={handleSelectAgent}
         onMentionAgent={(name) => {
