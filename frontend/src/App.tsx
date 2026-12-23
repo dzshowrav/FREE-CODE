@@ -289,39 +289,52 @@ export const App: React.FC = () => {
     let unsubscribeSse: (() => void) | null = null;
 
     const init = async () => {
-      // Wait for server /api/info readiness
-      for (let i = 0; i < 40; i++) {
-        if (cancelled) return;
-        try {
-          await opencodeClient.getInfo();
-          break;
-        } catch {
-          await new Promise((r) => setTimeout(r, 500));
+      try {
+        // Wait for server /api/info readiness
+        let serverUp = false;
+        for (let i = 0; i < 60; i++) {
+          if (cancelled) return;
+          try {
+            await opencodeClient.getInfo();
+            serverUp = true;
+            break;
+          } catch {
+            await new Promise((r) => setTimeout(r, 500));
+          }
+        }
+        if (cancelled || !serverUp) {
+          if (!cancelled) pushToast("Timed out waiting for opencode server /api/info", "danger");
+          return;
+        }
+
+        const sessList = await refreshMetadata();
+        let targetId = activeSessionRef.current;
+        if (!targetId || !sessList.some((s) => s.id === targetId)) {
+          if (sessList.length > 0) {
+            targetId = sessList[0].id;
+          } else {
+            const created = await opencodeClient.createSession({ title: "New workspace session" });
+            setSessions([created]);
+            targetId = created.id;
+          }
+        }
+        if (targetId && !cancelled) {
+          setActiveSessionId(targetId);
+          await loadSessionMessages(targetId);
+          await loadWorkspaceArtifacts(targetId);
+        }
+
+        if (!cancelled) {
+          unsubscribeSse = opencodeClient.subscribeEvents(
+            (ev: OpencodeEvent) => handleOpencodeEvent(ev),
+            (connected) => setSseConnected(connected),
+          );
+        }
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(`Agent connection error: ${(err as Error).message}`, "danger");
         }
       }
-      if (cancelled) return;
-
-      const sessList = await refreshMetadata();
-      let targetId = activeSessionRef.current;
-      if (!targetId || !sessList.some((s) => s.id === targetId)) {
-        if (sessList.length > 0) {
-          targetId = sessList[0].id;
-        } else {
-          const created = await opencodeClient.createSession({ title: "New workspace session" });
-          setSessions([created]);
-          targetId = created.id;
-        }
-      }
-      if (targetId && !cancelled) {
-        setActiveSessionId(targetId);
-        await loadSessionMessages(targetId);
-        await loadWorkspaceArtifacts(targetId);
-      }
-
-      unsubscribeSse = opencodeClient.subscribeEvents(
-        (ev: OpencodeEvent) => handleOpencodeEvent(ev),
-        (connected) => setSseConnected(connected),
-      );
     };
 
     void init();

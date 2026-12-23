@@ -258,9 +258,23 @@ class FreeCodeInstrumentedTest {
                 """
                 (function() {
                   var boot = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getBootstrapState()) : { ready: false };
+                  var svc = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getServiceStatus()) : { status: 'missing' };
+                  var logs = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getRecentLogs()).slice(-12) : [];
                   var prompt = document.querySelector('textarea[aria-label="Message prompt"]');
-                  var connected = (document.body.innerText || '').indexOf('Connected') !== -1;
-                  return JSON.stringify({ ok: Boolean(boot.ready && prompt && connected), step: boot.step, msg: boot.message, err: boot.error });
+                  var bodyTxt = document.body.innerText || '';
+                  var connected = bodyTxt.indexOf('Connected') !== -1;
+                  return JSON.stringify({
+                    ok: Boolean(boot.ready && prompt && connected),
+                    step: boot.step,
+                    msg: boot.message,
+                    err: boot.error,
+                    svcStatus: svc.status,
+                    svcDetail: svc.detail,
+                    hasPrompt: Boolean(prompt),
+                    connected: connected,
+                    logs: logs,
+                    bodyHead: bodyTxt.slice(0, 400)
+                  });
                 })()
                 """.trimIndent()
             }

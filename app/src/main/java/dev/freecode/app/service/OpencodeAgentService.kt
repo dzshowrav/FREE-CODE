@@ -214,9 +214,9 @@ class OpencodeAgentService : Service() {
                     }
                 }
 
-                // Poll loopback /api/info until server responds 200
+                // Poll loopback /api/info until server responds 200 (up to 60s)
                 var healthy = false
-                for (attempt in 0 until 60) {
+                for (attempt in 0 until 120) {
                     if (!isActive || !proc.isAlive) break
                     if (checkServerHealth()) {
                         healthy = true
