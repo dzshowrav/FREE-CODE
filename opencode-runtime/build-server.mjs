@@ -124,8 +124,8 @@ const buildResult = await build({
 
 writeFileSync(path.join(runtimeOutDir, "package.json"), JSON.stringify({ type: "module" }, null, 2) + "\n")
 const outputs = Array.isArray(buildResult) ? buildResult.flatMap((r) => r.output ?? []) : buildResult?.output ?? []
-const builtinSet = new Set([...builtinModules, ...builtinModules.map((m) => m.replace(/^node:/, ""))])
-const externalImports = outputs.flatMap((o) => o.imports ?? []).filter((imp) => !builtinSet.has(imp) && !imp.startsWith("./"))
+const builtinSet = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)])
+const externalImports = outputs.flatMap((o) => o.imports ?? []).filter((imp) => !imp.startsWith("node:") && !builtinSet.has(imp) && !imp.startsWith("./"))
 console.log("[opencode-runtime] External non-builtin imports in bundle:", JSON.stringify(externalImports))
 if (externalImports.length > 0) {
   throw new Error(`Unbundled third-party imports remain in opencode-server.mjs: ${externalImports.join(", ")}`)
