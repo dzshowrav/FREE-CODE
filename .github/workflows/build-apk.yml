@@ -154,11 +154,12 @@ jobs:
           APK=$(ls -1 app/build/outputs/apk/debug/*.apk | head -n 1)
           echo "Inspecting $APK with $BT_DIR"
           BADGING=$("$BT_DIR/aapt2" dump badging "$APK")
-          echo "$BADGING" | head -n 10
+          echo "$BADGING" | grep -E "^(package:|minSdkVersion:|targetSdkVersion:|uses-permission:)" || true
           echo "$BADGING" | grep -q "package: name='dev.freecode.app'"
-          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -q "minSdkVersion:'26'"
           echo "$BADGING" | grep -q "targetSdkVersion:'28'"
-          MANIFEST=$("$BT_DIR/aapt2" dump xmltree "$APK" --file AndroidManifest.xml)
+          MANIFEST=$("$BT_DIR/aapt2" dump xmltree --file AndroidManifest.xml "$APK")
+          echo "$MANIFEST" | grep -E "package=|sharedUserId|permission|provider|authorities" | head -n 40 || true
           if echo "$MANIFEST" | grep -E "sharedUserId|com\.termux|com\.anthropic\.claude"; then
             echo "ERROR: Conflicting manifest identifier or permission found!"
             exit 1
