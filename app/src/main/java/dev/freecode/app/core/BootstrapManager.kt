@@ -70,7 +70,7 @@ class BootstrapManager(private val context: Context) {
     }
 
     /**
-     * Mirrors original Termux's ~/storage/* symlinks into /storage/emulated/0 so
+     * Mirrors original Termux's ~/storage symlinks into /storage/emulated/0 so
      * tools and agents can access shared storage cleanly from $HOME/storage.
      */
     fun setupStorageSymlinks(): Boolean {
