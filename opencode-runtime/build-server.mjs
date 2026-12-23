@@ -124,6 +124,12 @@ const buildResult = await build({
         format: "esm",
         entryFileNames: "opencode-server.mjs",
         inlineDynamicImports: true,
+        banner: [
+          'import { fileURLToPath as __fcFileURLToPath } from "node:url";',
+          'import { dirname as __fcDirname } from "node:path";',
+          "var __filename = __fcFileURLToPath(import.meta.url);",
+          "var __dirname = __fcDirname(__filename);",
+        ].join("\n"),
       },
     },
   },
