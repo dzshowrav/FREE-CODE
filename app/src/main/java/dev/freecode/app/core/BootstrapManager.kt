@@ -50,7 +50,7 @@ class BootstrapManager(private val context: Context) {
     private val prefixDir = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
     private val stagingDir = File(TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH)
     private val homeDir = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
-    private val runtimeMarker = File(prefixDir, ".freecode-runtime-v2")
+    private val runtimeMarker = File(prefixDir, ".freecode-runtime-v3")
     val workspaceDir = File(homeDir, "workspace")
 
     fun isBootstrapped(): Boolean {
@@ -226,8 +226,7 @@ class BootstrapManager(private val context: Context) {
 
         val tarBin = File(prefixDir, "bin/tar").absolutePath
         val pb = ProcessBuilder(tarBin, "-xf", dataTar.absolutePath, "-C", unpackDir.absolutePath)
-        pb.environment()["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
-        pb.environment()["PATH"] = "${File(prefixDir, "bin").absolutePath}:/system/bin"
+        applySandboxEnvironment(pb.environment(), prefixDir, homeDir)
         pb.redirectErrorStream(true)
         val proc = pb.start()
         val output = proc.inputStream.bufferedReader().readText()
@@ -346,9 +345,20 @@ class BootstrapManager(private val context: Context) {
             |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
             |export OPENCODE_DISABLE_FILEWATCHER="1"
             |export OPENCODE_DISABLE_FFF="1"
+            |export OPENSSL_MODULES="${prefixDir.absolutePath}/lib/ossl-modules"
+            |export OPENSSL_ENGINES="${prefixDir.absolutePath}/lib/engines-3"
+            |if [ -f "${prefixDir.absolutePath}/etc/tls/openssl.cnf" ]; then
+            |  export OPENSSL_CONF="${prefixDir.absolutePath}/etc/tls/openssl.cnf"
+            |else
+            |  export OPENSSL_CONF="/dev/null"
+            |fi
             |if [ -f "${prefixDir.absolutePath}/etc/tls/cert.pem" ]; then
             |  export SSL_CERT_FILE="${prefixDir.absolutePath}/etc/tls/cert.pem"
             |  export NODE_EXTRA_CA_CERTS="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |  export CURL_CA_BUNDLE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |fi
+            |if [ -d "${prefixDir.absolutePath}/etc/tls/certs" ]; then
+            |  export SSL_CERT_DIR="${prefixDir.absolutePath}/etc/tls/certs"
             |fi
             |CA_FLAG=""
             |if "${prefixDir.absolutePath}/bin/node" --help 2>/dev/null | grep -q -- '--use-bundled-ca'; then
@@ -370,6 +380,18 @@ class BootstrapManager(private val context: Context) {
             |export TMPDIR="${prefixDir.absolutePath}/tmp"
             |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
             |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
+            |export OPENSSL_MODULES="${prefixDir.absolutePath}/lib/ossl-modules"
+            |export OPENSSL_ENGINES="${prefixDir.absolutePath}/lib/engines-3"
+            |if [ -f "${prefixDir.absolutePath}/etc/tls/openssl.cnf" ]; then
+            |  export OPENSSL_CONF="${prefixDir.absolutePath}/etc/tls/openssl.cnf"
+            |else
+            |  export OPENSSL_CONF="/dev/null"
+            |fi
+            |if [ -f "${prefixDir.absolutePath}/etc/tls/cert.pem" ]; then
+            |  export SSL_CERT_FILE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |  export NODE_EXTRA_CA_CERTS="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |  export CURL_CA_BUNDLE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |fi
             |if [ -x "${prefixDir.absolutePath}/bin/proot" ]; then
             |  exec "${prefixDir.absolutePath}/bin/proot" -b "${prefixDir.absolutePath}:/data/data/com.termux/files/usr" -b "${homeDir.absolutePath}:/data/data/com.termux/files/home" "$@"
             |fi
@@ -448,11 +470,12 @@ class BootstrapManager(private val context: Context) {
 
     private fun verifyNodeExecutable() {
         val nodeBin = File(prefixDir, "bin/node")
-        val pb = ProcessBuilder(nodeBin.absolutePath, "-e", "process.stdout.write(process.version)")
-        pb.environment()["PREFIX"] = prefixDir.absolutePath
-        pb.environment()["HOME"] = homeDir.absolutePath
-        pb.environment()["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
-        pb.environment()["PATH"] = "${File(prefixDir, "bin").absolutePath}:/system/bin:/system/xbin"
+        val pb = ProcessBuilder(
+            nodeBin.absolutePath,
+            "-e",
+            "import('node:crypto').then(() => process.stdout.write(process.version))"
+        )
+        applySandboxEnvironment(pb.environment(), prefixDir, homeDir)
         pb.redirectErrorStream(true)
         val proc = pb.start()
         val output = proc.inputStream.bufferedReader().readText().trim()
@@ -566,5 +589,32 @@ class BootstrapManager(private val context: Context) {
             "https://mirror.accum.se/mirror/termux.dev/termux-main",
             "https://grimler.se/termux/termux-main"
         )
+
+        /**
+         * Configures Termux binaries and OpenSSL inside FREE-CODE's own $PREFIX sandbox
+         * so they never probe /data/data/com.termux/files/usr/etc/tls/openssl.cnf (which
+         * raises EACCES / exit=13 when real com.termux is installed side-by-side).
+         */
+        fun applySandboxEnvironment(env: MutableMap<String, String>, prefixDir: File, homeDir: File) {
+            env["PREFIX"] = prefixDir.absolutePath
+            env["HOME"] = homeDir.absolutePath
+            env["TMPDIR"] = File(prefixDir, "tmp").apply { mkdirs() }.absolutePath
+            env["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+            env["PATH"] = "${File(prefixDir, "bin").absolutePath}:/system/bin:/system/xbin"
+            val opensslCnf = File(prefixDir, "etc/tls/openssl.cnf")
+            env["OPENSSL_CONF"] = if (opensslCnf.exists()) opensslCnf.absolutePath else "/dev/null"
+            env["OPENSSL_MODULES"] = File(prefixDir, "lib/ossl-modules").absolutePath
+            env["OPENSSL_ENGINES"] = File(prefixDir, "lib/engines-3").absolutePath
+            val certPem = File(prefixDir, "etc/tls/cert.pem")
+            if (certPem.exists()) {
+                env["SSL_CERT_FILE"] = certPem.absolutePath
+                env["NODE_EXTRA_CA_CERTS"] = certPem.absolutePath
+                env["CURL_CA_BUNDLE"] = certPem.absolutePath
+            }
+            val certDir = File(prefixDir, "etc/tls/certs")
+            if (certDir.exists()) {
+                env["SSL_CERT_DIR"] = certDir.absolutePath
+            }
+        }
     }
 }

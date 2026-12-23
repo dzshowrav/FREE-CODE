@@ -198,10 +198,7 @@ class OpencodeAgentService : Service() {
     private fun supportsNodeFlag(nodeBin: File, prefix: File, home: File, flag: String): Boolean {
         return try {
             val pb = ProcessBuilder(nodeBin.absolutePath, "--help")
-            pb.environment()["PREFIX"] = prefix.absolutePath
-            pb.environment()["HOME"] = home.absolutePath
-            pb.environment()["LD_LIBRARY_PATH"] = File(prefix, "lib").absolutePath
-            pb.environment()["PATH"] = "${File(prefix, "bin").absolutePath}:/system/bin:/system/xbin"
+            BootstrapManager.applySandboxEnvironment(pb.environment(), prefix, home)
             pb.redirectErrorStream(true)
             val proc = pb.start()
             val out = proc.inputStream.bufferedReader().readText()
@@ -242,11 +239,7 @@ class OpencodeAgentService : Service() {
             val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
 
-            env["HOME"] = home.absolutePath
-            env["PREFIX"] = prefix.absolutePath
-            env["TMPDIR"] = File(prefix, "tmp").apply { mkdirs() }.absolutePath
-            env["LD_LIBRARY_PATH"] = File(prefix, "lib").absolutePath
-            env["PATH"] = "${File(prefix, "bin").absolutePath}:/system/bin:/system/xbin"
+            BootstrapManager.applySandboxEnvironment(env, prefix, home)
             env["SHELL"] = File(prefix, "bin/bash").let { if (it.exists()) it.absolutePath else File(prefix, "bin/sh").absolutePath }
             env["XDG_DATA_HOME"] = File(home, ".local/share").apply { mkdirs() }.absolutePath
             env["XDG_CONFIG_HOME"] = File(home, ".config").apply { mkdirs() }.absolutePath
@@ -256,11 +249,6 @@ class OpencodeAgentService : Service() {
             env["OPENCODE_DISABLE_FFF"] = "1"
             env["OPENCODE_CLIENT"] = "free-code-android"
             env["OPENCODE_PASSWORD"] = vault.getOrCreateServerPassword()
-            val certPem = File(prefix, "etc/tls/cert.pem")
-            if (certPem.exists()) {
-                env["SSL_CERT_FILE"] = certPem.absolutePath
-                env["NODE_EXTRA_CA_CERTS"] = certPem.absolutePath
-            }
 
             // Inject stored provider API keys directly into child process env only (never logged).
             env.putAll(vault.buildProviderEnvironmentMap())
