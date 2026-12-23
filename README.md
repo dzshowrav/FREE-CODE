@@ -11,7 +11,7 @@
 
 ```text
 +-----------------------------------------------------------------------+
-| Android Host (Kotlin, minSdk 24 / targetSdk 28)                       |
+| Android Host (Kotlin, minSdk 26 / targetSdk 28)                       |
 |                                                                       |
 |  MainActivity (WebView + WebViewAssetLoader)                          |
 |    ├── React + Vite + Tailwind + Alpine SPA (assets/www/)             |
