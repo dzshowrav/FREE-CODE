@@ -229,9 +229,4 @@ jobs:
           profile: ${{ matrix.profile }}
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: false
-          script: |
-            ./gradlew connectedDebugAndroidTest --no-daemon || {
-              echo "=== ADB LOGCAT DUMP (last 250 lines) ==="
-              adb logcat -d -t 250 || true
-              exit 1
-            }
+          script: ./gradlew connectedDebugAndroidTest --no-daemon || (adb logcat -d -t 250 || true; exit 1)
