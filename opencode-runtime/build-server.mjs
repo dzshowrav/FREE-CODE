@@ -12,7 +12,7 @@ console.log("[opencode-runtime] Compiling models.dev snapshot...")
 const snapshotModule = compiledModelsSnapshotModule(await bundledModelsSnapshot())
 
 console.log("[opencode-runtime] Bundling headless opencode-server.mjs via Vite SSR...")
-await build({
+const buildResult = await build({
   configFile: false,
   root: rootDir,
   plugins: [
@@ -107,4 +107,7 @@ await build({
 })
 
 writeFileSync(path.join(runtimeOutDir, "package.json"), JSON.stringify({ type: "module" }, null, 2) + "\n")
+const outputs = Array.isArray(buildResult) ? buildResult.flatMap((r) => r.output ?? []) : buildResult?.output ?? []
+const externalImports = outputs.flatMap((o) => o.imports ?? []).filter((imp) => !imp.startsWith("node:") && !imp.startsWith("./"))
+console.log("[opencode-runtime] External non-node imports in bundle:", JSON.stringify(externalImports))
 console.log("[opencode-runtime] Built:", path.join(runtimeOutDir, "opencode-server.mjs"))

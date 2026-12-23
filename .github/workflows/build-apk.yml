@@ -26,7 +26,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -64,6 +64,25 @@ jobs:
           bun install --ignore-scripts -F @opencode/server -F @opencode/core -F @opencode/util -F @opencode/sdk
           cd ../opencode-runtime
           bun run build
+          TMP_HOME=$(mktemp -d)
+          HOME="$TMP_HOME" XDG_DATA_HOME="$TMP_HOME/data" XDG_CONFIG_HOME="$TMP_HOME/config" XDG_CACHE_HOME="$TMP_HOME/cache" XDG_STATE_HOME="$TMP_HOME/state" OPENCODE_PASSWORD=ci-test-pw OPENCODE_DISABLE_MODELS_FETCH=1 node ../app/src/main/assets/runtime/opencode-server.mjs --hostname 127.0.0.1 --port 4099 > /tmp/oc-smoke.log 2>&1 &
+          OC_PID=$!
+          OK=0
+          for i in $(seq 1 30); do
+            if ! kill -0 "$OC_PID" 2>/dev/null; then break; fi
+            if curl -sf -u "opencode:ci-test-pw" -H "Origin: https://appassets.androidplatform.net" http://127.0.0.1:4099/api/info; then
+              OK=1
+              break
+            fi
+            sleep 0.5
+          done
+          kill "$OC_PID" 2>/dev/null || true
+          rm -rf "$TMP_HOME"
+          if [ "$OK" -ne 1 ]; then
+            echo "=== opencode-server.mjs smoke test failed ==="
+            cat /tmp/oc-smoke.log
+            exit 1
+          fi
 
       - name: Make gradlew executable
         run: chmod +x gradlew
@@ -92,7 +111,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -190,7 +209,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
