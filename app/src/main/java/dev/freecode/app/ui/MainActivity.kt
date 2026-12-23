@@ -1,5 +1,6 @@
 package dev.freecode.app.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
@@ -9,10 +10,13 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.IBinder
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.util.Base64
+import android.provider.Settings
 import android.view.ViewGroup
+import android.webkit.MimeTypeMap
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -26,6 +30,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import com.termux.shared.termux.TermuxConstants
 import dev.freecode.app.bridge.FreeCodeBridge
 import dev.freecode.app.core.BootstrapManager
 import dev.freecode.app.security.ApiKeyVault
@@ -35,6 +40,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -81,15 +88,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Explicitly allowed OS security-boundary file picker (Android Storage Access Framework)
-    private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) return@registerForActivityResult
+    // Multi-file SAF picker supporting any MIME type (documents, binaries, media, archives, source)
+    private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
-            val payload = readPickedFileAsAttachment(uri) ?: return@launch
-            withContext(Dispatchers.Main) {
-                dispatchWebEvent("freecode:file-picked", payload)
+            for (uri in uris) {
+                val payload = resolveOrStageFileAttachment(uri)
+                withContext(Dispatchers.Main) {
+                    if (payload.optBoolean("ok")) {
+                        dispatchWebEvent("freecode:file-picked", payload.getJSONObject("attachment"))
+                    } else {
+                        dispatchWebEvent("freecode:attachment-error", payload)
+                    }
+                }
             }
         }
+    }
+
+    // SAF folder picker supporting attaching any directory (mapped to real /storage path or staged)
+    private val folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
+        if (treeUri == null) return@registerForActivityResult
+        lifecycleScope.launch(Dispatchers.IO) {
+            val payload = resolveOrStageFolderAttachment(treeUri)
+            withContext(Dispatchers.Main) {
+                if (payload.optBoolean("ok")) {
+                    dispatchWebEvent("freecode:file-picked", payload.getJSONObject("attachment"))
+                } else {
+                    dispatchWebEvent("freecode:attachment-error", payload)
+                }
+            }
+        }
+    }
+
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        syncStorageStatusToWeb()
+    }
+
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        syncStorageStatusToWeb()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -152,7 +192,9 @@ class MainActivity : AppCompatActivity() {
                 triggerBootstrap()
             },
             onStartService = { startAndBindAgentService() },
-            onOpenFilePicker = { runOnUiThread { filePickerLauncher.launch(arrayOf("*/*")) } }
+            onOpenFilePicker = { runOnUiThread { filePickerLauncher.launch(arrayOf("*/*")) } },
+            onOpenFolderPicker = { runOnUiThread { folderPickerLauncher.launch(null) } },
+            onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } }
         )
 
         configureWebView(webView)
@@ -169,10 +211,18 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (bootstrapManager.isBootstrapped()) {
+            bootstrapManager.setupStorageSymlinks()
             startAndBindAgentService()
         } else {
             bindService(Intent(this, OpencodeAgentService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
             triggerBootstrap()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (this::bridge.isInitialized && this::webView.isInitialized) {
+            syncStorageStatusToWeb()
         }
     }
 
@@ -226,6 +276,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 dispatchWebEvent("freecode:bootstrap", bootstrapJson(bridge.latestBootstrapState))
+                syncStorageStatusToWeb()
                 agentService?.state?.value?.let { snap ->
                     val json = JSONObject().apply {
                         put("status", snap.status.name.lowercase())
@@ -286,9 +337,42 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(script, null)
     }
 
-    private fun readPickedFileAsAttachment(uri: Uri): JSONObject? {
+    private fun launchStoragePermissionRequest() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Environment.isExternalStorageManager()) {
+                syncStorageStatusToWeb()
+                return
+            }
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            runCatching {
+                allFilesAccessLauncher.launch(appIntent)
+            }.onFailure {
+                runCatching { allFilesAccessLauncher.launch(fallbackIntent) }
+            }
+        } else {
+            storagePermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    private fun syncStorageStatusToWeb() {
+        if (bootstrapManager.hasAllFilesAccess()) {
+            bootstrapManager.setupStorageSymlinks()
+        }
+        val statusJson = JSONObject(bridge.getStorageStatus())
+        dispatchWebEvent("freecode:storage-status", statusJson)
+    }
+
+    private fun resolveOrStageFileAttachment(uri: Uri): JSONObject {
         return try {
-            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
             var name = "attachment"
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -296,17 +380,207 @@ class MainActivity : AppCompatActivity() {
                     if (idx >= 0) name = cursor.getString(idx) ?: name
                 }
             }
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-            if (bytes.size > 4 * 1024 * 1024) return null
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            JSONObject().apply {
-                put("filename", name)
-                put("mime", mime)
-                put("url", "data:$mime;base64,$b64")
-                put("size", bytes.size)
+            val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val ext = safeName.substringAfterLast('.', "").lowercase()
+            val mime = contentResolver.getType(uri)
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
+
+            val directPath = resolveDocumentUriToPath(uri)
+            if (directPath != null) {
+                val directFile = File(directPath)
+                if (directFile.exists() && directFile.isFile && directFile.canRead()) {
+                    return JSONObject().apply {
+                        put("ok", true)
+                        put("attachment", JSONObject().apply {
+                            put("name", directFile.name)
+                            put("mime", mime)
+                            put("uri", Uri.fromFile(directFile).toString())
+                            put("path", directFile.absolutePath)
+                            put("kind", "file")
+                            put("size", directFile.length())
+                            put("sourceMode", "path")
+                        })
+                    }
+                }
             }
-        } catch (_: Throwable) {
-            null
+
+            // Stage SAF content:// files cleanly into workspace/.freecode-attachments/ (up to 20 MB opencode limit)
+            val attachDir = File(bootstrapManager.workspaceDir, ".freecode-attachments").apply { mkdirs() }
+            val stagedFile = File(attachDir, "${System.currentTimeMillis()}-$safeName")
+            var total = 0L
+            val maxBytes = 20L * 1024L * 1024L
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(stagedFile).use { output ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r == -1) break
+                        total += r
+                        if (total > maxBytes) {
+                            output.close()
+                            stagedFile.delete()
+                            return JSONObject().apply {
+                                put("ok", false)
+                                put("error", "File exceeds opencode's 20 MB attachment limit: $name")
+                            }
+                        }
+                        output.write(buf, 0, r)
+                    }
+                }
+            } ?: return JSONObject().apply {
+                put("ok", false)
+                put("error", "Unable to open selected file: $name")
+            }
+
+            JSONObject().apply {
+                put("ok", true)
+                put("attachment", JSONObject().apply {
+                    put("name", name)
+                    put("mime", mime)
+                    put("uri", Uri.fromFile(stagedFile).toString())
+                    put("path", stagedFile.absolutePath)
+                    put("kind", "file")
+                    put("size", total)
+                    put("sourceMode", "staged")
+                })
+            }
+        } catch (t: Throwable) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", t.message ?: "Failed to attach file")
+            }
         }
+    }
+
+    private fun resolveOrStageFolderAttachment(treeUri: Uri): JSONObject {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val directPath = resolveExternalStorageDocId(treeUri.authority, docId)
+            if (directPath != null) {
+                val directDir = File(directPath)
+                if (directDir.exists() && directDir.isDirectory && directDir.canRead()) {
+                    val count = directDir.listFiles()?.size?.toLong() ?: 0L
+                    return JSONObject().apply {
+                        put("ok", true)
+                        put("attachment", JSONObject().apply {
+                            put("name", directDir.name.ifEmpty { "folder" })
+                            put("mime", "application/x-directory")
+                            put("uri", Uri.fromFile(directDir).toString())
+                            put("path", directDir.absolutePath)
+                            put("kind", "directory")
+                            put("size", count)
+                            put("sourceMode", "path")
+                        })
+                    }
+                }
+            }
+
+            // Fallback when All-Files permission isn't granted yet: copy folder contents (<=20 MB, <=200 files)
+            val folderLabel = docId.substringAfter(':').substringAfterLast('/').ifBlank { "folder" }
+            val safeLabel = folderLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val stagingRoot = File(
+                bootstrapManager.workspaceDir,
+                ".freecode-attachments/${System.currentTimeMillis()}-$safeLabel"
+            ).apply { mkdirs() }
+            val stats = StageStats()
+            copyTreeIntoDir(treeUri, docId, stagingRoot, depth = 0, stats = stats)
+
+            JSONObject().apply {
+                put("ok", true)
+                put("attachment", JSONObject().apply {
+                    put("name", folderLabel)
+                    put("mime", "application/x-directory")
+                    put("uri", Uri.fromFile(stagingRoot).toString())
+                    put("path", stagingRoot.absolutePath)
+                    put("kind", "directory")
+                    put("size", stats.files.toLong())
+                    put("sourceMode", "staged")
+                })
+            }
+        } catch (t: Throwable) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", t.message ?: "Failed to attach folder")
+            }
+        }
+    }
+
+    private data class StageStats(var files: Int = 0, var bytes: Long = 0L)
+
+    private fun copyTreeIntoDir(
+        treeUri: Uri,
+        docId: String,
+        targetDir: File,
+        depth: Int,
+        stats: StageStats
+    ) {
+        if (depth > 5 || stats.files >= 200 || stats.bytes >= 20L * 1024L * 1024L) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (cursor.moveToNext()) {
+                if (stats.files >= 200 || stats.bytes >= 20L * 1024L * 1024L) break
+                val childId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                val childName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null) ?: "item"
+                val childMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
+                val safeChild = childName.replace(Regex("[/\\\\]"), "_")
+                if (childMime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    val subDir = File(targetDir, safeChild).apply { mkdirs() }
+                    copyTreeIntoDir(treeUri, childId, subDir, depth + 1, stats)
+                } else {
+                    val outFile = File(targetDir, safeChild)
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                    contentResolver.openInputStream(childUri)?.use { input ->
+                        FileOutputStream(outFile).use { output ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r == -1) break
+                                stats.bytes += r
+                                if (stats.bytes > 20L * 1024L * 1024L) break
+                                output.write(buf, 0, r)
+                            }
+                        }
+                    }
+                    stats.files += 1
+                }
+            }
+        }
+    }
+
+    private fun resolveDocumentUriToPath(uri: Uri): String? {
+        if (uri.scheme == "file") return uri.path
+        if (DocumentsContract.isDocumentUri(this, uri)) {
+            val docId = DocumentsContract.getDocumentId(uri)
+            return resolveExternalStorageDocId(uri.authority, docId)
+        }
+        return null
+    }
+
+    private fun resolveExternalStorageDocId(authority: String?, docId: String): String? {
+        if (authority == "com.android.externalstorage.documents") {
+            val parts = docId.split(":", limit = 2)
+            val vol = parts[0]
+            val rel = parts.getOrElse(1) { "" }
+            val extRoot = Environment.getExternalStorageDirectory().absolutePath
+            if (vol.equals("primary", ignoreCase = true)) {
+                return if (rel.isEmpty()) extRoot else "$extRoot/$rel"
+            }
+            if (vol.equals("home", ignoreCase = true)) {
+                val docsRoot = File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOCUMENTS).absolutePath
+                return if (rel.isEmpty()) docsRoot else "$docsRoot/$rel"
+            }
+        } else if (authority == "com.android.providers.downloads.documents" && docId.startsWith("raw:")) {
+            return docId.removePrefix("raw:")
+        }
+        return null
     }
 }

@@ -6,6 +6,8 @@ import { ToolCallCard } from "../components/ToolCallCard";
 import { SelectCombobox } from "../components/ui/SelectCombobox";
 import { CustomSwitch } from "../components/ui/CustomSwitch";
 import { SettingsScreen } from "../components/SettingsScreen";
+import { ModelPickerSheet } from "../components/ModelPickerSheet";
+import { AttachmentSheet } from "../components/AttachmentSheet";
 import { App } from "../App";
 
 function assertZeroNativeStockChrome(container: HTMLElement) {
@@ -119,9 +121,18 @@ describe("FREE-CODE custom UI & DOM audit", () => {
           port: 4096,
           wakeLockHeld: false,
         }}
+        storageStatus={{
+          granted: false,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          homeDir: "/home",
+          workspaceDir: "/workspace",
+          apiLevel: 33,
+        }}
         syncing={false}
         onRestartServer={vi.fn()}
         onRebootstrap={onRebootstrap}
+        onRequestStorageAccess={vi.fn()}
         onToggleWakeLock={vi.fn()}
         providers={[]}
         models={[]}
@@ -142,5 +153,76 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(onRefreshData).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Re-run Bootstrap" }));
     expect(onRebootstrap).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders ModelPickerSheet with provider filter pills and zero nested modal clipping", () => {
+    const onSelectModel = vi.fn();
+    render(
+      <ModelPickerSheet
+        open
+        onClose={vi.fn()}
+        providers={[
+          { id: "openrouter", name: "OpenRouter", activation: "enabled" },
+          { id: "opencode", name: "OpenCode", activation: "enabled" },
+        ]}
+        models={[
+          {
+            id: "nvidia/nemotron-3.5-super",
+            modelID: "nvidia/nemotron-3.5-super",
+            providerID: "openrouter",
+            name: "Nemotron 3.5 Super",
+            status: "active",
+            enabled: true,
+            limit: { context: 131072, output: 8192 },
+          },
+          {
+            id: "big-pickle",
+            modelID: "big-pickle",
+            providerID: "opencode",
+            name: "SubQ Savant 1.4 Free",
+            status: "active",
+            enabled: true,
+            limit: { context: 64000, output: 4096 },
+          },
+        ]}
+        activeModelRef="openrouter/nvidia/nemotron-3.5-super"
+        onSelectModel={onSelectModel}
+      />,
+    );
+    assertZeroNativeStockChrome(document.body);
+    fireEvent.click(screen.getByRole("button", { name: /OpenCode \(1\)/ }));
+    expect(screen.queryByText("Nemotron 3.5 Super")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: /SubQ Savant 1\.4 Free/ }));
+    expect(onSelectModel).toHaveBeenCalledWith("opencode/big-pickle");
+  });
+
+  it("renders AttachmentSheet for file, folder, and direct path attachments with zero native chrome", () => {
+    const onAttach = vi.fn();
+    render(
+      <AttachmentSheet
+        open
+        onClose={vi.fn()}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          homeDir: "/home",
+          workspaceDir: "/workspace",
+          apiLevel: 33,
+        }}
+        onAttach={onAttach}
+        onError={vi.fn()}
+      />,
+    );
+    assertZeroNativeStockChrome(document.body);
+    const input = screen.getByLabelText("Local file or folder path");
+    fireEvent.change(input, { target: { value: "/storage/emulated/0/Download/demo.txt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    expect(onAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "demo.txt",
+        uri: "file:///storage/emulated/0/Download/demo.txt",
+      }),
+    );
   });
 });

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 interface BottomSheetProps {
@@ -38,7 +39,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
 
   if (!open) return null;
 
-  return (
+  const content = (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--fc-bg-scrim)] backdrop-blur-[2px]"
       onClick={onClose}
@@ -53,10 +54,10 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         style={{ paddingBottom: "calc(16px + var(--fc-safe-bottom))" }}
         className="fc-animate-enter w-full max-w-2xl max-h-[85dvh] flex flex-col rounded-t-[20px] bg-[var(--fc-bg-surface)] border-t border-x border-[var(--fc-border)] shadow-[var(--fc-shadow-lg)] outline-none"
       >
-        <div className="flex justify-center pt-2.5 pb-1">
+        <div className="flex justify-center pt-2.5 pb-1 shrink-0">
           <div className="w-10 h-1 rounded-full bg-[var(--fc-border)]" />
         </div>
-        <div className="flex items-center justify-between gap-3 px-4 pb-3 border-b border-[var(--fc-border-subtle)]">
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 pb-3 border-b border-[var(--fc-border-subtle)]">
           <div className="min-w-0">
             <h3 className="text-[16px] font-semibold text-[var(--fc-text-primary)] truncate">{title}</h3>
             {subtitle && <p className="text-[12px] text-[var(--fc-text-secondary)] truncate">{subtitle}</p>}
@@ -65,7 +66,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             type="button"
             aria-label="Close sheet"
             onClick={onClose}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -74,4 +75,6 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 };

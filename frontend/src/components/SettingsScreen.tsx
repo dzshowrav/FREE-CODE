@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle } from "lucide-react";
+import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle, HardDrive, ShieldCheck } from "lucide-react";
 import type {
   IntegrationInfo,
   ModelInfo,
   ProviderInfo,
   SavedProviderSummary,
   ServiceStatusInfo,
+  StorageStatusInfo,
 } from "../types/opencode";
 import { SelectCombobox } from "./ui/SelectCombobox";
 import { CustomSwitch } from "./ui/CustomSwitch";
@@ -17,9 +18,11 @@ interface SettingsScreenProps {
   motionPref: "system" | "full" | "reduced";
   onChangeMotionPref: (pref: "system" | "full" | "reduced") => void;
   serviceStatus: ServiceStatusInfo;
+  storageStatus: StorageStatusInfo;
   syncing: boolean;
   onRestartServer: () => void;
   onRebootstrap: () => void;
+  onRequestStorageAccess: () => void;
   onToggleWakeLock: (enabled: boolean) => void;
   providers: ProviderInfo[];
   models: ModelInfo[];
@@ -39,9 +42,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   motionPref,
   onChangeMotionPref,
   serviceStatus,
+  storageStatus,
   syncing,
   onRestartServer,
   onRebootstrap,
+  onRequestStorageAccess,
   onToggleWakeLock,
   providers,
   models,
@@ -329,6 +334,41 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </pre>
               )}
             </div>
+          )}
+        </section>
+
+        {/* Full File Access (Termux-equivalent Storage) */}
+        <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-[var(--fc-accent)]" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
+                Storage & Full File Access
+              </h2>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                storageStatus.granted
+                  ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/35"
+                  : "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/35"
+              }`}
+            >
+              {storageStatus.granted && <ShieldCheck className="w-3.5 h-3.5" />}
+              {storageStatus.granted ? "All-Files Granted" : "Permission Needed"}
+            </span>
+          </div>
+          <p className="text-[12px] text-[var(--fc-text-secondary)]">
+            Shared storage at <code className="fc-mono">{storageStatus.sharedPath}</code> and Termux symlinks at{" "}
+            <code className="fc-mono">{storageStatus.homeStoragePath}</code>.
+          </p>
+          {!storageStatus.granted && (
+            <button
+              type="button"
+              onClick={onRequestStorageAccess}
+              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] font-semibold text-[14px]"
+            >
+              Grant Full File Access
+            </button>
           )}
         </section>
 

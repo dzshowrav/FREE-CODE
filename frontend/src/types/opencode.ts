@@ -30,10 +30,36 @@ export interface SavedProviderSummary {
 }
 
 export interface PickedAttachment {
-  filename: string;
+  name: string;
   mime: string;
-  url: string;
+  uri: string;
+  path?: string;
+  kind: "file" | "directory";
+  size?: number;
+  sourceMode?: "path" | "staged" | "inline";
+}
+
+export interface StorageStatusInfo {
+  granted: boolean;
+  sharedPath: string;
+  homeStoragePath: string;
+  homeDir: string;
+  workspaceDir: string;
+  apiLevel: number;
+}
+
+export interface LocalDirEntry {
+  name: string;
+  path: string;
+  kind: "file" | "directory";
   size: number;
+}
+
+export interface LocalDirListing {
+  path: string;
+  parent: string;
+  readable: boolean;
+  entries: LocalDirEntry[];
 }
 
 export interface ServerInfoResponse {
@@ -113,7 +139,15 @@ export interface UserMessage {
   id: string;
   type: "user";
   text: string;
-  files?: Array<{ url: string; filename?: string; mime?: string }>;
+  files?: Array<{
+    uri?: string;
+    url?: string;
+    name?: string;
+    filename?: string;
+    mime?: string;
+    description?: string;
+    source?: { type: string; uri?: string };
+  }>;
   time: { created: number };
 }
 

@@ -89,7 +89,7 @@ export const SelectCombobox: React.FC<SelectComboboxProps> = ({
           className="fc-focus-ring w-full min-h-[44px] pl-9 pr-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
         />
       </div>
-      <div role="listbox" aria-label={label} className="fc-scroll max-h-64 space-y-1 pr-1">
+      <div role="listbox" aria-label={label} className="fc-scroll max-h-[52dvh] md:max-h-72 space-y-1 pr-1">
         {filtered.length === 0 ? (
           <div className="py-6 text-center text-[13px] text-[var(--fc-text-muted)]">{emptyMessage}</div>
         ) : (

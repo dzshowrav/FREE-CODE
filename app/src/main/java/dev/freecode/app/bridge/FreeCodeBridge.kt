@@ -1,13 +1,18 @@
 package dev.freecode.app.bridge
 
 import android.content.Context
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
+import com.termux.shared.termux.TermuxConstants
 import dev.freecode.app.core.BootstrapManager
 import dev.freecode.app.security.ApiKeyVault
 import dev.freecode.app.service.OpencodeAgentService
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -25,7 +30,9 @@ class FreeCodeBridge(
     private val onStartBootstrap: () -> Unit,
     private val onRebootstrap: () -> Unit,
     private val onStartService: () -> Unit,
-    private val onOpenFilePicker: () -> Unit
+    private val onOpenFilePicker: () -> Unit,
+    private val onOpenFolderPicker: () -> Unit,
+    private val onRequestStorageAccess: () -> Unit
 ) {
 
     @Volatile
@@ -165,6 +172,105 @@ class FreeCodeBridge(
     @JavascriptInterface
     fun openSystemFilePicker() {
         onOpenFilePicker()
+    }
+
+    @JavascriptInterface
+    fun openSystemFolderPicker() {
+        onOpenFolderPicker()
+    }
+
+    @JavascriptInterface
+    fun requestStorageAccess() {
+        onRequestStorageAccess()
+    }
+
+    @JavascriptInterface
+    fun getStorageStatus(): String {
+        val granted = bootstrapManager.hasAllFilesAccess()
+        if (granted) bootstrapManager.setupStorageSymlinks()
+        return JSONObject().apply {
+            put("granted", granted)
+            put("sharedPath", bootstrapManager.sharedStorageDir.absolutePath)
+            put("homeStoragePath", bootstrapManager.storageDir.absolutePath)
+            put("homeDir", TermuxConstants.TERMUX_HOME_DIR_PATH)
+            put("workspaceDir", bootstrapManager.workspaceDir.absolutePath)
+            put("apiLevel", Build.VERSION.SDK_INT)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun listLocalDirectory(dirPath: String?): String {
+        val raw = (dirPath ?: "").trim()
+        val resolvedPath = when {
+            raw.isEmpty() -> bootstrapManager.workspaceDir.absolutePath
+            raw == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
+            raw.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, raw.removePrefix("~/")).absolutePath
+            else -> raw
+        }
+        val dir = File(resolvedPath)
+        val entriesArr = JSONArray()
+        val readable = dir.exists() && dir.isDirectory && dir.canRead()
+        if (readable) {
+            val children = dir.listFiles()?.toList().orEmpty()
+                .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+                .take(250)
+            for (child in children) {
+                entriesArr.put(JSONObject().apply {
+                    put("name", child.name)
+                    put("path", child.absolutePath)
+                    put("kind", if (child.isDirectory) "directory" else "file")
+                    put("size", if (child.isFile) child.length() else 0L)
+                })
+            }
+        }
+        return JSONObject().apply {
+            put("path", dir.absolutePath)
+            put("parent", dir.parentFile?.absolutePath ?: "")
+            put("readable", readable)
+            put("entries", entriesArr)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun resolveLocalPathAttachment(inputPath: String): String {
+        val trimmed = inputPath.trim()
+        val expanded = when {
+            trimmed == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
+            trimmed.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, trimmed.removePrefix("~/")).absolutePath
+            trimmed.startsWith("/") -> trimmed
+            else -> File(bootstrapManager.workspaceDir, trimmed).absolutePath
+        }
+        val target = File(expanded)
+        if (!target.exists() || !target.canRead()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put(
+                    "error",
+                    if (!target.exists()) "Path not found: ${target.absolutePath}"
+                    else "Permission denied reading ${target.absolutePath} (grant Full File Access in Settings)"
+                )
+            }.toString()
+        }
+        val isDir = target.isDirectory
+        val ext = target.extension.lowercase()
+        val mime = if (isDir) {
+            "application/x-directory"
+        } else {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+        val countOrSize = if (isDir) (target.listFiles()?.size?.toLong() ?: 0L) else target.length()
+        return JSONObject().apply {
+            put("ok", true)
+            put("attachment", JSONObject().apply {
+                put("name", target.name.ifEmpty { target.absolutePath })
+                put("mime", mime)
+                put("uri", Uri.fromFile(target).toString())
+                put("path", target.absolutePath)
+                put("kind", if (isDir) "directory" else "file")
+                put("size", countOrSize)
+                put("sourceMode", "path")
+            })
+        }.toString()
     }
 
     @JavascriptInterface

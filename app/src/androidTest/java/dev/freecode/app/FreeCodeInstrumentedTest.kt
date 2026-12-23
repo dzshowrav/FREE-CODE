@@ -283,6 +283,56 @@ class FreeCodeInstrumentedTest {
             // Audit DOM on initial Chat surface
             assertZeroNativeChrome(scenario, "initial-chat")
 
+            // 1b. Attach a workspace file via custom AttachmentSheet (tests real PromptInput.FileAttachment uri schema)
+            evalJs(
+                scenario,
+                """
+                (function() {
+                  var btn = document.querySelector('button[aria-label="Attach file"]');
+                  if (btn) btn.click();
+                  return btn ? 'opened' : 'missing';
+                })()
+                """.trimIndent()
+            )
+            val attachSheetReady = waitForJsCondition(scenario, 10_000L) {
+                """
+                (function() {
+                  var inp = document.querySelector('input[aria-label="Local file or folder path"]');
+                  return JSON.stringify({ ok: Boolean(inp) });
+                })()
+                """.trimIndent()
+            }
+            assertTrue("AttachmentSheet did not open: $attachSheetReady", attachSheetReady.optBoolean("ok"))
+            assertZeroNativeChrome(scenario, "attachment-sheet")
+            evalJs(
+                scenario,
+                """
+                (function() {
+                  var inp = document.querySelector('input[aria-label="Local file or folder path"]');
+                  var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                  setter.call(inp, 'demo.txt');
+                  inp.dispatchEvent(new Event('input', { bubbles: true }));
+                  var btns = Array.from(document.querySelectorAll('button'));
+                  var attachBtn = btns.find(function(b) { return (b.innerText || '').trim() === 'Attach'; });
+                  if (attachBtn) attachBtn.click();
+                  return attachBtn ? 'attached' : 'missing';
+                })()
+                """.trimIndent()
+            )
+            sendPromptViaComposer(scenario, "Summarize attached demo.txt")
+            val attachTurnDone = waitForJsCondition(scenario, 45_000L) {
+                """
+                (function() {
+                  var txt = document.body.innerText || '';
+                  return JSON.stringify({
+                    ok: txt.indexOf('FREE-CODE verified reply') !== -1 && txt.indexOf('Missing key') === -1,
+                    bodyTail: txt.slice(-400)
+                  });
+                })()
+                """.trimIndent()
+            }
+            assertTrue("Attachment prompt failed: $attachTurnDone", attachTurnDone.optBoolean("ok"))
+
             // 2. Trigger bash tool call with destructive rm command -> verify custom PermissionDialog surfaces
             sendPromptViaComposer(scenario, "STEP_DESTRUCTIVE clean temp")
 

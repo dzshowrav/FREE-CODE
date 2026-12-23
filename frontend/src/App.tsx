@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Command,
   FolderGit2,
@@ -25,6 +25,7 @@ import type {
   ServiceStatusInfo,
   SessionInfo,
   SessionMessage,
+  StorageStatusInfo,
   ToolPart,
 } from "./types/opencode";
 import { BootstrapSplash } from "./components/BootstrapSplash";
@@ -33,10 +34,10 @@ import { SessionDrawer } from "./components/SessionDrawer";
 import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { PermissionDialog } from "./components/PermissionDialog";
+import { AttachmentSheet } from "./components/AttachmentSheet";
+import { ModelPickerSheet } from "./components/ModelPickerSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
-import { Modal } from "./components/ui/Modal";
-import { SelectCombobox } from "./components/ui/SelectCombobox";
 import { Tooltip } from "./components/ui/Tooltip";
 
 type ActiveTab = "chat" | "settings";
@@ -69,6 +70,8 @@ export const App: React.FC = () => {
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [storageStatus, setStorageStatus] = useState<StorageStatusInfo>(() => nativeBridge.getStorageStatus());
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() =>
@@ -154,6 +157,10 @@ export const App: React.FC = () => {
         setModelModalOpen(false);
         return true;
       }
+      if (attachSheetOpen) {
+        setAttachSheetOpen(false);
+        return true;
+      }
       if (drawerOpenMobile) {
         setDrawerOpenMobile(false);
         return true;
@@ -168,7 +175,7 @@ export const App: React.FC = () => {
       }
       return false;
     };
-  }, [paletteOpen, modelModalOpen, drawerOpenMobile, artifactOpen, activeTab]);
+  }, [paletteOpen, modelModalOpen, attachSheetOpen, drawerOpenMobile, artifactOpen, activeTab]);
 
   // Keyboard shortcut Ctrl+K / Cmd+K for Command Palette
   useEffect(() => {
@@ -187,6 +194,7 @@ export const App: React.FC = () => {
     // Re-read current state immediately on mount so events emitted before React hydration are never lost.
     setBootstrap(nativeBridge.getBootstrapState());
     setServiceStatus(nativeBridge.getServiceStatus());
+    setStorageStatus(nativeBridge.getStorageStatus());
     syncConnectionFromNative();
 
     const onBoot = (e: Event) => {
@@ -201,20 +209,32 @@ export const App: React.FC = () => {
         syncConnectionFromNative();
       }
     };
+    const onStorage = (e: Event) => {
+      const detail = (e as CustomEvent<StorageStatusInfo>).detail;
+      if (detail) setStorageStatus(detail);
+    };
     const onPicked = (e: Event) => {
       const att = (e as CustomEvent<PickedAttachment>).detail;
       if (att) {
         setAttachments((prev) => [...prev, att]);
-        pushToast(`Attached ${att.filename}`, "success");
+        pushToast(`Attached ${att.name}`, "success");
       }
+    };
+    const onAttachError = (e: Event) => {
+      const detail = (e as CustomEvent<{ error?: string }>).detail;
+      if (detail?.error) pushToast(detail.error, "danger");
     };
     window.addEventListener("freecode:bootstrap", onBoot);
     window.addEventListener("freecode:service-status", onSvc);
+    window.addEventListener("freecode:storage-status", onStorage);
     window.addEventListener("freecode:file-picked", onPicked);
+    window.addEventListener("freecode:attachment-error", onAttachError);
     return () => {
       window.removeEventListener("freecode:bootstrap", onBoot);
       window.removeEventListener("freecode:service-status", onSvc);
+      window.removeEventListener("freecode:storage-status", onStorage);
       window.removeEventListener("freecode:file-picked", onPicked);
+      window.removeEventListener("freecode:attachment-error", onAttachError);
     };
   }, [pushToast, syncConnectionFromNative]);
 
@@ -288,8 +308,12 @@ export const App: React.FC = () => {
       setSessions(sessList);
 
       const chatModels = modelList.filter((m) => m.enabled && (!m.type || m.type === "chat"));
-      if (!activeModelRef && chatModels.length > 0) {
-        const ref = `${chatModels[0].providerID}/${chatModels[0].id}`;
+      const currentValid =
+        activeModelRef && chatModels.some((m) => `${m.providerID}/${m.id}` === activeModelRef);
+      if (!currentValid && chatModels.length > 0) {
+        const savedIds = new Set(nativeBridge.listSavedProviders().map((p) => p.providerId));
+        const preferred = chatModels.find((m) => savedIds.has(m.providerID)) || chatModels[0];
+        const ref = `${preferred.providerID}/${preferred.id}`;
         setActiveModelRef(ref);
         localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
       }
@@ -580,6 +604,12 @@ export const App: React.FC = () => {
 
   const handleSelectSession = async (id: string) => {
     setActiveSessionId(id);
+    const chosen = sessions.find((s) => s.id === id);
+    if (chosen?.model?.providerID && chosen.model.id) {
+      const ref = `${chosen.model.providerID}/${chosen.model.id}`;
+      setActiveModelRef(ref);
+      localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
+    }
     setActiveTab("chat");
     await loadSessionMessages(id);
     await loadWorkspaceArtifacts(id);
@@ -623,11 +653,12 @@ export const App: React.FC = () => {
 
   const handleSend = async (text: string) => {
     let sid = activeSessionId;
+    const pendingAttachments = [...attachments];
     try {
       syncConnectionFromNative();
       if (!sid) {
         const created = await opencodeClient.createSession({
-          title: text.slice(0, 40),
+          title: text.slice(0, 40) || pendingAttachments[0]?.name || "New session",
           model: parseModelRef(activeModelRef),
         });
         setSessions((prev) => [created, ...prev]);
@@ -635,14 +666,24 @@ export const App: React.FC = () => {
         setActiveSessionId(sid);
       }
 
-      const filesToSend = attachments.map((a) => ({ url: a.url, filename: a.filename, mime: a.mime }));
+      const filesToSend = pendingAttachments.map((a) => ({
+        uri: a.uri,
+        name: a.name,
+        description: a.path ? `Local ${a.kind} path: ${a.path}` : undefined,
+        ...(a.path ? { source: { type: "uri" as const, uri: a.uri } } : {}),
+      }));
+      const uiFiles = pendingAttachments.map((a) => ({
+        uri: a.uri,
+        name: a.name,
+        mime: a.mime,
+      }));
       setAttachments([]);
 
       const optimisticUser: SessionMessage = {
         id: `local_${Date.now()}`,
         type: "user",
         text,
-        files: filesToSend,
+        files: uiFiles,
         time: { created: Date.now() },
       };
       setMessages((prev) => [...prev, optimisticUser]);
@@ -650,6 +691,9 @@ export const App: React.FC = () => {
 
       await opencodeClient.sendPrompt(sid, text, filesToSend);
     } catch (err) {
+      if (pendingAttachments.length > 0) {
+        setAttachments((prev) => (prev.length === 0 ? pendingAttachments : prev));
+      }
       if (sid) {
         setRunningSessions((prev) => {
           const next = new Set(prev);
@@ -743,17 +787,6 @@ export const App: React.FC = () => {
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
   const isActiveRunning = activeSessionId ? runningSessions.has(activeSessionId) : false;
-
-  const modelOptions = useMemo(() => {
-    const pMap = new Map(providers.map((p) => [p.id, p.name]));
-    return models
-      .filter((m) => m.enabled && (!m.type || m.type === "chat"))
-      .map((m) => ({
-        value: `${m.providerID}/${m.id}`,
-        label: m.name || m.id,
-        group: pMap.get(m.providerID) || m.providerID,
-      }));
-  }, [models, providers]);
 
   if (!bootstrap.ready) {
     return (
@@ -889,7 +922,10 @@ export const App: React.FC = () => {
                 activeModelLabel={activeModelRef || "Configure in Settings"}
                 attachments={attachments}
                 onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
-                onAttachFile={() => nativeBridge.openSystemFilePicker()}
+                onAttachFile={() => {
+                  setStorageStatus(nativeBridge.getStorageStatus());
+                  setAttachSheetOpen(true);
+                }}
                 onSend={(text) => void handleSend(text)}
                 onInterrupt={() => void handleInterrupt()}
                 onOpenDiffPanel={() => {
@@ -905,6 +941,7 @@ export const App: React.FC = () => {
                 motionPref={motionPref}
                 onChangeMotionPref={setMotionPref}
                 serviceStatus={serviceStatus}
+                storageStatus={storageStatus}
                 syncing={syncing}
                 onRestartServer={() => {
                   nativeBridge.restartAgentServer();
@@ -914,6 +951,9 @@ export const App: React.FC = () => {
                 onRebootstrap={() => {
                   nativeBridge.rebootstrap();
                   pushToast("Re-running Termux & opencode bootstrap...", "info");
+                }}
+                onRequestStorageAccess={() => {
+                  nativeBridge.requestStorageAccess();
                 }}
                 onToggleWakeLock={(enabled) => {
                   nativeBridge.setWakeLockEnabled(enabled);
@@ -997,21 +1037,27 @@ export const App: React.FC = () => {
         onReply={(req, decision, msg) => void handleReplyPermission(req, decision, msg)}
       />
 
-      {/* Quick Model Picker Modal */}
-      <Modal
+      {/* Quick Model Picker Sheet (replaces nested Modal/BottomSheet) */}
+      <ModelPickerSheet
         open={modelModalOpen}
         onClose={() => setModelModalOpen(false)}
-        title="Switch Session Model"
-        subtitle="Models returned live by opencode /api/model"
-      >
-        <SelectCombobox
-          label="Session model"
-          value={activeModelRef}
-          options={modelOptions}
-          onChange={(ref) => void handleSelectModel(ref)}
-          emptyMessage="No enabled models found. Add a provider API key in Settings first."
-        />
-      </Modal>
+        providers={providers}
+        models={models}
+        activeModelRef={activeModelRef}
+        onSelectModel={(ref) => void handleSelectModel(ref)}
+      />
+
+      {/* File, Folder & Local Path Attachment Sheet */}
+      <AttachmentSheet
+        open={attachSheetOpen}
+        onClose={() => setAttachSheetOpen(false)}
+        storageStatus={storageStatus}
+        onAttach={(att) => {
+          setAttachments((prev) => [...prev, att]);
+          pushToast(`Attached ${att.name}`, "success");
+        }}
+        onError={(msg) => pushToast(msg, "danger")}
+      />
 
       {/* Command Palette */}
       <CommandPalette

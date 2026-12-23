@@ -1,9 +1,13 @@
 package dev.freecode.app.core
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.system.Os
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.termux.shared.file.FileUtils
 import com.termux.shared.termux.TermuxConstants
 import com.termux.shared.termux.file.TermuxFileUtils
@@ -52,6 +56,46 @@ class BootstrapManager(private val context: Context) {
     private val homeDir = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
     private val runtimeMarker = File(prefixDir, ".freecode-runtime-v3")
     val workspaceDir = File(homeDir, "workspace")
+    val storageDir = File(homeDir, "storage")
+    val sharedStorageDir: File get() = Environment.getExternalStorageDirectory()
+
+    fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val readOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            val writeOk = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            readOk && writeOk
+        }
+    }
+
+    /**
+     * Mirrors original Termux's ~/storage/* symlinks into /storage/emulated/0 so
+     * tools and agents can access shared storage cleanly from $HOME/storage.
+     */
+    fun setupStorageSymlinks(): Boolean {
+        return runCatching {
+            val shared = sharedStorageDir
+            if (!storageDir.exists()) storageDir.mkdirs()
+            val links = listOf(
+                "shared" to shared,
+                "downloads" to File(shared, Environment.DIRECTORY_DOWNLOADS),
+                "dcim" to File(shared, Environment.DIRECTORY_DCIM),
+                "pictures" to File(shared, Environment.DIRECTORY_PICTURES),
+                "music" to File(shared, Environment.DIRECTORY_MUSIC),
+                "movies" to File(shared, Environment.DIRECTORY_MOVIES),
+                "documents" to File(shared, Environment.DIRECTORY_DOCUMENTS)
+            )
+            for ((name, target) in links) {
+                val linkFile = File(storageDir, name)
+                if (isSymlink(linkFile) || linkFile.exists()) {
+                    runCatching { linkFile.delete() }
+                }
+                runCatching { Os.symlink(target.absolutePath, linkFile.absolutePath) }
+            }
+            hasAllFilesAccess()
+        }.getOrDefault(false)
+    }
 
     fun isBootstrapped(): Boolean {
         val bash = File(prefixDir, "bin/bash")
@@ -90,6 +134,7 @@ class BootstrapManager(private val context: Context) {
             onProgress(ProgressState(StepId.INSTALL_OPENCODE, "Deploying opencode agent runtime", 85))
             installOpencodeRuntime()
             verifyNodeExecutable()
+            setupStorageSymlinks()
             runtimeMarker.writeText("ok\n")
 
             onProgress(ProgressState(StepId.READY, "Runtime provisioned", 100, ready = true))

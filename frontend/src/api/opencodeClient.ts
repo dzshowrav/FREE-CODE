@@ -122,7 +122,12 @@ export class OpencodeApiClient {
   async sendPrompt(
     sessionId: string,
     text: string,
-    files?: Array<{ url: string; filename?: string; mime?: string }>,
+    files?: Array<{
+      uri: string;
+      name?: string;
+      description?: string;
+      source?: { type: "uri"; uri: string } | { type: "inline" };
+    }>,
   ): Promise<void> {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",

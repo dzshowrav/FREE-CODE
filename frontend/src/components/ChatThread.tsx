@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUp, Paperclip, Square, X, Sparkles } from "lucide-react";
+import { ArrowUp, Folder, Paperclip, Square, X, Sparkles } from "lucide-react";
 import type { PickedAttachment, SessionMessage } from "../types/opencode";
 import { ToolCallCard } from "./ToolCallCard";
 import { ThreadSkeleton } from "./ui/Skeleton";
@@ -99,9 +99,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           {msg.files.map((f, i) => (
                             <span
                               key={i}
-                              className="inline-flex items-center px-2 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-secondary)]"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-secondary)]"
                             >
-                              {f.filename || "attachment"}
+                              {f.mime === "application/x-directory" && (
+                                <Folder className="w-3 h-3 text-[var(--fc-accent)] shrink-0" />
+                              )}
+                              <span>{f.name || f.filename || "attachment"}</span>
                             </span>
                           ))}
                         </div>
@@ -184,12 +187,16 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               {attachments.map((att, idx) => (
                 <span
                   key={idx}
+                  title={att.path || att.uri}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
                 >
-                  <span className="truncate max-w-[160px]">{att.filename}</span>
+                  {att.kind === "directory" && (
+                    <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
+                  )}
+                  <span className="truncate max-w-[180px]">{att.name}</span>
                   <button
                     type="button"
-                    aria-label={`Remove ${att.filename}`}
+                    aria-label={`Remove ${att.name}`}
                     onClick={() => onRemoveAttachment(idx)}
                     className="p-0.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
                   >

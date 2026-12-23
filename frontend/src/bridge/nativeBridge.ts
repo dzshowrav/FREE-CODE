@@ -1,8 +1,11 @@
 import type {
   BootstrapState,
+  LocalDirListing,
+  PickedAttachment,
   SavedProviderSummary,
   ServerConnectionInfo,
   ServiceStatusInfo,
+  StorageStatusInfo,
 } from "../types/opencode";
 
 interface NativeInterface {
@@ -19,6 +22,11 @@ interface NativeInterface {
   listSavedProviders(): string;
   getRecentLogs(): string;
   openSystemFilePicker(): void;
+  openSystemFolderPicker?(): void;
+  requestStorageAccess?(): void;
+  getStorageStatus?(): string;
+  listLocalDirectory?(dirPath: string): string;
+  resolveLocalPathAttachment?(inputPath: string): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -128,6 +136,58 @@ export const nativeBridge = {
 
   openSystemFilePicker(): void {
     getNative()?.openSystemFilePicker();
+  },
+
+  openSystemFolderPicker(): void {
+    getNative()?.openSystemFolderPicker?.();
+  },
+
+  requestStorageAccess(): void {
+    getNative()?.requestStorageAccess?.();
+  },
+
+  getStorageStatus(): StorageStatusInfo {
+    const raw = getNative()?.getStorageStatus?.();
+    if (!raw) {
+      return {
+        granted: true,
+        sharedPath: "/storage/emulated/0",
+        homeStoragePath: "~/storage",
+        homeDir: "/home",
+        workspaceDir: "/workspace",
+        apiLevel: 33,
+      };
+    }
+    return JSON.parse(raw) as StorageStatusInfo;
+  },
+
+  listLocalDirectory(dirPath: string): LocalDirListing {
+    const raw = getNative()?.listLocalDirectory?.(dirPath);
+    if (!raw) {
+      return { path: dirPath || "/workspace", parent: "/", readable: false, entries: [] };
+    }
+    return JSON.parse(raw) as LocalDirListing;
+  },
+
+  resolveLocalPathAttachment(inputPath: string): { ok: boolean; attachment?: PickedAttachment; error?: string } {
+    const raw = getNative()?.resolveLocalPathAttachment?.(inputPath);
+    if (!raw) {
+      const clean = inputPath.trim();
+      if (!clean) return { ok: false, error: "Enter a file or folder path" };
+      const name = clean.split("/").filter(Boolean).pop() || clean;
+      return {
+        ok: true,
+        attachment: {
+          name,
+          mime: "application/octet-stream",
+          uri: clean.startsWith("file://") ? clean : `file://${clean.startsWith("/") ? clean : `/workspace/${clean}`}`,
+          path: clean,
+          kind: "file",
+          sourceMode: "path",
+        },
+      };
+    }
+    return JSON.parse(raw) as { ok: boolean; attachment?: PickedAttachment; error?: string };
   },
 
   isSystemReduceAnimationsEnabled(): boolean {
