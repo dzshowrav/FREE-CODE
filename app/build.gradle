@@ -42,7 +42,10 @@ android {
         release {
             def ksPath = System.getenv("KEYSTORE_PATH")
             if (ksPath) {
-                storeFile file(ksPath)
+                def ksFile = file(ksPath)
+                def firstByte = ksFile.exists() ? new FileInputStream(ksFile).withCloseable { it.read() } : -1
+                storeFile ksFile
+                storeType (firstByte == 0x30 ? "PKCS12" : "JKS")
                 storePassword System.getenv("KEYSTORE_PASSWORD")
                 keyAlias System.getenv("KEY_ALIAS")
                 keyPassword System.getenv("KEY_PASSWORD")

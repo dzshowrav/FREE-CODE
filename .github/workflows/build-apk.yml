@@ -141,30 +141,14 @@ jobs:
           cd ../opencode-runtime
           bun run build
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Make scripts executable
+        run: chmod +x gradlew scripts/verify-apk.sh
 
       - name: Assemble Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Verify APK signature and side-by-side install isolation (Termux & Claude)
-        run: |
-          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          BT_DIR=$(ls -1d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
-          APK=$(ls -1 app/build/outputs/apk/debug/*.apk | head -n 1)
-          echo "Inspecting $APK with $BT_DIR"
-          BADGING=$("$BT_DIR/aapt2" dump badging "$APK")
-          echo "$BADGING" | grep -E "^(package:|minSdkVersion:|targetSdkVersion:|uses-permission:)" || true
-          echo "$BADGING" | grep -q "package: name='dev.freecode.app'"
-          echo "$BADGING" | grep -q "minSdkVersion:'26'"
-          echo "$BADGING" | grep -q "targetSdkVersion:'28'"
-          MANIFEST=$("$BT_DIR/aapt2" dump xmltree --file AndroidManifest.xml "$APK")
-          echo "$MANIFEST" | grep -E "package=|sharedUserId|permission|provider|authorities" | head -n 40 || true
-          if echo "$MANIFEST" | grep -E "sharedUserId|com\.termux|com\.anthropic\.claude"; then
-            echo "ERROR: Conflicting manifest identifier or permission found!"
-            exit 1
-          fi
-          "$BT_DIR/apksigner" verify --print-certs "$APK"
+      - name: Verify Debug APK signature and side-by-side isolation
+        run: scripts/verify-apk.sh app/build/outputs/apk/debug/*.apk
 
       - name: Assemble Release APK (on main or version tag)
         if: github.event_name == 'push'
@@ -180,6 +164,16 @@ jobs:
           fi
           ./gradlew assembleRelease --no-daemon
           rm -f /tmp/freecode-release.jks
+
+      - name: Verify Release APK signature and side-by-side isolation
+        if: github.event_name == 'push'
+        run: |
+          if ls app/build/outputs/apk/release/*unsigned*.apk >/dev/null 2>&1; then
+            echo "ERROR: Unsigned release APK produced!"
+            ls -la app/build/outputs/apk/release/
+            exit 1
+          fi
+          scripts/verify-apk.sh app/build/outputs/apk/release/*.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
