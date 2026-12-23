@@ -31,6 +31,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -69,6 +72,7 @@ class OpencodeAgentService : Service() {
 
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleMutex = Mutex()
 
     private lateinit var vault: ApiKeyVault
     private lateinit var bootstrapManager: BootstrapManager
@@ -131,22 +135,36 @@ class OpencodeAgentService : Service() {
     }
 
     fun ensureAgentStarted() {
-        val current = _state.value.status
-        if ((current == AgentStatus.STARTING || current == AgentStatus.RUNNING || current == AgentStatus.IDLE) &&
-            agentProcess?.isAlive == true
-        ) {
-            return
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                wantsStop = false
+                val current = _state.value.status
+                val runningJob = monitorJob?.isActive == true
+                if (runningJob && (current == AgentStatus.STARTING || current == AgentStatus.RUNNING || current == AgentStatus.IDLE)) {
+                    return@withLock
+                }
+                startAgentLocked()
+            }
         }
-        startAgentInternal()
     }
 
     fun restartAgent() {
-        stopAgentProcess()
-        startAgentInternal()
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                wantsStop = false
+                stopAgentLocked()
+                startAgentLocked()
+            }
+        }
     }
 
     fun pauseForRebootstrap() {
-        stopAgentProcess()
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                wantsStop = true
+                stopAgentLocked()
+            }
+        }
     }
 
     fun setWakeLockEnabled(enabled: Boolean) {
@@ -159,13 +177,16 @@ class OpencodeAgentService : Service() {
     fun getServerUrl(): String = "http://127.0.0.1:$activePort"
 
     private fun selectAvailableLoopbackPort(): Int {
-        return try {
-            ServerSocket(DEFAULT_PORT, 1, InetAddress.getByName("127.0.0.1")).use { DEFAULT_PORT }
-        } catch (_: Throwable) {
-            runCatching {
-                ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-            }.getOrDefault(DEFAULT_PORT)
+        val candidates = (DEFAULT_PORT..(DEFAULT_PORT + 24)).toList()
+        for (port in candidates) {
+            try {
+                ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).use { return port }
+            } catch (_: Throwable) {
+            }
         }
+        return runCatching {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        }.getOrDefault(DEFAULT_PORT + 25)
     }
 
     fun getAuthHeader(): String {
@@ -174,13 +195,34 @@ class OpencodeAgentService : Service() {
         return "Basic $token"
     }
 
-    private fun startAgentInternal() {
+    private fun supportsNodeFlag(nodeBin: File, prefix: File, home: File, flag: String): Boolean {
+        return try {
+            val pb = ProcessBuilder(nodeBin.absolutePath, "--help")
+            pb.environment()["PREFIX"] = prefix.absolutePath
+            pb.environment()["HOME"] = home.absolutePath
+            pb.environment()["LD_LIBRARY_PATH"] = File(prefix, "lib").absolutePath
+            pb.environment()["PATH"] = "${File(prefix, "bin").absolutePath}:/system/bin:/system/xbin"
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.waitFor()
+            out.contains(flag)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun startAgentLocked() {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
             if (!bootstrapManager.isBootstrapped()) {
                 updateState(ServiceSnapshot(AgentStatus.STOPPED, "Waiting for runtime bootstrap"))
                 return@launch
             }
+
+            stopProcessOnly(agentProcess)
+            agentProcess = null
+            recentLogs.clear()
 
             val launchPort = selectAvailableLoopbackPort()
             activePort = launchPort
@@ -196,7 +238,8 @@ class OpencodeAgentService : Service() {
             val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
             val home = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
             val workspace = bootstrapManager.workspaceDir.apply { mkdirs() }
-            val launcher = File(prefix, "bin/freecode-opencode")
+            val nodeBin = File(prefix, "bin/node")
+            val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
 
             env["HOME"] = home.absolutePath
@@ -223,12 +266,17 @@ class OpencodeAgentService : Service() {
             env.putAll(vault.buildProviderEnvironmentMap())
 
             try {
-                val pb = ProcessBuilder(
-                    launcher.absolutePath,
+                val cmd = mutableListOf(nodeBin.absolutePath)
+                if (supportsNodeFlag(nodeBin, prefix, home, "--use-bundled-ca")) {
+                    cmd += "--use-bundled-ca"
+                }
+                cmd += listOf(
+                    serverScript.absolutePath,
                     "serve",
                     "--hostname", "127.0.0.1",
                     "--port", launchPort.toString()
                 )
+                val pb = ProcessBuilder(cmd)
                 pb.directory(workspace)
                 pb.environment().clear()
                 pb.environment().putAll(env)
@@ -236,7 +284,7 @@ class OpencodeAgentService : Service() {
 
                 val proc = pb.start()
                 agentProcess = proc
-                appendSanitizedLog("opencode process launched")
+                appendSanitizedLog("opencode process launched on :$launchPort")
 
                 val readerJob = launch(Dispatchers.IO) {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
@@ -288,24 +336,40 @@ class OpencodeAgentService : Service() {
                             )
                         }
                     }
-                } else if (!wantsStop) {
-                    val code = runCatching { proc.exitValue() }.getOrNull()
+                }
+
+                withTimeoutOrNull(800) { readerJob.join() }
+                readerJob.cancel()
+                val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
+                if (!healthy && !wantsStop) {
+                    val tail = recentLogs.lastOrNull {
+                        it.isNotBlank() && !it.startsWith("opencode process launched")
+                    }
+                    val detail = if (tail != null) {
+                        "Agent server failed (exit=$exitCode): $tail"
+                    } else {
+                        "Agent server failed health check (exit=$exitCode)"
+                    }
                     updateState(
                         ServiceSnapshot(
                             status = AgentStatus.ERROR,
-                            detail = "Agent server failed health check (exit=$code)",
+                            detail = detail,
                             wakeLockHeld = wakeLock != null
                         )
                     )
-                }
-
-                readerJob.cancel()
-                val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
-                if (!wantsStop && _state.value.status != AgentStatus.ERROR) {
+                } else if (!wantsStop && _state.value.status != AgentStatus.ERROR) {
+                    val tail = recentLogs.lastOrNull {
+                        it.isNotBlank() && !it.startsWith("opencode process launched")
+                    }
+                    val detail = if (tail != null) {
+                        "opencode exited ($exitCode): $tail"
+                    } else {
+                        "opencode exited unexpectedly (code $exitCode)"
+                    }
                     updateState(
                         ServiceSnapshot(
                             status = AgentStatus.ERROR,
-                            detail = "opencode exited unexpectedly (code $exitCode)",
+                            detail = detail,
                             wakeLockHeld = wakeLock != null
                         )
                     )
@@ -319,19 +383,33 @@ class OpencodeAgentService : Service() {
         }
     }
 
-    private fun stopAgentProcess() {
-        monitorJob?.cancel()
-        monitorJob = null
-        agentProcess?.let { proc ->
+    private fun stopProcessOnly(proc: Process?) {
+        proc?.let { p ->
             runCatching {
-                proc.destroy()
+                p.destroy()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
-                        proc.destroyForcibly()
+                    if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        p.destroyForcibly()
+                        p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
                     }
                 }
             }
         }
+    }
+
+    private fun stopAgentLocked() {
+        monitorJob?.cancel()
+        monitorJob = null
+        stopProcessOnly(agentProcess)
+        agentProcess = null
+        updateState(ServiceSnapshot(AgentStatus.STOPPED, "Agent server stopped", wakeLockHeld = wakeLock != null))
+    }
+
+    private fun stopAgentProcess() {
+        wantsStop = true
+        monitorJob?.cancel()
+        monitorJob = null
+        stopProcessOnly(agentProcess)
         agentProcess = null
         updateState(ServiceSnapshot(AgentStatus.STOPPED, "Agent server stopped", wakeLockHeld = wakeLock != null))
     }

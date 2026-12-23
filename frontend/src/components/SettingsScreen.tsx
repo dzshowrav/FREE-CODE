@@ -174,6 +174,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 Re-run Bootstrap
               </button>
             </div>
+            {logs.length > 0 && (
+              <pre className="fc-selectable fc-mono p-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-subtle)] text-[11px] text-[var(--fc-text-secondary)] max-h-36 overflow-auto whitespace-pre-wrap break-all">
+                {logs.slice(-10).join("\n")}
+              </pre>
+            )}
           </div>
         )}
 

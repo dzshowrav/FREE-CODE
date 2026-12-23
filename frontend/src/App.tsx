@@ -197,6 +197,7 @@ export const App: React.FC = () => {
       const detail = (e as CustomEvent<ServiceStatusInfo>).detail;
       if (detail) {
         setServiceStatus(detail);
+        setLogs(nativeBridge.getRecentLogs());
         syncConnectionFromNative();
       }
     };

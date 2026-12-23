@@ -137,7 +137,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     assertZeroNativeStockChrome(container);
     expect(screen.getByText(/Agent daemon is error/i)).toBeInTheDocument();
-    expect(screen.getByText(/opencode process launched/)).toBeInTheDocument();
+    expect(screen.getAllByText(/opencode process launched/).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole("button", { name: "Refresh provider and daemon state" }));
     expect(onRefreshData).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Re-run Bootstrap" }));

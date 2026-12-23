@@ -448,7 +448,7 @@ class BootstrapManager(private val context: Context) {
 
     private fun verifyNodeExecutable() {
         val nodeBin = File(prefixDir, "bin/node")
-        val pb = ProcessBuilder(nodeBin.absolutePath, "--version")
+        val pb = ProcessBuilder(nodeBin.absolutePath, "-e", "process.stdout.write(process.version)")
         pb.environment()["PREFIX"] = prefixDir.absolutePath
         pb.environment()["HOME"] = homeDir.absolutePath
         pb.environment()["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
