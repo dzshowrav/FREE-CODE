@@ -147,6 +147,24 @@ jobs:
       - name: Assemble Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
+      - name: Verify APK signature and side-by-side install isolation (Termux & Claude)
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT_DIR=$(ls -1d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
+          APK=$(ls -1 app/build/outputs/apk/debug/*.apk | head -n 1)
+          echo "Inspecting $APK with $BT_DIR"
+          BADGING=$("$BT_DIR/aapt2" dump badging "$APK")
+          echo "$BADGING" | head -n 10
+          echo "$BADGING" | grep -q "package: name='dev.freecode.app'"
+          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -q "targetSdkVersion:'28'"
+          MANIFEST=$("$BT_DIR/aapt2" dump xmltree "$APK" --file AndroidManifest.xml)
+          if echo "$MANIFEST" | grep -E "sharedUserId|com\.termux|com\.anthropic\.claude"; then
+            echo "ERROR: Conflicting manifest identifier or permission found!"
+            exit 1
+          fi
+          "$BT_DIR/apksigner" verify --print-certs "$APK"
+
       - name: Assemble Release APK (on main or version tag)
         if: github.event_name == 'push'
         env:

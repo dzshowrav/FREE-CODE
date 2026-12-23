@@ -35,6 +35,8 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -79,6 +81,9 @@ class OpencodeAgentService : Service() {
 
     @Volatile
     private var wantsStop = false
+
+    @Volatile
+    private var activePort: Int = DEFAULT_PORT
 
     private val _state = MutableStateFlow(ServiceSnapshot(AgentStatus.STOPPED, "Not started"))
     val state: StateFlow<ServiceSnapshot> = _state.asStateFlow()
@@ -147,7 +152,17 @@ class OpencodeAgentService : Service() {
 
     fun getRecentSanitizedLogs(): List<String> = recentLogs.toList()
 
-    fun getServerUrl(): String = "http://127.0.0.1:$DEFAULT_PORT"
+    fun getServerUrl(): String = "http://127.0.0.1:$activePort"
+
+    private fun selectAvailableLoopbackPort(): Int {
+        return try {
+            ServerSocket(DEFAULT_PORT, 1, InetAddress.getByName("127.0.0.1")).use { DEFAULT_PORT }
+        } catch (_: Throwable) {
+            runCatching {
+                ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            }.getOrDefault(DEFAULT_PORT)
+        }
+    }
 
     fun getAuthHeader(): String {
         val password = vault.getOrCreateServerPassword()
@@ -163,7 +178,16 @@ class OpencodeAgentService : Service() {
                 return@launch
             }
 
-            updateState(ServiceSnapshot(AgentStatus.STARTING, "Booting opencode agent server", wakeLockHeld = wakeLock != null))
+            val launchPort = selectAvailableLoopbackPort()
+            activePort = launchPort
+            updateState(
+                ServiceSnapshot(
+                    AgentStatus.STARTING,
+                    "Booting opencode agent server",
+                    port = launchPort,
+                    wakeLockHeld = wakeLock != null
+                )
+            )
 
             val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
             val home = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
@@ -194,7 +218,7 @@ class OpencodeAgentService : Service() {
                     launcher.absolutePath,
                     "serve",
                     "--hostname", "127.0.0.1",
-                    "--port", DEFAULT_PORT.toString()
+                    "--port", launchPort.toString()
                 )
                 pb.directory(workspace)
                 pb.environment().clear()
@@ -229,8 +253,8 @@ class OpencodeAgentService : Service() {
                     updateState(
                         ServiceSnapshot(
                             status = AgentStatus.RUNNING,
-                            detail = "Listening on 127.0.0.1:$DEFAULT_PORT",
-                            port = DEFAULT_PORT,
+                            detail = "Listening on 127.0.0.1:$launchPort",
+                            port = launchPort,
                             wakeLockHeld = wakeLock != null
                         )
                     )
@@ -240,16 +264,16 @@ class OpencodeAgentService : Service() {
                         val activeSessions = checkActiveSessionCount()
                         val targetStatus = if (activeSessions > 0) AgentStatus.RUNNING else AgentStatus.IDLE
                         val detail = if (activeSessions > 0) {
-                            "$activeSessions active task${if (activeSessions == 1) "" else "s"} on :$DEFAULT_PORT"
+                            "$activeSessions active task${if (activeSessions == 1) "" else "s"} on :$launchPort"
                         } else {
-                            "Ready on 127.0.0.1:$DEFAULT_PORT"
+                            "Ready on 127.0.0.1:$launchPort"
                         }
                         if (_state.value.status != targetStatus || _state.value.detail != detail) {
                             updateState(
                                 ServiceSnapshot(
                                     status = targetStatus,
                                     detail = detail,
-                                    port = DEFAULT_PORT,
+                                    port = launchPort,
                                     wakeLockHeld = wakeLock != null
                                 )
                             )
