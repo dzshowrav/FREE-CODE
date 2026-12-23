@@ -54,7 +54,7 @@ class BootstrapManager(private val context: Context) {
     private val prefixDir = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
     private val stagingDir = File(TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH)
     private val homeDir = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
-    private val runtimeMarker = File(prefixDir, ".freecode-runtime-v3")
+    private val runtimeMarker = File(prefixDir, ".freecode-runtime-v4")
     val workspaceDir = File(homeDir, "workspace")
     val storageDir = File(homeDir, "storage")
     val sharedStorageDir: File get() = Environment.getExternalStorageDirectory()
@@ -133,6 +133,8 @@ class BootstrapManager(private val context: Context) {
 
             onProgress(ProgressState(StepId.INSTALL_OPENCODE, "Deploying opencode agent runtime", 85))
             installOpencodeRuntime()
+            ensureNpmCliInstalled()
+            patchShebangsInPrefix(prefixDir)
             verifyNodeExecutable()
             setupStorageSymlinks()
             runtimeMarker.writeText("ok\n")
@@ -241,7 +243,13 @@ class BootstrapManager(private val context: Context) {
         }
         val index = parseAptPackagesIndex(packagesText)
 
-        val rootPackages = listOf("ca-certificates", "nodejs", "proot", "ripgrep")
+        val rootPackages = buildList {
+            add("ca-certificates")
+            add("nodejs")
+            if (index.containsKey("npm")) add("npm")
+            add("proot")
+            add("ripgrep")
+        }
         val needed = resolvePackageClosure(rootPackages, index)
         val stagingExtract = File(prefixDir, "tmp/deb-extract").apply {
             deleteRecursively()
@@ -446,6 +454,55 @@ class BootstrapManager(private val context: Context) {
         Os.chmod(execWrapper.absolutePath, 493) // 0755
     }
 
+    private fun ensureNpmCliInstalled() {
+        val npmBin = File(prefixDir, "bin/npm")
+        val npxBin = File(prefixDir, "bin/npx")
+        val npmCli = File(prefixDir, "lib/node_modules/npm/bin/npm-cli.js")
+        val npxCli = File(prefixDir, "lib/node_modules/npm/bin/npx-cli.js")
+        if (npmBin.exists() && npxBin.exists() && npmCli.exists()) return
+
+        runCatching {
+            if (!npmCli.exists()) {
+                val tgz = File(prefixDir, "tmp/npm-pkg.tgz").apply { parentFile?.mkdirs() }
+                val conn = (URL(NPM_FALLBACK_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    setRequestProperty("User-Agent", "FREE-CODE/1.0")
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        conn.inputStream.use { inp ->
+                            FileOutputStream(tgz).use { out -> inp.copyTo(out) }
+                        }
+                        val modDir = File(prefixDir, "lib/node_modules/npm").apply {
+                            deleteRecursively()
+                            mkdirs()
+                        }
+                        val tarBin = File(prefixDir, "bin/tar").absolutePath
+                        val pb = ProcessBuilder(tarBin, "-xzf", tgz.absolutePath, "--strip-components=1", "-C", modDir.absolutePath)
+                        applySandboxEnvironment(pb.environment(), prefixDir, homeDir)
+                        pb.start().waitFor()
+                    }
+                } finally {
+                    conn.disconnect()
+                    tgz.delete()
+                }
+            }
+            if (npmCli.exists()) {
+                val binDir = File(prefixDir, "bin").apply { mkdirs() }
+                val nodeAbs = File(binDir, "node").absolutePath
+                npmBin.writeText("#!${nodeAbs}\nrequire('../lib/node_modules/npm/bin/npm-cli.js');\n")
+                Os.chmod(npmBin.absolutePath, 493)
+                if (npxCli.exists()) {
+                    npxBin.writeText("#!${nodeAbs}\nrequire('../lib/node_modules/npm/bin/npx-cli.js');\n")
+                    Os.chmod(npxBin.absolutePath, 493)
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Optional npm provisioning skipped: ${err.message}")
+        }
+    }
+
     private fun copyAsset(assetPath: String, target: File) {
         context.assets.open(assetPath).use { input ->
             FileOutputStream(target).use { output ->
@@ -629,6 +686,7 @@ class BootstrapManager(private val context: Context) {
     companion object {
         private const val TAG = "BootstrapManager"
         private const val APT_USER_AGENT = "Debian APT-HTTP/1.3 (2.9.8)"
+        private const val NPM_FALLBACK_URL = "https://registry.npmjs.org/npm/-/npm-10.9.2.tgz"
         private val TERMUX_MIRRORS = listOf(
             "https://packages-cf.termux.dev/apt/termux-main",
             "https://mirror.accum.se/mirror/termux.dev/termux-main",
@@ -659,6 +717,66 @@ class BootstrapManager(private val context: Context) {
             val certDir = File(prefixDir, "etc/tls/certs")
             if (certDir.exists()) {
                 env["SSL_CERT_DIR"] = certDir.absolutePath
+            }
+            // Also pass sanitized npm/node globals config so global npm installs work cleanly inside $PREFIX
+            env["npm_config_prefix"] = prefixDir.absolutePath
+            env["npm_config_cache"] = File(homeDir, ".npm").apply { mkdirs() }.absolutePath
+        }
+
+        /**
+         * Rewrites hardcoded `/data/data/com.termux/files/usr/...` or `/usr/bin/env <cmd>` shebangs inside
+         * `$PREFIX/bin` and `$PREFIX/lib/node_modules` so `npm`, `npx`, and globally installed Node/Python
+         * MCP servers execute cleanly under `dev.freecode.app` without failing ENOENT on `/usr/bin/env`.
+         */
+        fun patchShebangsInPrefix(prefixDir: File) {
+            val binDir = File(prefixDir, "bin")
+            val dirs = listOf(binDir, File(prefixDir, "lib/node_modules/.bin"))
+            val termuxBinPrefix = "#!/data/data/com.termux/files/usr/bin/"
+            val localBinPrefix = "#!${binDir.absolutePath}/"
+
+            // Ensure `$PREFIX/bin/env` exists if scripts invoke `$PREFIX/bin/env node`
+            val envBin = File(binDir, "env")
+            if (!envBin.exists() && File(binDir, "sh").exists()) {
+                runCatching {
+                    envBin.writeText("#!${binDir.absolutePath}/sh\nexec \"$@\"\n")
+                    Os.chmod(envBin.absolutePath, 493)
+                }
+            }
+
+            // Rewrite npm/npx symlinks if they point with broken /usr/bin/env
+            val candidateFiles = ArrayList<File>()
+            dirs.forEach { d ->
+                d.listFiles()?.forEach { f -> candidateFiles.add(f) }
+            }
+            listOf(
+                File(prefixDir, "lib/node_modules/npm/bin/npm-cli.js"),
+                File(prefixDir, "lib/node_modules/npm/bin/npx-cli.js")
+            ).forEach { if (it.exists()) candidateFiles.add(it) }
+
+            for (file in candidateFiles) {
+                runCatching {
+                    val resolved = file.canonicalFile
+                    if (!resolved.exists() || !resolved.isFile || resolved.length() > 512_000L) return@runCatching
+                    val text = resolved.readText()
+                    if (!text.startsWith("#!")) return@runCatching
+                    val newlineIdx = text.indexOf('\n')
+                    val firstLine = if (newlineIdx == -1) text else text.substring(0, newlineIdx)
+                    val rest = if (newlineIdx == -1) "" else text.substring(newlineIdx)
+                    val newFirstLine = when {
+                        firstLine.startsWith(termuxBinPrefix) ->
+                            localBinPrefix + firstLine.removePrefix(termuxBinPrefix)
+                        firstLine.startsWith("#!/usr/bin/env ") -> {
+                            val cmd = firstLine.removePrefix("#!/usr/bin/env ").trim()
+                            if (cmd.startsWith("node")) "#!${binDir.absolutePath}/node"
+                            else "#!${binDir.absolutePath}/env $cmd"
+                        }
+                        else -> firstLine
+                    }
+                    if (newFirstLine != firstLine) {
+                        resolved.writeText(newFirstLine + rest)
+                        Os.chmod(resolved.absolutePath, 493)
+                    }
+                }
             }
         }
     }

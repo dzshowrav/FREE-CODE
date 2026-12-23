@@ -149,17 +149,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   }, [messages]);
 
   // Live thinking state derivation
-  const { activeStepLabel, runStartedAt, lastCompletedDuration } = useMemo(() => {
+  const activeStepLabel = useMemo(() => {
     let step = "Thinking & planning...";
-    let started: number | undefined;
-    let lastSec: number | undefined;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m.type === "assistant") {
-        if (!started) started = m.time.created;
-        if (m.time.completed && m.time.created && lastSec === undefined) {
-          lastSec = Math.max(1, (m.time.completed - m.time.created) / 1000);
-        }
         for (let j = m.content.length - 1; j >= 0; j--) {
           const part = m.content[j];
           if (part.type === "tool" && (part.state.status === "running" || part.state.status === "streaming")) {
@@ -167,20 +161,15 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             break;
           }
           if (part.type === "reasoning" && part.text.trim()) {
-            const firstLine = part.text.trim().split("\n").pop()?.slice(0, 56) || "Reasoning...";
-            step = firstLine;
+            step = part.text.trim().split("\n").pop()?.slice(0, 56) || "Reasoning...";
             break;
           }
         }
         break;
       }
     }
-    return {
-      activeStepLabel: step,
-      runStartedAt: started,
-      lastCompletedDuration: !running ? lastSec : undefined,
-    };
-  }, [messages, running]);
+    return step;
+  }, [messages]);
 
   const detectTrigger = (val: string) => {
     if (val.startsWith("/")) {
@@ -305,7 +294,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           </div>
         ) : (
           <div className="max-w-3xl mx-auto space-y-5 pb-4">
-            {messages.map((msg) => {
+            {messages.map((msg, msgIdx) => {
               if (msg.type === "user") {
                 return (
                   <div key={msg.id} className="fc-animate-enter flex justify-end">
@@ -332,7 +321,18 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               }
 
               if (msg.type === "assistant") {
-                const plainText = msg.content
+                const isLastMessage = msgIdx === messages.length - 1;
+                const isTurnRunning = running && isLastMessage && !msg.time.completed;
+                const reasoningParts = msg.content.filter((p) => p.type === "reasoning") as Array<{
+                  type: "reasoning";
+                  text: string;
+                }>;
+                const combinedReasoning = reasoningParts
+                  .map((r) => r.text.trim())
+                  .filter(Boolean)
+                  .join("\n\n");
+                const visibleParts = msg.content.filter((p) => p.type !== "reasoning");
+                const plainText = visibleParts
                   .filter((p) => p.type === "text")
                   .map((p) => (p as { text: string }).text)
                   .join("\n\n");
@@ -342,23 +342,46 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     msg.tokens.reasoning +
                     msg.tokens.cache.read
                   : 0;
+                const durationSec =
+                  msg.time.completed && msg.time.created
+                    ? Math.max(1, (msg.time.completed - msg.time.created) / 1000)
+                    : undefined;
+                const turnModelLabel =
+                  msg.model.providerID && msg.model.providerID !== "opencode"
+                    ? `${msg.model.providerID}/${msg.model.id}`
+                    : msg.model.id;
+                let turnStep = activeStepLabel;
+                if (isTurnRunning) {
+                  const lastRunningTool = [...visibleParts]
+                    .reverse()
+                    .find(
+                      (p) =>
+                        p.type === "tool" &&
+                        (p.state.status === "running" || p.state.status === "streaming"),
+                    );
+                  if (lastRunningTool && lastRunningTool.type === "tool") {
+                    turnStep = `Running ${lastRunningTool.name}...`;
+                  } else if (combinedReasoning) {
+                    turnStep =
+                      combinedReasoning.split("\n").pop()?.slice(0, 64) || "Reasoning...";
+                  }
+                }
 
                 return (
-                  <div key={msg.id} className="fc-animate-enter space-y-1.5 group">
-                    <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--fc-text-muted)]">
-                      <span className="uppercase tracking-wider text-[var(--fc-accent)]">FREE-CODE</span>
-                      <span>·</span>
-                      <span className="fc-mono truncate">{msg.model.id}</span>
-                      {msg.agent && (
-                        <>
-                          <span>·</span>
-                          <span>{msg.agent}</span>
-                        </>
-                      )}
-                    </div>
+                  <div key={msg.id} className="fc-animate-enter space-y-2 group">
+                    <LiveThinkingCard
+                      running={isTurnRunning}
+                      modelLabel={turnModelLabel}
+                      agentLabel={msg.agent}
+                      activeStepLabel={turnStep}
+                      reasoningText={combinedReasoning}
+                      timestampMs={msg.time.created}
+                      completedDurationSec={durationSec}
+                      onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+                    />
 
                     <div className="fc-selectable text-[15px] leading-relaxed text-[var(--fc-text-primary)]">
-                      {msg.content.map((part, idx) => {
+                      {visibleParts.map((part, idx) => {
                         if (part.type === "tool") {
                           return (
                             <ToolCallCard
@@ -367,24 +390,6 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                               onInspectDiff={onOpenDiffPanel}
                               onOpenSubagent={onOpenSubagent}
                             />
-                          );
-                        }
-                        if (part.type === "reasoning") {
-                          return (
-                            <details
-                              key={idx}
-                              className="my-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-subtle)] px-3 py-2 text-[13px] text-[var(--fc-text-secondary)]"
-                            >
-                              <summary className="cursor-pointer font-medium select-none">
-                                Reasoning
-                              </summary>
-                              <div className="mt-1.5">
-                                <MarkdownRenderer
-                                  text={part.text}
-                                  onOpenCodeAsArtifact={onOpenCodeAsArtifact}
-                                />
-                              </div>
-                            </details>
                           );
                         }
                         return (
@@ -517,16 +522,16 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               return null;
             })}
 
-            {(running || lastCompletedDuration !== undefined) && (
-              <LiveThinkingCard
-                running={running}
-                modelLabel={activeModelLabel}
-                agentLabel={activeAgentId}
-                activeStepLabel={activeStepLabel}
-                startedAt={runStartedAt}
-                completedDurationSec={lastCompletedDuration}
-              />
-            )}
+            {running &&
+              (messages.length === 0 || messages[messages.length - 1]?.type !== "assistant") && (
+                <LiveThinkingCard
+                  running={true}
+                  modelLabel={activeModelLabel}
+                  agentLabel={activeAgentId}
+                  activeStepLabel={activeStepLabel}
+                  onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+                />
+              )}
             <div ref={endRef} />
           </div>
         )}

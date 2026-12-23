@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Search } from "lucide-react";
 import type { ModelInfo, ProviderInfo } from "../types/opencode";
-import { BottomSheet } from "./ui/BottomSheet";
+import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 
 interface ModelPickerSheetProps {
@@ -134,7 +134,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
         </div>
       )}
 
-      <div role="listbox" aria-label="Available models" className="fc-scroll max-h-[55dvh] space-y-1.5 pr-0.5">
+      <div role="listbox" aria-label="Available models" className="fc-scroll flex-1 md:max-h-[55dvh] space-y-1.5 pr-0.5">
         {filtered.length === 0 ? (
           <div className="py-8 text-center text-[13px] text-[var(--fc-text-muted)]">
             {chatModels.length === 0
@@ -189,14 +189,14 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
 
   if (isMobile) {
     return (
-      <BottomSheet
+      <FullScreenView
         open={open}
         onClose={onClose}
         title="Switch Session Model"
         subtitle={`${chatModels.length} live models from opencode`}
       >
         {body}
-      </BottomSheet>
+      </FullScreenView>
     );
   }
 

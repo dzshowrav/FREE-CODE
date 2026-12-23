@@ -134,6 +134,50 @@ const buildResult = await build({
             "}",
           ].join("\n")
         }
+        if (norm.endsWith("/packages/core/src/mcp/stdio.ts")) {
+          const transformed = code
+            .replace(
+              "ChildProcess.make(options.command, [...options.args], {",
+              `(() => {
+              const __prefix = process.env.PREFIX || "";
+              const __origCmd = options.command;
+              const __origArgs = [...options.args];
+              let __cmd = __origCmd;
+              let __args = __origArgs;
+              try {
+                const __npxCli = __prefix ? __fcJoin(__prefix, "lib/node_modules/npm/bin/npx-cli.js") : "";
+                const __npmCli = __prefix ? __fcJoin(__prefix, "lib/node_modules/npm/bin/npm-cli.js") : "";
+                if ((__origCmd === "npx" || __origCmd.endsWith("/npx")) && __npxCli && __fcExistsSync(__npxCli)) {
+                  __cmd = process.execPath;
+                  __args = [__npxCli, ...__origArgs];
+                } else if ((__origCmd === "npm" || __origCmd.endsWith("/npm")) && __npmCli && __fcExistsSync(__npmCli)) {
+                  __cmd = process.execPath;
+                  __args = [__npmCli, ...__origArgs];
+                } else if (__origCmd.startsWith("/") && __fcExistsSync(__origCmd)) {
+                  const __head = __fcReadFileSync(__origCmd, "utf8").slice(0, 160);
+                  if (__head.startsWith("#!") && __head.split("\\n")[0].includes("node")) {
+                    __cmd = process.execPath;
+                    __args = [__origCmd, ...__origArgs];
+                  }
+                } else if (!__origCmd.includes("/") && __prefix && __fcExistsSync(__fcJoin(__prefix, "bin", __origCmd))) {
+                  const __bin = __fcJoin(__prefix, "bin", __origCmd);
+                  const __head = __fcReadFileSync(__bin, "utf8").slice(0, 160);
+                  if (__head.startsWith("#!") && __head.split("\\n")[0].includes("node")) {
+                    __cmd = process.execPath;
+                    __args = [__bin, ...__origArgs];
+                  } else {
+                    __cmd = __bin;
+                  }
+                }
+              } catch {}
+              return ChildProcess.make(__cmd, __args, {`,
+            )
+            .replace(
+              "              forceKillAfter: FORCE_KILL_AFTER,\n            }),",
+              "              forceKillAfter: FORCE_KILL_AFTER,\n            }); })(),",
+            )
+          return `import { existsSync as __fcExistsSync, readFileSync as __fcReadFileSync } from "node:fs";\nimport { join as __fcJoin } from "node:path";\n${transformed}`
+        }
         if (norm.endsWith("/packages/core/src/image/photon-wasm.node.ts")) {
           return [
             'import path from "node:path";',

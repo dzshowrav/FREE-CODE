@@ -27,6 +27,7 @@ interface NativeInterface {
   getStorageStatus?(): string;
   listLocalDirectory?(dirPath: string): string;
   resolveLocalPathAttachment?(inputPath: string): string;
+  readLocalFileText?(filePath: string): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -192,5 +193,16 @@ export const nativeBridge = {
 
   isSystemReduceAnimationsEnabled(): boolean {
     return getNative()?.isSystemReduceAnimationsEnabled() ?? false;
+  },
+
+  readLocalFileText(filePath: string): string | null {
+    const raw = getNative()?.readLocalFileText?.(filePath);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as { ok?: boolean; content?: string };
+      return parsed.ok && typeof parsed.content === "string" ? parsed.content : null;
+    } catch {
+      return null;
+    }
   },
 };

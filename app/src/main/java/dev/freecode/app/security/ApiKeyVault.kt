@@ -3,6 +3,7 @@ package dev.freecode.app.security
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.security.SecureRandom
@@ -12,72 +13,150 @@ import java.security.SecureRandom
  * loopback daemon password. Secrets stored here are injected into the child
  * opencode environment or sent over loopback HTTP only, and are never written
  * to logcat or crash reports.
+ *
+ * Every read/write/delete is resilient to vendor Keystore / Tink corruption so
+ * deleting or updating a key can never crash the host process.
  */
 class ApiKeyVault(context: Context) {
 
-    private val prefs: SharedPreferences = createEncryptedPrefs(context.applicationContext)
+    private val appContext: Context = context.applicationContext
+    private val fallbackPrefs: SharedPreferences =
+        appContext.getSharedPreferences("${PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+    private var primaryPrefs: SharedPreferences? = createEncryptedPrefs(appContext)
 
-    private fun createEncryptedPrefs(appContext: Context): SharedPreferences {
+    private fun createEncryptedPrefs(ctx: Context): SharedPreferences? {
         return try {
-            val masterKey = MasterKey.Builder(appContext)
+            val masterKey = MasterKey.Builder(ctx)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
             EncryptedSharedPreferences.create(
-                appContext,
+                ctx,
                 PREFS_NAME,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
-        } catch (_: Throwable) {
-            // Fallback only if Keystore is unavailable on a broken/headless test device;
-            // still isolated to MODE_PRIVATE app sandbox and never logged.
-            appContext.getSharedPreferences("${PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+        } catch (t: Throwable) {
+            Log.w(TAG, "EncryptedSharedPreferences unavailable, using sandbox fallback: ${t.javaClass.simpleName}")
+            null
         }
     }
 
+    @Synchronized
+    private fun readString(key: String): String? {
+        primaryPrefs?.let { prefs ->
+            try {
+                val v = prefs.getString(key, null)
+                if (v != null) return v
+            } catch (_: Throwable) {
+                primaryPrefs = null
+            }
+        }
+        return runCatching { fallbackPrefs.getString(key, null) }.getOrNull()
+    }
+
+    @Synchronized
+    private fun writeString(key: String, value: String) {
+        var stored = false
+        primaryPrefs?.let { prefs ->
+            try {
+                stored = prefs.edit().putString(key, value).commit()
+            } catch (_: Throwable) {
+                primaryPrefs = null
+            }
+        }
+        if (!stored) {
+            runCatching { fallbackPrefs.edit().putString(key, value).commit() }
+        }
+    }
+
+    @Synchronized
+    private fun removeKeySafe(key: String) {
+        primaryPrefs?.let { prefs ->
+            try {
+                prefs.edit().remove(key).commit()
+            } catch (_: Throwable) {
+                // Recover cleanly if Keystore Tink throws during key deletion:
+                // snapshot valid remaining entries to fallbackPrefs and reset primary.
+                runCatching {
+                    val snapshot = prefs.all.entries
+                        .filter { it.key != key && it.value is String }
+                        .associate { it.key to (it.value as String) }
+                    fallbackPrefs.edit().apply {
+                        snapshot.forEach { (k, v) -> putString(k, v) }
+                        remove(key)
+                    }.commit()
+                    appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+                }
+                primaryPrefs = null
+            }
+        }
+        runCatching { fallbackPrefs.edit().remove(key).commit() }
+    }
+
+    @Synchronized
+    private fun snapshotAll(): Map<String, String> {
+        val merged = LinkedHashMap<String, String>()
+        runCatching {
+            fallbackPrefs.all.forEach { (k, v) ->
+                if (v is String) merged[k] = v
+            }
+        }
+        primaryPrefs?.let { prefs ->
+            try {
+                prefs.all.forEach { (k, v) ->
+                    if (v is String) merged[k] = v
+                }
+            } catch (_: Throwable) {
+                primaryPrefs = null
+            }
+        }
+        return merged
+    }
+
     fun getOrCreateServerPassword(): String {
-        val existing = prefs.getString(KEY_SERVER_PASSWORD, null)
+        val existing = readString(KEY_SERVER_PASSWORD)
         if (!existing.isNullOrBlank()) return existing
         val bytes = ByteArray(24)
         SecureRandom().nextBytes(bytes)
         val generated = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-        prefs.edit().putString(KEY_SERVER_PASSWORD, generated).apply()
+        writeString(KEY_SERVER_PASSWORD, generated)
         return generated
     }
 
     fun saveProviderKey(providerId: String, apiKey: String) {
         val normalizedId = sanitizeProviderId(providerId)
         if (normalizedId.isBlank() || apiKey.isBlank()) return
-        prefs.edit().putString(KEY_PREFIX_PROVIDER + normalizedId, apiKey.trim()).apply()
+        writeString(KEY_PREFIX_PROVIDER + normalizedId, apiKey.trim())
     }
 
     fun getProviderKey(providerId: String): String? {
         val normalizedId = sanitizeProviderId(providerId)
-        return prefs.getString(KEY_PREFIX_PROVIDER + normalizedId, null)
+        return readString(KEY_PREFIX_PROVIDER + normalizedId)
     }
 
     fun deleteProviderKey(providerId: String) {
         val normalizedId = sanitizeProviderId(providerId)
-        prefs.edit().remove(KEY_PREFIX_PROVIDER + normalizedId).apply()
+        if (normalizedId.isBlank()) return
+        removeKeySafe(KEY_PREFIX_PROVIDER + normalizedId)
     }
 
     fun listSavedProviders(): List<SavedProviderSummary> {
-        return prefs.all.entries
+        return snapshotAll().entries
             .filter { it.key.startsWith(KEY_PREFIX_PROVIDER) }
-            .mapNotNull { entry ->
-                val value = entry.value as? String ?: return@mapNotNull null
-                val id = entry.key.removePrefix(KEY_PREFIX_PROVIDER)
-                SavedProviderSummary(providerId = id, maskedHint = maskSecret(value))
+            .map { (key, value) ->
+                SavedProviderSummary(
+                    providerId = key.removePrefix(KEY_PREFIX_PROVIDER),
+                    maskedHint = maskSecret(value)
+                )
             }
             .sortedBy { it.providerId }
     }
 
     fun buildProviderEnvironmentMap(): Map<String, String> {
         val env = LinkedHashMap<String, String>()
-        for ((key, rawValue) in prefs.all) {
+        for ((key, value) in snapshotAll()) {
             if (!key.startsWith(KEY_PREFIX_PROVIDER)) continue
-            val value = rawValue as? String ?: continue
             if (value.isBlank()) continue
             val providerId = key.removePrefix(KEY_PREFIX_PROVIDER)
             PROVIDER_ENV_MAP[providerId]?.forEach { envName ->
@@ -89,8 +168,7 @@ class ApiKeyVault(context: Context) {
 
     fun redactSecrets(input: String): String {
         var result = input
-        for ((key, rawValue) in prefs.all) {
-            val secret = rawValue as? String ?: continue
+        for ((key, secret) in snapshotAll()) {
             if (secret.length >= 6 && (key.startsWith(KEY_PREFIX_PROVIDER) || key == KEY_SERVER_PASSWORD)) {
                 result = result.replace(secret, "[REDACTED]")
             }
@@ -113,6 +191,7 @@ class ApiKeyVault(context: Context) {
     )
 
     companion object {
+        private const val TAG = "ApiKeyVault"
         private const val PREFS_NAME = "freecode_secure_vault"
         private const val KEY_SERVER_PASSWORD = "server_loopback_password"
         private const val KEY_PREFIX_PROVIDER = "provider_key_"
@@ -121,12 +200,15 @@ class ApiKeyVault(context: Context) {
             "anthropic" to listOf("ANTHROPIC_API_KEY"),
             "openai" to listOf("OPENAI_API_KEY"),
             "google" to listOf("GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"),
+            "gemini" to listOf("GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"),
             "openrouter" to listOf("OPENROUTER_API_KEY"),
-            "mistral" to listOf("MISTRAL_API_KEY"),
-            "groq" to listOf("GROQ_API_KEY"),
             "xai" to listOf("XAI_API_KEY"),
+            "groq" to listOf("GROQ_API_KEY"),
             "deepseek" to listOf("DEEPSEEK_API_KEY"),
-            "togetherai" to listOf("TOGETHER_AI_API_KEY"),
+            "mistral" to listOf("MISTRAL_API_KEY"),
+            "togetherai" to listOf("TOGETHER_API_KEY"),
+            "fireworks" to listOf("FIREWORKS_API_KEY"),
+            "perplexity" to listOf("PERPLEXITY_API_KEY"),
             "opencode" to listOf("OPENCODE_API_KEY")
         )
     }

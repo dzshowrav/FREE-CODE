@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import type { ArtifactContent, ArtifactInfo, FileDiffInfo, FsEntry } from "../types/opencode";
 import { SegmentedControl } from "./ui/SegmentedControl";
-import { BottomSheet } from "./ui/BottomSheet";
+import { FullScreenView } from "./ui/FullScreenView";
 
 export interface LocalPreviewArtifact {
   id: string;
@@ -453,14 +453,24 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
 
   if (!isLargeScreen) {
     return (
-      <BottomSheet
+      <FullScreenView
         open={open}
         onClose={onClose}
         title="Artifacts, Diffs & Files"
         subtitle="Live HTML/code previews, edits & recursive explorer"
+        headerActions={
+          <button
+            type="button"
+            aria-label="Refresh artifacts"
+            onClick={onRefresh}
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] shrink-0"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        }
       >
         {content}
-      </BottomSheet>
+      </FullScreenView>
     );
   }
 

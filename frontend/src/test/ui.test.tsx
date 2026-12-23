@@ -429,6 +429,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
           agents={[]}
           activeAgentId="build"
           onRefresh={vi.fn()}
+          onSyncMcpJson={vi.fn().mockResolvedValue(1)}
           onAddMcp={vi.fn().mockResolvedValue(undefined)}
           onToggleMcp={vi.fn().mockResolvedValue(undefined)}
           onRemoveMcp={vi.fn().mockResolvedValue(undefined)}
@@ -468,6 +469,8 @@ describe("FREE-CODE custom UI & DOM audit", () => {
           contextUsage={null}
           usageLimits={null}
           running={false}
+          compacting={false}
+          compactionError={null}
           onCompact={vi.fn()}
           onRefresh={vi.fn()}
         />
@@ -475,8 +478,102 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     assertZeroNativeStockChrome(document.body);
     expect(screen.getByText("Filesystem MCP")).toBeInTheDocument();
+    expect(screen.getByText("Scan mcp.json")).toBeInTheDocument();
     fireEvent.click(screen.getByText("src"));
     expect(onBrowseDir).toHaveBeenCalledWith("src");
+  });
+
+  it("renders unified collapsible Reasoning inside LiveThinkingCard without duplicate header", () => {
+    const { container } = render(
+      <ChatThread
+        messages={[
+          {
+            id: "msg_think",
+            type: "assistant",
+            agent: "build",
+            model: { id: "claude-sonnet-4", providerID: "anthropic" },
+            content: [
+              { type: "reasoning", text: "Checking package.json dependencies first." },
+              { type: "text", text: "All dependencies verified." },
+            ],
+            tokens: { input: 1200, output: 150, reasoning: 300, cache: { read: 0, write: 0 } },
+            cost: 0.002,
+            time: { created: 1000, completed: 4200 },
+          },
+        ]}
+        loading={false}
+        running={false}
+        activeModelLabel="anthropic/claude-sonnet-4"
+        activeAgentId="build"
+        agents={[{ id: "build", name: "build", mode: "primary", hidden: false }]}
+        availableVariants={[]}
+        onSelectVariant={vi.fn()}
+        onCycleAgent={vi.fn()}
+        contextUsed={1200}
+        contextLimit={128000}
+        sessionTokens={{ input: 1200, output: 150, reasoning: 300, cache: { read: 0, write: 0 } }}
+        sessionCost={0.002}
+        activeSubagents={[]}
+        serverCommands={[]}
+        skills={[]}
+        attachments={[]}
+        onRemoveAttachment={vi.fn()}
+        onAttachFile={vi.fn()}
+        onSend={vi.fn()}
+        onRunSlashCommand={vi.fn()}
+        onInterrupt={vi.fn()}
+        onOpenDiffPanel={vi.fn()}
+        onOpenModelPicker={vi.fn()}
+        onOpenContextModal={vi.fn()}
+        onOpenHub={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenCodeAsArtifact={vi.fn()}
+        onForkAtMessage={vi.fn()}
+        onRevertToMessage={vi.fn()}
+      />,
+    );
+    assertZeroNativeStockChrome(container);
+    expect(screen.getAllByText(/Thought for 3s/)).toHaveLength(1);
+    expect(screen.queryByText("Checking package.json dependencies first.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Thought for 3s/i }));
+    expect(screen.getByText("Checking package.json dependencies first.")).toBeInTheDocument();
+  });
+
+  it("displays active compaction status and error inside ContextUsageModal", () => {
+    const { rerender } = render(
+      <ContextUsageModal
+        open
+        onClose={vi.fn()}
+        contextLimit={128000}
+        sessionTokens={{ input: 5000, output: 1000, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0.01}
+        contextUsage={null}
+        usageLimits={null}
+        running={false}
+        compacting={true}
+        compactionError={null}
+        onCompact={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Compacting...")).toBeInTheDocument();
+    rerender(
+      <ContextUsageModal
+        open
+        onClose={vi.fn()}
+        contextLimit={128000}
+        sessionTokens={{ input: 5000, output: 1000, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0.01}
+        contextUsage={null}
+        usageLimits={null}
+        running={false}
+        compacting={false}
+        compactionError="Provider key required for compaction"
+        onCompact={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Provider key required for compaction")).toBeInTheDocument();
   });
 
   it("queries session messages with limit <= 200 matching opencode schema", async () => {

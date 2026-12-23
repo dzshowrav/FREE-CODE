@@ -135,20 +135,38 @@ class FreeCodeBridge(
 
     @JavascriptInterface
     fun saveProviderKey(providerId: String, apiKey: String): String {
-        vault.saveProviderKey(providerId, apiKey)
-        val synced = syncKeyToLoopbackOpencode(providerId, apiKey)
-        return JSONObject().apply {
-            put("ok", true)
-            put("syncedLive", synced)
-            put("maskedHint", vault.maskSecret(apiKey))
-        }.toString()
+        return runCatching {
+            vault.saveProviderKey(providerId, apiKey)
+            val synced = syncKeyToLoopbackOpencode(providerId, apiKey)
+            JSONObject().apply {
+                put("ok", true)
+                put("syncedLive", synced)
+                put("maskedHint", vault.maskSecret(apiKey))
+            }.toString()
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ok", false)
+                put("syncedLive", false)
+                put("error", err.message ?: "Failed to save key")
+            }.toString()
+        }
     }
 
     @JavascriptInterface
     fun deleteProviderKey(providerId: String): String {
-        vault.deleteProviderKey(providerId)
-        serviceProvider()?.restartAgent()
-        return JSONObject().apply { put("ok", true) }.toString()
+        return runCatching {
+            vault.deleteProviderKey(providerId)
+            val disconnected = removeCredentialsFromLoopbackOpencode(providerId)
+            JSONObject().apply {
+                put("ok", true)
+                put("disconnectedLive", disconnected)
+            }.toString()
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ok", false)
+                put("error", err.message ?: "Failed to remove key")
+            }.toString()
+        }
     }
 
     @JavascriptInterface
@@ -287,6 +305,31 @@ class FreeCodeBridge(
         }
     }
 
+    @JavascriptInterface
+    fun readLocalFileText(filePath: String): String {
+        return runCatching {
+            val trimmed = filePath.trim()
+            val expanded = when {
+                trimmed == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
+                trimmed.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, trimmed.removePrefix("~/")).absolutePath
+                trimmed.startsWith("/") -> trimmed
+                else -> File(bootstrapManager.workspaceDir, trimmed).absolutePath
+            }
+            val file = File(expanded)
+            if (!file.exists() || !file.isFile || !file.canRead() || file.length() > 1_048_576L) {
+                JSONObject().apply { put("ok", false) }.toString()
+            } else {
+                JSONObject().apply {
+                    put("ok", true)
+                    put("path", file.absolutePath)
+                    put("content", file.readText())
+                }.toString()
+            }
+        }.getOrElse {
+            JSONObject().apply { put("ok", false) }.toString()
+        }
+    }
+
     private fun syncKeyToLoopbackOpencode(providerId: String, apiKey: String): Boolean {
         val svc = serviceProvider() ?: return false
         return try {
@@ -312,6 +355,47 @@ class FreeCodeBridge(
             val code = conn.responseCode
             conn.disconnect()
             code in 200..299
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun removeCredentialsFromLoopbackOpencode(providerId: String): Boolean {
+        val svc = serviceProvider() ?: return false
+        return try {
+            val cleanId = providerId.trim().lowercase()
+            val listUrl = URL("${svc.getServerUrl()}/api/credential")
+            val conn = (listUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2000
+                readTimeout = 4000
+                setRequestProperty("Authorization", svc.getAuthHeader())
+            }
+            val code = conn.responseCode
+            val body = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
+            conn.disconnect()
+            if (code !in 200..299 || body.isBlank()) return false
+
+            val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            var removedAny = false
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val credId = item.optString("id")
+                val integId = item.optString("integrationID").lowercase()
+                if (credId.isNotEmpty() && integId == cleanId) {
+                    val delUrl = URL("${svc.getServerUrl()}/api/credential/${URLEncoder.encode(credId, "UTF-8")}")
+                    val delConn = (delUrl.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "DELETE"
+                        connectTimeout = 2000
+                        readTimeout = 4000
+                        setRequestProperty("Authorization", svc.getAuthHeader())
+                    }
+                    val delCode = delConn.responseCode
+                    delConn.disconnect()
+                    if (delCode in 200..299) removedAny = true
+                }
+            }
+            removedAny
         } catch (_: Throwable) {
             false
         }

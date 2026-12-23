@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import type { LocalDirListing, PickedAttachment, StorageStatusInfo } from "../types/opencode";
 import { nativeBridge } from "../bridge/nativeBridge";
-import { BottomSheet } from "./ui/BottomSheet";
+import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 
 interface AttachmentSheetProps {
@@ -273,14 +273,14 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
 
   if (isMobile) {
     return (
-      <BottomSheet
+      <FullScreenView
         open={open}
         onClose={onClose}
         title="Attach File or Folder"
         subtitle="Attach any file, folder, or local filesystem path (up to 20 MB)"
       >
         {body}
-      </BottomSheet>
+      </FullScreenView>
     );
   }
 

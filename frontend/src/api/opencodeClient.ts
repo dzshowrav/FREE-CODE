@@ -238,10 +238,14 @@ export class OpencodeApiClient {
   }
 
   async compactSession(sessionId: string): Promise<void> {
-    await this.request(`/api/session/${encodeURIComponent(sessionId)}/compact`, {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
+    await this.request(
+      `/api/session/${encodeURIComponent(sessionId)}/compact`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+      true,
+    );
   }
 
   async stageSessionRevert(sessionId: string, messageId: string, files = true): Promise<void> {
@@ -283,6 +287,8 @@ export class OpencodeApiClient {
     try {
       const res = await this.request<{ data: ContextUsageInfo }>(
         `/api/experimental/session/${encodeURIComponent(sessionId)}/context/usage?topItems=12`,
+        {},
+        true,
       );
       return res.data ?? null;
     } catch {

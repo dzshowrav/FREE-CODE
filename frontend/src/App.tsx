@@ -143,11 +143,14 @@ export const App: React.FC = () => {
   const [pendingForms, setPendingForms] = useState<PendingFormInfo[]>([]);
   const [submittingForm, setSubmittingForm] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactionError, setCompactionError] = useState<string | null>(null);
   const [sseReconnectTick, setSseReconnectTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
+  const importedMcpSignaturesRef = useRef<Map<string, string>>(new Map());
 
   const syncConnectionFromNative = useCallback(() => {
     const conn = nativeBridge.getServerConnectionInfo();
@@ -311,6 +314,146 @@ export const App: React.FC = () => {
     [currentBrowseDir],
   );
 
+  const persistMcpToConfig = useCallback(
+    async (name: string, cfg: McpServerConfigInput | null) => {
+      const docs = await opencodeClient.getConfig().catch(() => []);
+      const globalDoc = docs.find((d) => d.type === "document" && d.path && d.path.includes(".config/opencode"));
+      const configPath =
+        globalDoc?.path ||
+        (storageStatus.homeDir ? `${storageStatus.homeDir}/.config/opencode/opencode.json` : "opencode.json");
+      const baseInfo: Record<string, unknown> = globalDoc?.info ? { ...globalDoc.info } : {};
+      const mcpBlock: Record<string, unknown> =
+        typeof baseInfo.mcp === "object" && baseInfo.mcp !== null
+          ? { ...(baseInfo.mcp as Record<string, unknown>) }
+          : {};
+      const servers: Record<string, unknown> =
+        typeof mcpBlock.servers === "object" && mcpBlock.servers !== null
+          ? { ...(mcpBlock.servers as Record<string, unknown>) }
+          : {};
+      if (cfg) {
+        servers[name] = cfg;
+      } else {
+        delete servers[name];
+      }
+      baseInfo.mcp = { ...mcpBlock, servers };
+      await opencodeClient.writeFileText(configPath, JSON.stringify(baseInfo, null, 2) + "\n");
+    },
+    [storageStatus.homeDir],
+  );
+
+  const syncMcpJsonConfigs = useCallback(
+    async (existingServers: McpServerInfo[] = [], manualToast = false): Promise<number> => {
+      const wsDir = (opencodeClient.getWorkspaceDir() || storageStatus.workspaceDir || "").replace(/\/+$/, "");
+      const homeDir = (storageStatus.homeDir || "").replace(/\/+$/, "");
+      const candidates = Array.from(
+        new Set(
+          [
+            wsDir ? `${wsDir}/mcp.json` : "",
+            wsDir ? `${wsDir}/.mcp.json` : "",
+            wsDir ? `${wsDir}/.opencode/mcp.json` : "",
+            homeDir ? `${homeDir}/mcp.json` : "",
+            homeDir ? `${homeDir}/.mcp.json` : "",
+            homeDir ? `${homeDir}/.claude.json` : "",
+          ].filter(Boolean),
+        ),
+      );
+
+      let imported = 0;
+      for (const filePath of candidates) {
+        const raw = nativeBridge.readLocalFileText(filePath);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          const mcpRoot =
+            typeof parsed.mcpServers === "object" && parsed.mcpServers !== null
+              ? (parsed.mcpServers as Record<string, unknown>)
+              : typeof (parsed.mcp as Record<string, unknown> | undefined)?.servers === "object"
+                ? ((parsed.mcp as Record<string, unknown>).servers as Record<string, unknown>)
+                : null;
+          if (!mcpRoot) continue;
+
+          for (const [rawName, val] of Object.entries(mcpRoot)) {
+            if (!val || typeof val !== "object") continue;
+            const entry = val as Record<string, unknown>;
+            const name = rawName.trim().replace(/[^a-zA-Z0-9_-]/g, "-");
+            if (!name) continue;
+
+            let cfg: McpServerConfigInput | null = null;
+            if (typeof entry.command === "string" && entry.command.trim()) {
+              const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
+              const envObj =
+                typeof entry.env === "object" && entry.env !== null
+                  ? (entry.env as Record<string, string>)
+                  : typeof entry.environment === "object" && entry.environment !== null
+                    ? (entry.environment as Record<string, string>)
+                    : undefined;
+              cfg = {
+                type: "local",
+                command: [entry.command.trim(), ...args],
+                ...(envObj ? { environment: envObj } : {}),
+                ...(typeof entry.cwd === "string" && entry.cwd.trim() ? { cwd: entry.cwd.trim() } : {}),
+              };
+            } else if (Array.isArray(entry.command) && entry.command.length > 0) {
+              const envObj =
+                typeof entry.env === "object" && entry.env !== null
+                  ? (entry.env as Record<string, string>)
+                  : typeof entry.environment === "object" && entry.environment !== null
+                    ? (entry.environment as Record<string, string>)
+                    : undefined;
+              cfg = {
+                type: "local",
+                command: entry.command.map(String),
+                ...(envObj ? { environment: envObj } : {}),
+              };
+            } else if (typeof entry.url === "string" && entry.url.trim()) {
+              cfg = {
+                type: "remote",
+                url: entry.url.trim(),
+                ...(typeof entry.headers === "object" && entry.headers !== null
+                  ? { headers: entry.headers as Record<string, string> }
+                  : {}),
+              };
+            }
+            if (!cfg) continue;
+
+            const sig = JSON.stringify(cfg);
+            const alreadyConnected = existingServers.some(
+              (s) => s.name === name && s.status === "connected",
+            );
+            if (!manualToast && importedMcpSignaturesRef.current.get(name) === sig && alreadyConnected) {
+              continue;
+            }
+            if (manualToast || importedMcpSignaturesRef.current.get(name) !== sig || !existingServers.some((s) => s.name === name)) {
+              await persistMcpToConfig(name, cfg).catch(() => {});
+              await opencodeClient.addMcpServer(name, cfg);
+              await opencodeClient.connectMcpServer(name).catch(() => {});
+              importedMcpSignaturesRef.current.set(name, sig);
+              imported += 1;
+            }
+          }
+        } catch {
+          // Ignore invalid JSON config candidate
+        }
+      }
+
+      if (imported > 0) {
+        const [refreshedMcp, refreshedRes] = await Promise.all([
+          opencodeClient.listMcpServers().catch(() => [] as McpServerInfo[]),
+          opencodeClient.listMcpResources().catch(() => ({ resources: [], templates: [] })),
+        ]);
+        setMcpServers(refreshedMcp);
+        setMcpResources(refreshedRes);
+        if (manualToast) {
+          pushToast(`Imported & connected ${imported} MCP server${imported === 1 ? "" : "s"} from mcp.json`, "success");
+        }
+      } else if (manualToast) {
+        pushToast("No new MCP entries found in mcp.json / .mcp.json", "info");
+      }
+      return imported;
+    },
+    [persistMcpToConfig, pushToast, storageStatus.homeDir, storageStatus.workspaceDir],
+  );
+
   const loadCapabilities = useCallback(async () => {
     const [agList, cmdList, skList, mcpList, mcpRes, plList, limits] = await Promise.all([
       opencodeClient.listAgents().catch(() => [] as AgentInfo[]),
@@ -328,7 +471,8 @@ export const App: React.FC = () => {
     setMcpResources(mcpRes);
     setPlugins(plList);
     if (limits) setUsageLimits(limits);
-  }, []);
+    void syncMcpJsonConfigs(mcpList, false);
+  }, [syncMcpJsonConfigs]);
 
   const loadSessionMessages = useCallback(
     async (sessionId: string) => {
@@ -526,7 +670,12 @@ export const App: React.FC = () => {
 
       if (
         ev.type === "mcp.updated" ||
+        ev.type === "mcp.status.changed" ||
         ev.type === "mcp.tools.changed" ||
+        ev.type === "mcp.resources.changed" ||
+        ev.type === "mcp.prompts.changed" ||
+        ev.type === "mcp.skills.changed" ||
+        ev.type === "config.updated" ||
         ev.type === "plugin.updated" ||
         ev.type === "skill.updated" ||
         ev.type === "agent.updated" ||
@@ -582,12 +731,48 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (ev.type === "provider.updated" || ev.type === "model.updated") {
+      if (
+        ev.type === "provider.updated" ||
+        ev.type === "model.updated" ||
+        ev.type === "credential.created" ||
+        ev.type === "credential.removed"
+      ) {
         void refreshMetadata();
         return;
       }
 
       if (!sid) return;
+
+      if (ev.type === "session.compaction.started" && sid === activeSessionRef.current) {
+        setCompacting(true);
+        setCompactionError(null);
+        return;
+      }
+
+      if (ev.type === "session.compaction.ended" && sid === activeSessionRef.current) {
+        setCompacting(false);
+        setCompactionError(null);
+        void loadSessionMessages(sid);
+        void opencodeClient
+          .getSessionContextUsage(sid)
+          .then((u) => {
+            if (u) setContextUsage(u);
+          })
+          .catch(() => {});
+        pushToast("Context compacted", "success");
+        return;
+      }
+
+      if (ev.type === "session.compaction.failed" && sid === activeSessionRef.current) {
+        setCompacting(false);
+        const errMsg =
+          (ev.data?.error?.message as string | undefined) ||
+          (ev.data?.error?.type as string | undefined) ||
+          "Context compaction failed";
+        setCompactionError(errMsg);
+        pushToast(errMsg, "danger");
+        return;
+      }
 
       if (ev.type === "session.agent.selected" && sid === activeSessionRef.current) {
         if (ev.data?.agent) setActiveAgentId(String(ev.data.agent));
@@ -779,6 +964,8 @@ export const App: React.FC = () => {
 
   const handleSelectSession = async (id: string) => {
     setActiveSessionId(id);
+    setCompacting(false);
+    setCompactionError(null);
     const chosen = sessions.find((s) => s.id === id);
     if (chosen?.model?.providerID && chosen.model.id) {
       const ref = `${chosen.model.providerID}/${chosen.model.id}`;
@@ -973,8 +1160,10 @@ export const App: React.FC = () => {
           return;
         case "compact": {
           const sid = await ensureActiveSession("Compacted session");
+          setCompacting(true);
+          setCompactionError(null);
           await opencodeClient.compactSession(sid);
-          pushToast("Context compaction queued", "success");
+          pushToast("Compacting session context...", "info");
           return;
         }
         case "fork": {
@@ -1582,7 +1771,8 @@ export const App: React.FC = () => {
                 onDeleteProviderKey={(pid) => {
                   nativeBridge.deleteProviderKey(pid);
                   setSavedProviders(nativeBridge.listSavedProviders());
-                  pushToast(`Removed key for ${pid} and restarting agent`);
+                  void refreshMetadata(false);
+                  pushToast(`Removed key for ${pid}`, "caution");
                 }}
                 logs={logs}
                 onRefreshData={() => void refreshMetadata(true)}
@@ -1753,12 +1943,23 @@ export const App: React.FC = () => {
         contextUsage={contextUsage}
         usageLimits={usageLimits}
         running={isActiveRunning}
+        compacting={compacting}
+        compactionError={compactionError}
         onCompact={() => {
           if (!activeSessionId) return;
+          setCompacting(true);
+          setCompactionError(null);
           void opencodeClient
             .compactSession(activeSessionId)
-            .then(() => pushToast("Context compaction queued", "success"))
-            .catch((e) => pushToast(`Compact failed: ${(e as Error).message}`, "danger"));
+            .then(() => {
+              pushToast("Compacting session context...", "info");
+            })
+            .catch((e) => {
+              setCompacting(false);
+              const msg = (e as Error).message || "Compact failed";
+              setCompactionError(msg);
+              pushToast(`Compact failed: ${msg}`, "danger");
+            });
         }}
         onRefresh={() => {
           if (activeSessionId) {
@@ -1785,10 +1986,13 @@ export const App: React.FC = () => {
         agents={agents}
         activeAgentId={activeAgentId}
         onRefresh={() => void loadCapabilities()}
+        onSyncMcpJson={() => syncMcpJsonConfigs(mcpServers, true)}
         onAddMcp={async (name, cfg) => {
+          await persistMcpToConfig(name, cfg);
           await opencodeClient.addMcpServer(name, cfg);
+          await opencodeClient.connectMcpServer(name);
           await loadCapabilities();
-          pushToast(`Added MCP server ${name}`, "success");
+          pushToast(`Added & connected MCP server ${name}`, "success");
         }}
         onToggleMcp={async (name, connect) => {
           if (connect) {
@@ -1801,6 +2005,7 @@ export const App: React.FC = () => {
           await loadCapabilities();
         }}
         onRemoveMcp={async (name) => {
+          await persistMcpToConfig(name, null).catch(() => {});
           await opencodeClient.removeMcpServer(name);
           await loadCapabilities();
           pushToast(`Removed MCP: ${name}`);

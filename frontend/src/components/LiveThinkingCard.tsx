@@ -1,13 +1,17 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
+import { MarkdownRenderer } from "./MarkdownRenderer";
 
 interface LiveThinkingCardProps {
   running: boolean;
   modelLabel: string;
   agentLabel?: string;
   activeStepLabel: string;
-  startedAt?: number;
+  reasoningText?: string;
+  timestampMs?: number;
   completedDurationSec?: number;
+  onOpenCodeAsArtifact?: (code: string, lang: string) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -22,64 +26,107 @@ export const LiveThinkingCard: React.FC<LiveThinkingCardProps> = ({
   modelLabel,
   agentLabel,
   activeStepLabel,
-  startedAt,
+  reasoningText,
+  timestampMs,
   completedDurationSec,
+  onOpenCodeAsArtifact,
 }) => {
   const [elapsed, setElapsed] = useState(0);
   const [justCompleted, setJustCompleted] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const wasRunningRef = useRef(running);
 
   useEffect(() => {
-    if (!running) {
-      if (completedDurationSec !== undefined) {
-        setJustCompleted(true);
-        const timer = setTimeout(() => setJustCompleted(false), 750);
-        return () => clearTimeout(timer);
-      }
-      return;
+    if (running) {
+      wasRunningRef.current = true;
+      const origin = timestampMs || Date.now();
+      setElapsed(Math.max(0, (Date.now() - origin) / 1000));
+      const id = setInterval(() => {
+        setElapsed(Math.max(0, (Date.now() - origin) / 1000));
+      }, 100);
+      return () => clearInterval(id);
     }
 
-    const origin = startedAt || Date.now();
-    setElapsed((Date.now() - origin) / 1000);
-    const id = setInterval(() => {
-      setElapsed((Date.now() - origin) / 1000);
-    }, 100);
-    return () => clearInterval(id);
-  }, [running, startedAt, completedDurationSec]);
+    if (wasRunningRef.current && completedDurationSec !== undefined) {
+      wasRunningRef.current = false;
+      setJustCompleted(true);
+      const timer = setTimeout(() => setJustCompleted(false), 750);
+      return () => clearTimeout(timer);
+    }
+  }, [running, timestampMs, completedDurationSec]);
 
-  if (!running && completedDurationSec === undefined) return null;
+  const hasReasoning = Boolean(reasoningText && reasoningText.trim().length > 0);
+  const timeStr = new Date(timestampMs || Date.now()).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
-  const nowStr = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const headline = running
+    ? activeStepLabel || "Thinking & planning..."
+    : hasReasoning
+      ? `Thought for ${Math.max(1, Math.round(completedDurationSec ?? elapsed))}s`
+      : completedDurationSec !== undefined
+        ? `Responded in ${Math.max(1, Math.round(completedDurationSec))}s`
+        : "Responded";
 
   return (
     <div
-      className="rounded-[18px] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] px-4 py-3 space-y-1.5"
-      aria-live="polite"
+      className="my-1.5 rounded-[16px] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
+      aria-live={running ? "polite" : "off"}
     >
-      <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--fc-text-muted)]">
-        <span className="truncate">
-          {modelLabel}
-          {agentLabel ? ` · ${agentLabel}` : ""}
-          {` • ${nowStr}`}
-        </span>
-      </div>
-      <div className="flex items-center gap-3">
-        <InfinityBrandLogo
-          width={36}
-          state={running ? "thinking" : justCompleted ? "complete" : "idle"}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-medium text-[var(--fc-text-primary)] truncate">
-            {running
-              ? activeStepLabel || "Thinking & planning next action..."
-              : `Thought for ${Math.max(1, Math.round(completedDurationSec ?? elapsed))}s`}
-          </div>
-          {running && (
-            <div className="text-[12px] fc-mono text-[var(--fc-text-muted)] tabular-nums">
-              {formatDuration(elapsed)}
-            </div>
+      <button
+        type="button"
+        disabled={!hasReasoning}
+        aria-expanded={hasReasoning ? expanded : undefined}
+        onClick={() => hasReasoning && setExpanded((v) => !v)}
+        className={`w-full px-3.5 py-2.5 text-left transition-colors ${
+          hasReasoning ? "hover:bg-[var(--fc-bg-hover)] cursor-pointer" : "cursor-default"
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--fc-text-muted)] mb-1">
+          <span className="truncate fc-mono">
+            {modelLabel}
+            {agentLabel ? ` · ${agentLabel}` : ""}
+            {` • ${timeStr}`}
+          </span>
+          {hasReasoning && (
+            <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--fc-text-secondary)] shrink-0">
+              <span>{expanded ? "Hide" : "Reasoning"}</span>
+              {expanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </span>
           )}
         </div>
-      </div>
+
+        <div className="flex items-center gap-2.5">
+          <InfinityBrandLogo
+            width={34}
+            state={running ? "thinking" : justCompleted ? "complete" : "idle"}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[13.5px] font-medium text-[var(--fc-text-primary)] truncate">
+              {headline}
+            </div>
+            {running && (
+              <div className="text-[11.5px] fc-mono text-[var(--fc-text-muted)] tabular-nums">
+                {formatDuration(elapsed)}
+              </div>
+            )}
+          </div>
+        </div>
+      </button>
+
+      {hasReasoning && expanded && (
+        <div className="border-t border-[var(--fc-border-subtle)] bg-[var(--fc-bg-tool)]/60 px-3.5 py-2.5 text-[13px] text-[var(--fc-text-secondary)] fc-selectable">
+          <MarkdownRenderer
+            text={reasoningText!}
+            onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+          />
+        </div>
+      )}
     </div>
   );
 };

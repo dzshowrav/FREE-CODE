@@ -237,6 +237,7 @@ class OpencodeAgentService : Service() {
             val workspace = bootstrapManager.workspaceDir.apply { mkdirs() }
             val nodeBin = File(prefix, "bin/node")
             val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
+            BootstrapManager.patchShebangsInPrefix(prefix)
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
 
             BootstrapManager.applySandboxEnvironment(env, prefix, home)
