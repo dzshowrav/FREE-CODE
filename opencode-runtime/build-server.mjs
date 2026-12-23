@@ -70,6 +70,9 @@ const buildResult = await build({
             code.replace("    var domino = require('@mixmark-io/domino');", "")
           )
         }
+        if (norm.endsWith("/packages/core/src/image/photon-wasm.node.ts")) {
+          return 'export default process.env.OPENCODE_PHOTON_WASM_PATH ?? ""'
+        }
         if (norm.endsWith("/fff-node/dist/index.js") || norm.endsWith("/fff-node/dist/index.cjs")) {
           return "export const FileFinder = undefined;\nexport default { FileFinder: undefined };"
         }
