@@ -101,7 +101,7 @@
   - Backend returns built-in tool catalog + configured MCP servers even before the first session message; `App.tsx` calls `listExperimentalTools()` automatically when `/context/raw` returns empty!
   - Rebranded Hub title to **`FREE-CODE Capabilities Hub`**.
 
-### Phase 5 — NaraRouter (`router.bynara.id`) & Custom Provider Gateway System
+### Phase 5 — NaraRouter (`router.bynara.id`) & Custom Provider Gateway System (COMPLETED)
 - [x] **NaraRouter First-Class Provider Preset** (Verified from search + `Screenshot_20261225-190328.jpg`):
   - **Base URL:** `https://router.bynara.id/v1`
   - **API Key format:** `sk-nry-...` (stored securely in Android Keystore `ApiKeyVault` + synced to backend credentials).
@@ -128,7 +128,7 @@
     - **"Fetch Live Models"** button (auto-populates discovered models + manual model ID add/remove)
     - Full **Edit / Test Connection / Delete** CRUD with live sync into `ModelPickerSheet`!
 
-### Phase 6 — DZ Ember Bold Orange Light Theme, Local Typography, Auto-Dismiss Splash, Complete Custom Input Chrome & FREE-CODE Rebrand
+### Phase 6 — DZ Ember Bold Orange Light Theme, Local Typography, Auto-Dismiss Splash, Complete Custom Input Chrome & FREE-CODE Rebrand (COMPLETED)
 - [x] **DZ Ember — Bold Orange Light Theme (DEFAULT = Day / Light Mode!)**:
   - Update `frontend/src/styles/tokens.css` so `:root` (default) uses **100% exact DZ Ember tokens**:
     - `--bg-primary: #FAF7F2`, `--bg-secondary: #F5F0E8`, `--bg-sidebar: #F3EEE6`, `--bg-elevated: #FFFFFF`, `--bg-card: #FFFFFF`
@@ -160,7 +160,7 @@
   - Filter/remap backend slash command names/descriptions (like `/OpenCode`, `/Report ... opencode` seen in `Screenshot_20261225-192333.jpg`) to clean FREE-CODE wording in the command picker.
   - Keep internal license attribution strictly in `LICENSE` & `THIRD_PARTY_LICENSES.md` (GPLv3 compliance) and internal package/API paths untouched.
 
-### Phase 7 — Full-Screen Interactive FREE-CODE Terminal (Termux-Class Engine, 100% Custom UI)
+### Phase 7 — Full-Screen Interactive FREE-CODE Terminal (Termux-Class Engine, 100% Custom UI) (COMPLETED)
 - [x] **Full-Page VT100/ANSI Interactive Terminal** (`TerminalDrawer.tsx` replacing cramped card inside `RuntimeControlModal.tsx`, reference `Screenshot_20261225-215957`–`220249`):
   - Add **`@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-web-links`** (bundled cleanly in `frontend/package.json`) connected directly to `/api/pty/:ptyID` WebSocket (and persistent session terminals `/api/experimental/persistent-pty/:ptyID`).
   - Full-viewport height (`100dvh`, IME keyboard-aware dynamic resize calling `fitAddon.fit()` + PTY resize WS frame `cols x rows`).
@@ -189,4 +189,4 @@
 - [x] **Full CRUD Sync Test:** Agents, Saved Rules, NaraRouter (`router.bynara.id`), and Custom Provider Gateways all support live Add/Edit/Delete/Test synced 100% between backend & frontend.
 - [x] **Zero Stock Chrome & Branding Audit:** Automated grep + Vitest + Android instrumented DOM check confirm `0` `<select>`, `<dialog>`, `<datalist>`, stock checkboxes/radios/date/color/range, `alert/confirm/prompt`, **0 `<form>` missing `noValidate`**, Android native `ActionMode` bar suppressed via `FreeCodeWebView.startActionMode`, and zero accidental `OpenCode` / `Termux` labels in user-facing UI.
 - [x] **Color & Typography Audit:** Default theme is **DZ Ember — Bold Orange Light** (`#FAF7F2` / `#E96824` / `#29251F`), local `Inter` + `Roboto Mono` fonts bundled offline with zero broken CDN requests, splash logo dismisses instantly on `Connected`.
-- [ ] **CI Release Gate:** Local Vitest + `vite build` pass, followed by **ALL 4 GitHub Actions jobs GREEN** (`Unit & DOM Audit Tests`, `Build APK`, `Emulator Verification (phone)`, `Emulator Verification (tablet)`) and signed `app-release.apk` published.
+- [x] **CI Release Gate:** Local Vitest (34/34) + `vite build` pass, followed by **ALL 4 GitHub Actions jobs GREEN** (`Unit & DOM Audit Tests`, `Build APK`, `Emulator Verification (phone)`, `Emulator Verification (tablet)`) on `v1.0.17`, `v1.0.18`, and `v1.0.19` (signed `app-release.apk` published).
