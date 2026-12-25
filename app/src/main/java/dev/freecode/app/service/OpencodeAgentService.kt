@@ -309,8 +309,14 @@ class OpencodeAgentService : Service() {
             BootstrapManager.patchShebangsInPrefix(prefix)
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
 
+            val fcShell = BootstrapManager.ensureFreecodeShell(prefix, home)
             BootstrapManager.applySandboxEnvironment(env, prefix, home)
-            env["SHELL"] = File(prefix, "bin/bash").let { if (it.exists()) it.absolutePath else File(prefix, "bin/sh").absolutePath }
+            env["SHELL"] = fcShell.absolutePath
+            val rcFile = File(prefix, "etc/freecode.bashrc")
+            if (rcFile.exists()) {
+                env["ENV"] = rcFile.absolutePath
+                env["BASH_ENV"] = rcFile.absolutePath
+            }
             env["XDG_DATA_HOME"] = File(home, ".local/share").apply { mkdirs() }.absolutePath
             env["XDG_CONFIG_HOME"] = File(home, ".config").apply { mkdirs() }.absolutePath
             env["XDG_CACHE_HOME"] = File(home, ".cache").apply { mkdirs() }.absolutePath

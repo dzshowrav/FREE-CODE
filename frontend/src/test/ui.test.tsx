@@ -913,4 +913,43 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     expect(screen.getByText(/^v\d+\.\d+\.\d+$/)).toBeInTheDocument();
   });
+
+  it("sends application/octet-stream Uint8Array for writeFileText (fixes HTTP 415 on MCP add)", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { path: "/tmp/opencode.json" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await opencodeClient.writeFileText("/tmp/opencode.json", '{"mcp":{}}\n');
+    const init = fetchSpy.mock.calls[0]?.[1];
+    const headers = new Headers(init?.headers);
+    expect(headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(ArrayBuffer.isView(init?.body)).toBe(true);
+    expect(new TextDecoder().decode(init?.body as Uint8Array)).toBe('{"mcp":{}}\n');
+    fetchSpy.mockRestore();
+  });
+
+  it("gives ModelPickerSheet a single independent scrollable listbox container", () => {
+    render(
+      <ModelPickerSheet
+        open
+        onClose={vi.fn()}
+        providers={[{ id: "openrouter", name: "OpenRouter" } as never]}
+        models={Array.from({ length: 20 }, (_, i) => ({
+          id: `m-${i}`,
+          providerID: "openrouter",
+          name: `Model ${i}`,
+          enabled: true,
+          type: "chat",
+        })) as never}
+        activeModelRef="openrouter/m-0"
+        onSelectModel={vi.fn()}
+      />,
+    );
+    const listbox = screen.getByRole("listbox", { name: "Available models" });
+    expect(listbox.className).toContain("overflow-y-auto");
+    expect(listbox.className).toContain("min-h-0");
+    expect(listbox.className).toContain("overscroll-contain");
+  });
 });

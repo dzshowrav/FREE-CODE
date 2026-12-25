@@ -8,6 +8,7 @@ interface FullScreenViewProps {
   title: string;
   subtitle?: string;
   headerActions?: React.ReactNode;
+  scrollable?: boolean;
   children: React.ReactNode;
 }
 
@@ -17,6 +18,7 @@ export const FullScreenView: React.FC<FullScreenViewProps> = ({
   title,
   subtitle,
   headerActions,
+  scrollable = true,
   children,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -81,10 +83,12 @@ export const FullScreenView: React.FC<FullScreenViewProps> = ({
       </header>
 
       <div
-        className="fc-scroll flex-1 min-h-0 px-4 py-4"
+        className={`${
+          scrollable ? "fc-scroll" : "overflow-hidden flex flex-col"
+        } flex-1 min-h-0 px-4 py-4`}
         style={{ paddingBottom: "calc(16px + var(--fc-safe-bottom))" }}
       >
-        <div className="max-w-3xl mx-auto h-full flex flex-col min-h-0">{children}</div>
+        <div className="max-w-3xl w-full mx-auto h-full flex flex-col min-h-0">{children}</div>
       </div>
     </div>
   );

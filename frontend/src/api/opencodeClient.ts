@@ -614,12 +614,13 @@ export class OpencodeApiClient {
 
   async writeFileText(filePath: string, content: string): Promise<void> {
     const qs = new URLSearchParams({ path: filePath });
+    const bytes = new TextEncoder().encode(content);
     await this.request<void>(
       `/api/experimental/fs/write?${qs.toString()}`,
       {
         method: "POST",
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-        body: content,
+        headers: { "Content-Type": "application/octet-stream" },
+        body: bytes,
       },
       true,
     );
@@ -1511,8 +1512,16 @@ export class OpencodeApiClient {
     if (options?.sessionID) qs.set("sessionID", options.sessionID);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const headers: Record<string, string> = {};
-    if (options?.contentType) headers["Content-Type"] = options.contentType;
-    else if (body instanceof Blob && body.type) headers["Content-Type"] = body.type;
+    if (options?.contentType) {
+      headers["Content-Type"] =
+        options.contentType.toLowerCase().startsWith("text/plain")
+          ? "application/octet-stream"
+          : options.contentType;
+    } else if (body instanceof Blob && body.type && !body.type.toLowerCase().startsWith("text/plain")) {
+      headers["Content-Type"] = body.type;
+    } else {
+      headers["Content-Type"] = "application/octet-stream";
+    }
     const res = await this.request<{ data: Record<string, unknown> }>(
       `/api/experimental/blob${suffix}`,
       {

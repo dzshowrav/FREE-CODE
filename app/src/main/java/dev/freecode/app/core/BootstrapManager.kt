@@ -452,6 +452,7 @@ class BootstrapManager(private val context: Context) {
             """.trimMargin() + "\n"
         )
         Os.chmod(execWrapper.absolutePath, 493) // 0755
+        ensureFreecodeShell(prefixDir, homeDir)
     }
 
     private fun ensureNpmCliInstalled() {
@@ -721,6 +722,84 @@ class BootstrapManager(private val context: Context) {
             // Also pass sanitized npm/node globals config so global npm installs work cleanly inside $PREFIX
             env["npm_config_prefix"] = prefixDir.absolutePath
             env["npm_config_cache"] = File(homeDir, ".npm").apply { mkdirs() }.absolutePath
+            val rcFile = File(prefixDir, "etc/freecode.bashrc")
+            val fcShell = File(prefixDir, "bin/freecode-shell")
+            if (fcShell.exists()) {
+                env["SHELL"] = fcShell.absolutePath
+            }
+            if (rcFile.exists()) {
+                env["ENV"] = rcFile.absolutePath
+                env["BASH_ENV"] = rcFile.absolutePath
+            }
+        }
+
+        /**
+         * Provisions an isolated FREE-CODE shell wrapper & bashrc so PTY / terminal sessions
+         * never launch bash with `-l` (which hardcodes `/data/data/com.termux/files/usr/etc/profile`
+         * and fails with EACCES under `dev.freecode.app`).
+         */
+        fun ensureFreecodeShell(prefixDir: File, homeDir: File): File {
+            val etcDir = File(prefixDir, "etc").apply { mkdirs() }
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val rcFile = File(etcDir, "freecode.bashrc")
+            val fcShell = File(binDir, "freecode-shell")
+            val bashBin = File(binDir, "bash").let { if (it.exists()) it else File(binDir, "sh") }
+            val opensslCnf = File(prefixDir, "etc/tls/openssl.cnf")
+            val opensslConfValue = if (opensslCnf.exists()) opensslCnf.absolutePath else "/dev/null"
+
+            rcFile.writeText(
+                """
+                |# FREE-CODE interactive shell profile
+                |export PREFIX="${prefixDir.absolutePath}"
+                |export HOME="${homeDir.absolutePath}"
+                |export TMPDIR="${prefixDir.absolutePath}/tmp"
+                |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
+                |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
+                |export OPENSSL_CONF="$opensslConfValue"
+                |export OPENSSL_MODULES="${prefixDir.absolutePath}/lib/ossl-modules"
+                |export OPENSSL_ENGINES="${prefixDir.absolutePath}/lib/engines-3"
+                |export TERM="${'$'}{TERM:-xterm-256color}"
+                |export PS1='freecode:\w \$ '
+                |if [ -f "${homeDir.absolutePath}/.freecode_bashrc" ]; then
+                |  . "${homeDir.absolutePath}/.freecode_bashrc"
+                |fi
+                |if [ -n "${'$'}PS1" ] && [ -z "${'$'}FREECODE_BANNER_SHOWN" ]; then
+                |  export FREECODE_BANNER_SHOWN=1
+                |  printf '\033[38;5;208mFREE-CODE\033[0m local shell ready (%s)\n' "${'$'}PWD"
+                |fi
+                """.trimMargin() + "\n"
+            )
+
+            fcShell.writeText(
+                """
+                |#!${File(binDir, "sh").absolutePath}
+                |# Strip -l / --login so bash never probes /data/data/com.termux/files/usr/etc/profile
+                |HAS_C=0
+                |COUNT=$#
+                |i=0
+                |while [ "${'$'}i" -lt "${'$'}COUNT" ]; do
+                |  arg="$1"
+                |  shift
+                |  i=$((i + 1))
+                |  case "${'$'}arg" in
+                |    -l|--login) ;;
+                |    -c) HAS_C=1; set -- "$@" "${'$'}arg" ;;
+                |    *) set -- "$@" "${'$'}arg" ;;
+                |  esac
+                |done
+                |export ENV="${rcFile.absolutePath}"
+                |export BASH_ENV="${rcFile.absolutePath}"
+                |if [ "${bashBin.name}" = "bash" ]; then
+                |  if [ "${'$'}HAS_C" -eq 1 ]; then
+                |    exec "${bashBin.absolutePath}" --noprofile --norc "$@"
+                |  fi
+                |  exec "${bashBin.absolutePath}" --noprofile --rcfile "${rcFile.absolutePath}" -i "$@"
+                |fi
+                |exec "${bashBin.absolutePath}" "$@"
+                """.trimMargin() + "\n"
+            )
+            runCatching { Os.chmod(fcShell.absolutePath, 493) } // 0755
+            return fcShell
         }
 
         /**

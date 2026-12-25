@@ -1254,8 +1254,7 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteSession = async (id: string) => {
-    try {
-      await opencodeClient.deleteSession(id);
+    const pruneSessionLocally = async () => {
       const remaining = sessions.filter((s) => s.id !== id);
       setSessions(remaining);
       if (activeSessionId === id) {
@@ -1265,9 +1264,21 @@ export const App: React.FC = () => {
           await handleNewSession();
         }
       }
+    };
+    try {
+      await opencodeClient.deleteSession(id);
+      await pruneSessionLocally();
       pushToast("Session deleted");
     } catch (err) {
-      pushToast(`Delete failed: ${(err as Error).message}`, "danger");
+      const msg = (err as Error).message || "";
+      if (msg.includes("404") || msg.includes("SessionNotFoundError")) {
+        await pruneSessionLocally();
+        const refreshed = await opencodeClient.listSessions().catch(() => null);
+        if (refreshed) setSessions(refreshed);
+        pushToast("Removed stale session", "info");
+        return;
+      }
+      pushToast(`Delete failed: ${msg}`, "danger");
     }
   };
 

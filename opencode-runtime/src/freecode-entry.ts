@@ -4,7 +4,7 @@ import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect } from "effect"
 import { randomBytes } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { start } from "../../opencode/packages/server/src/process"
@@ -14,6 +14,19 @@ declare const __OPENCODE_PKG_VERSION__: string | undefined
 // Enable safe Node.js-compatible OpenCode capabilities (never enable full_codemode/opencode_api which hide native tools and expect Bun globals)
 if (!process.env.OPENCODE_FLAGS) {
   process.env.OPENCODE_FLAGS = "todo,artifacts,session_asset,sqlite_fts,subagent_join,mcp_apps"
+}
+
+// Always prefer isolated FREE-CODE shell wrapper so PTY never runs bash -l against com.termux/etc/profile
+if (process.env.PREFIX) {
+  const fcShell = join(process.env.PREFIX, "bin", "freecode-shell")
+  const fcRc = join(process.env.PREFIX, "etc", "freecode.bashrc")
+  if (existsSync(fcShell)) {
+    process.env.SHELL = fcShell
+  }
+  if (existsSync(fcRc)) {
+    process.env.ENV = fcRc
+    process.env.BASH_ENV = fcRc
+  }
 }
 
 function resolveOpencodeVersion(): string {

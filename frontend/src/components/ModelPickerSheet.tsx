@@ -90,8 +90,8 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
   }, [chatModels, providerFilter, query, providerNames, activeModelRef]);
 
   const body = (
-    <div className="space-y-3 pb-1">
-      <div className="relative">
+    <div className="flex flex-col flex-1 min-h-0 overflow-hidden gap-3 pb-1">
+      <div className="relative shrink-0">
         <Search className="w-4 h-4 text-[var(--fc-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           ref={searchRef}
@@ -105,7 +105,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
       </div>
 
       {availableProviders.length > 1 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
             onClick={() => setProviderFilter("all")}
@@ -134,7 +134,11 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
         </div>
       )}
 
-      <div role="listbox" aria-label="Available models" className="fc-scroll flex-1 md:max-h-[55dvh] space-y-1.5 pr-0.5">
+      <div
+        role="listbox"
+        aria-label="Available models"
+        className="fc-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain md:max-h-[55dvh] space-y-1.5 pr-0.5"
+      >
         {filtered.length === 0 ? (
           <div className="py-8 text-center text-[13px] text-[var(--fc-text-muted)]">
             {chatModels.length === 0
@@ -193,7 +197,8 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
         open={open}
         onClose={onClose}
         title="Switch Session Model"
-        subtitle={`${chatModels.length} live models from opencode`}
+        subtitle={`${chatModels.length} live models`}
+        scrollable={false}
       >
         {body}
       </FullScreenView>
@@ -205,7 +210,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
       open={open}
       onClose={onClose}
       title="Switch Session Model"
-      subtitle={`${chatModels.length} live models from opencode`}
+      subtitle={`${chatModels.length} live models`}
       maxWidthClass="max-w-xl"
     >
       {body}
