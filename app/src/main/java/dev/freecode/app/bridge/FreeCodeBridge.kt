@@ -513,6 +513,10 @@ class FreeCodeBridge(
                 put("hasNpx", File(prefix, "bin/npx").exists())
                 put("hasProot", File(prefix, "bin/proot").exists())
                 put("hasRipgrep", File(prefix, "bin/rg").exists())
+                put("hasPython", File(prefix, "bin/python3").exists() || File(prefix, "bin/python").exists())
+                put("hasGit", File(prefix, "bin/git").exists())
+                put("hasCurl", File(prefix, "bin/curl").exists())
+                put("hasEnvGuide", File(home, ".config/opencode/FREECODE_ENV.md").exists())
             }.toString()
         }.getOrElse { "{}" }
     }

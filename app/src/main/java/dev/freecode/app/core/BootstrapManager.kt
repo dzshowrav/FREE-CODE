@@ -107,6 +107,9 @@ class BootstrapManager(private val context: Context) {
         return bash.exists() && node.exists() && proot.exists() && server.exists() && wasm.exists() && launcher.exists() && runtimeMarker.exists()
     }
 
+    fun ensureRuntimeEnvironmentGuide(): File =
+        ensureRuntimeEnvironmentGuide(prefixDir, homeDir, workspaceDir)
+
     fun resetRuntimeMarker() {
         runCatching { runtimeMarker.delete() }
         runCatching { File(prefixDir, "bin/node").delete() }
@@ -137,7 +140,8 @@ class BootstrapManager(private val context: Context) {
             patchShebangsInPrefix(prefixDir)
             verifyNodeExecutable()
             setupStorageSymlinks()
-            runtimeMarker.writeText("ok\n")
+            ensureRuntimeEnvironmentGuide()
+            runtimeMarker.writeText("ok-v2\n")
 
             onProgress(ProgressState(StepId.READY, "Runtime provisioned", 100, ready = true))
             Result.success(Unit)
@@ -249,6 +253,9 @@ class BootstrapManager(private val context: Context) {
             if (index.containsKey("npm")) add("npm")
             add("proot")
             add("ripgrep")
+            if (index.containsKey("git")) add("git")
+            if (index.containsKey("python")) add("python")
+            if (index.containsKey("curl")) add("curl")
         }
         val needed = resolvePackageClosure(rootPackages, index)
         val stagingExtract = File(prefixDir, "tmp/deb-extract").apply {
@@ -693,6 +700,70 @@ class BootstrapManager(private val context: Context) {
             "https://mirror.accum.se/mirror/termux.dev/termux-main",
             "https://grimler.se/termux/termux-main"
         )
+
+        fun ensureRuntimeEnvironmentGuide(prefixDir: File, homeDir: File, workspaceDir: File): File {
+            val cfgDir = File(homeDir, ".config/opencode").apply { mkdirs() }
+            val envFile = File(cfgDir, "FREECODE_ENV.md")
+            val available = listOf(
+                "node" to File(prefixDir, "bin/node").exists(),
+                "npm" to File(prefixDir, "bin/npm").exists(),
+                "npx" to File(prefixDir, "bin/npx").exists(),
+                "python3" to (File(prefixDir, "bin/python3").exists() || File(prefixDir, "bin/python").exists()),
+                "git" to File(prefixDir, "bin/git").exists(),
+                "curl" to File(prefixDir, "bin/curl").exists(),
+                "rg" to File(prefixDir, "bin/rg").exists(),
+                "proot" to File(prefixDir, "bin/proot").exists(),
+            )
+            val toolLines = available.joinToString("\n") { (name, ok) ->
+                "- `$name`: ${if (ok) "installed" else "not installed"}"
+            }
+            val content = """
+                |# FREE-CODE Android Runtime Environment
+                |
+                |You are running inside **FREE-CODE** (`dev.freecode.app`) on Android (non-rooted Linux sandbox).
+                |
+                |## Paths
+                |- Prefix (`${'$'}PREFIX`): `${prefixDir.absolutePath}`
+                |- Home (`${'$'}HOME`): `${homeDir.absolutePath}`
+                |- Default workspace: `${workspaceDir.absolutePath}`
+                |- Shared device storage: `/storage/emulated/0` (also symlinked at `${homeDir.absolutePath}/storage`)
+                |- Shell wrapper: `${prefixDir.absolutePath}/bin/freecode-shell` (avoid `bash -l`)
+                |
+                |## Currently Detected Tools
+                |$toolLines
+                |
+                |## Android Quirks & Limits (Important)
+                |- `/usr/bin/env` does **not** exist on Android. Invoke scripts via `node <script>`, `python3 <script>`, or rewrite shebangs to `${prefixDir.absolutePath}/bin/...`.
+                |- Do **not** assume Docker, systemd, or native X11/Wayland GUI apps work locally. Use remote servers or GitHub Actions CI for heavy builds (Gradle/APK/Docker).
+                |- Never hardcode `/data/data/com.termux/...` paths — always use `${'$'}PREFIX` (`${prefixDir.absolutePath}`) and `${'$'}HOME` (`${homeDir.absolutePath}`).
+                |""".trimMargin() + "\n"
+            envFile.writeText(content)
+
+            // Register FREECODE_ENV.md inside ~/.config/opencode/opencode.json `instructions` without disturbing user entries
+            val cfgFile = File(cfgDir, "opencode.json")
+            runCatching {
+                val root = if (cfgFile.exists() && cfgFile.readText().isNotBlank()) {
+                    org.json.JSONObject(cfgFile.readText())
+                } else {
+                    org.json.JSONObject()
+                }
+                val existing = root.optJSONArray("instructions") ?: org.json.JSONArray()
+                val next = org.json.JSONArray()
+                val target = envFile.absolutePath
+                var found = false
+                for (i in 0 until existing.length()) {
+                    val item = existing.optString(i)
+                    if (item.isNotBlank()) {
+                        if (item == target) found = true
+                        next.put(item)
+                    }
+                }
+                if (!found) next.put(target)
+                root.put("instructions", next)
+                cfgFile.writeText(root.toString(2) + "\n")
+            }
+            return envFile
+        }
 
         /**
          * Configures Termux binaries and OpenSSL inside FREE-CODE's own $PREFIX sandbox

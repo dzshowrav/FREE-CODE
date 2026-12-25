@@ -316,7 +316,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
             {diagnostics ? (
               <>
                 <div className="flex flex-wrap gap-1.5">
-                  {["hasNode", "hasNpm", "hasNpx", "hasProot", "hasRipgrep"].map((k) => {
+                  {["hasNode", "hasNpm", "hasNpx", "hasPython", "hasGit", "hasCurl", "hasProot", "hasRipgrep", "hasEnvGuide"].map((k) => {
                     const ok = Boolean(diagnostics[k]);
                     return (
                       <span

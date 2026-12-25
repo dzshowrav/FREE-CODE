@@ -267,6 +267,7 @@ class MainActivity : AppCompatActivity() {
 
         if (bootstrapManager.isBootstrapped()) {
             bootstrapManager.setupStorageSymlinks()
+            runCatching { bootstrapManager.ensureRuntimeEnvironmentGuide() }
             startAndBindAgentService()
         } else {
             bindService(Intent(this, OpencodeAgentService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
