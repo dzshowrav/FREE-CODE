@@ -222,6 +222,7 @@ export const SessionInspectorModal: React.FC<SessionInspectorModalProps> = ({
       {tab === "rules" && (
         <div className="space-y-3">
           <form
+            noValidate
             onSubmit={handleAddRule}
             className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3 space-y-2"
           >

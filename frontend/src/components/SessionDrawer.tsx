@@ -189,6 +189,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
               >
                 {isEditing ? (
                   <form
+                    noValidate
                     onSubmit={(e) => {
                       e.preventDefault();
                       commitRename(s.id);

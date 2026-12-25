@@ -148,6 +148,7 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
 
       {/* Direct Path Entry */}
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
           handleAttachPath(pathInput);

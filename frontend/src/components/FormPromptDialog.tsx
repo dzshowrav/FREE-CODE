@@ -84,7 +84,7 @@ export const FormPromptDialog: React.FC<FormPromptDialogProps> = ({
       title={form.title || "Input required"}
       subtitle="Agent paused waiting for your response"
     >
-      <form onSubmit={submitForm} className="space-y-4">
+      <form noValidate onSubmit={submitForm} className="space-y-4">
         <div className="flex items-start gap-2.5 text-[12px] text-[var(--fc-text-secondary)]">
           <HelpCircle className="w-4 h-4 text-[var(--fc-accent)] shrink-0 mt-0.5" />
           <span>Choose an option or supply the requested details to let the tool continue.</span>

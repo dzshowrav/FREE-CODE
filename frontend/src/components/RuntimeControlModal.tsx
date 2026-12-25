@@ -245,6 +245,7 @@ export const RuntimeControlModal: React.FC<RuntimeControlModalProps> = ({
           </div>
 
           <form
+            noValidate
             onSubmit={(e) => {
               e.preventDefault();
               handleSendPty(termInput + "\n");
@@ -280,7 +281,7 @@ export const RuntimeControlModal: React.FC<RuntimeControlModalProps> = ({
       {/* BACKGROUND SHELLS */}
       {tab === "shells" && (
         <div className="space-y-3">
-          <form onSubmit={handleRunShell} className="flex gap-2">
+          <form noValidate onSubmit={handleRunShell} className="flex gap-2">
             <input
               type="text"
               value={shellCmd}

@@ -1357,4 +1357,35 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(saved.logLevel).toBe("debug");
     fetchSpy.mockRestore();
   });
+
+  it("enforces noValidate on every <form> and zero native stock tags across all components", () => {
+    const componentsDir = path.resolve(__dirname, "../components");
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (full.endsWith(".tsx")) out.push(full);
+      }
+      return out;
+    };
+    const missingNoValidate: string[] = [];
+    const stockTags: string[] = [];
+    const formRe = /<form\b([^>]*)>/gs;
+    const stockRe = /<(select|dialog|datalist)\b|type="(checkbox|radio|date|color|range)"/g;
+    for (const file of walk(componentsDir)) {
+      const src = fs.readFileSync(file, "utf8");
+      let m: RegExpExecArray | null;
+      while ((m = formRe.exec(src))) {
+        if (!/\bnoValidate\b/.test(m[1])) {
+          missingNoValidate.push(path.relative(componentsDir, file));
+        }
+      }
+      while ((m = stockRe.exec(src))) {
+        stockTags.push(`${path.relative(componentsDir, file)}: ${m[0]}`);
+      }
+    }
+    expect(missingNoValidate).toEqual([]);
+    expect(stockTags).toEqual([]);
+  });
 });

@@ -344,6 +344,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
           </div>
 
           <form
+            noValidate
             onSubmit={async (e) => {
               e.preventDefault();
               if (!searchQuery.trim()) return;

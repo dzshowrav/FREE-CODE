@@ -325,6 +325,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
       {tab === "mcp" && (
         <div className="space-y-4">
           <form
+            noValidate
             onSubmit={handleAddMcp}
             className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-3"
           >
@@ -553,7 +554,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
       {/* PLUGINS TAB */}
       {tab === "plugins" && (
         <div className="space-y-4">
-          <form onSubmit={handleAddPlugin} className="flex gap-2">
+          <form noValidate onSubmit={handleAddPlugin} className="flex gap-2">
             <input
               type="text"
               value={pluginSpec}

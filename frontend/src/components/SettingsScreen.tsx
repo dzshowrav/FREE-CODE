@@ -309,7 +309,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </h2>
           </div>
 
-          <form onSubmit={handleSave} className="space-y-3">
+          <form noValidate onSubmit={handleSave} className="space-y-3">
             <SelectCombobox
               label="Provider"
               value={selectedProviderId}

@@ -179,14 +179,14 @@
 ---
 
 ## 2. Permanent Verification & Acceptance Criteria (Before Marking Done)
-- [ ] **HTTP 415 Regression Test:** Adding a local stdio MCP server (`npx -y @modelcontextprotocol/server-sequential-thinking`) succeeds with `200/204`, persists to `opencode.json`, and connects live without `415`.
-- [ ] **Terminal Profile Test:** Opening FREE-CODE Terminal drops cleanly to `freecode:~ $` with zero `com.termux/files/usr/etc/profile: Permission denied`.
-- [ ] **Model Picker Scroll Test:** With 300+ models, vertical touch scroll moves smoothly inside `ModelPickerSheet` while search + provider pills stay pinned.
-- [ ] **Message Delete & Instant Undo Test:** User & AI messages both show `Delete` (with custom caution modal); `Undo` offers instant committed revert AND optional staged revert preserving the `Redo` banner.
-- [ ] **Smart Auto-Scroll & Floating `↓` Test:** Streaming auto-scrolls; touching up pauses auto-scroll; `↓` hides while dragging or at bottom, appears when stopped mid-thread, and snaps back + resumes auto-scroll on tap.
-- [ ] **Live Token HUD Test:** Token count + `tok/s` tick live during streaming and reconcile accurately at step end.
-- [ ] **Prototype UI Test:** Sidebar shop-shutter rolls up cleanly on 1 trigger; tall tool/diff cards follow prototype sticky-track scrolling; secondary screens open as smooth Slide-Over Drawers.
-- [ ] **Full CRUD Sync Test:** Agents, Saved Rules, NaraRouter (`router.bynara.id`), and Custom Provider Gateways all support live Add/Edit/Delete/Test synced 100% between backend & frontend.
-- [ ] **Zero Stock Chrome & Branding Audit:** Automated grep + Vitest + Android instrumented DOM check confirm `0` `<select>`, `<dialog>`, `<datalist>`, stock checkboxes/radios/date/color/range, `alert/confirm/prompt`, Android native `ActionMode` bar on inputs, and zero accidental `OpenCode` / `Termux` labels in user-facing UI.
-- [ ] **Color & Typography Audit:** Default theme is **DZ Ember — Bold Orange Light** (`#FAF7F2` / `#E96824` / `#29251F`), local `Inter` + `Roboto Mono` fonts loaded with zero broken CDN requests, splash logo dismisses instantly on `Connected`.
+- [x] **HTTP 415 Regression Test:** Adding a local stdio MCP server (`npx -y @modelcontextprotocol/server-sequential-thinking`) succeeds with `200/204`, persists to `opencode.json`, and connects live without `415` (`application/octet-stream` + `Uint8Array` guarded by Vitest).
+- [x] **Terminal Profile Test:** Opening FREE-CODE Terminal drops cleanly to `freecode:~ $` with zero `com.termux/files/usr/etc/profile: Permission denied` (`ensureFreecodeShell` POSIX `-l`/`--login` stripper).
+- [x] **Model Picker Scroll Test:** With 300+ models, vertical touch scroll moves smoothly inside `ModelPickerSheet` while search + provider pills stay pinned (single scroll container guarded by Vitest).
+- [x] **Message Delete & Instant Undo Test:** User & AI messages both show `Delete` (with custom caution modal); `Undo` offers instant committed revert AND optional staged revert preserving the `Redo` banner.
+- [x] **Smart Auto-Scroll & Floating `↓` Test:** Streaming auto-scrolls; touching up pauses auto-scroll; `↓` hides while dragging or at bottom, appears when stopped mid-thread, and snaps back + resumes auto-scroll on tap.
+- [x] **Live Token HUD Test:** Token count + `tok/s` tick live during streaming and reconcile accurately at step end.
+- [x] **Prototype UI Test:** Sidebar shop-shutter rolls up cleanly on 1 trigger; tall tool/diff cards follow prototype sticky-track scrolling; secondary screens open as smooth Slide-Over Drawers.
+- [x] **Full CRUD Sync Test:** Agents, Saved Rules, NaraRouter (`router.bynara.id`), and Custom Provider Gateways all support live Add/Edit/Delete/Test synced 100% between backend & frontend.
+- [x] **Zero Stock Chrome & Branding Audit:** Automated grep + Vitest + Android instrumented DOM check confirm `0` `<select>`, `<dialog>`, `<datalist>`, stock checkboxes/radios/date/color/range, `alert/confirm/prompt`, **0 `<form>` missing `noValidate`**, Android native `ActionMode` bar suppressed via `FreeCodeWebView.startActionMode`, and zero accidental `OpenCode` / `Termux` labels in user-facing UI.
+- [x] **Color & Typography Audit:** Default theme is **DZ Ember — Bold Orange Light** (`#FAF7F2` / `#E96824` / `#29251F`), local `Inter` + `Roboto Mono` fonts bundled offline with zero broken CDN requests, splash logo dismisses instantly on `Connected`.
 - [ ] **CI Release Gate:** Local Vitest + `vite build` pass, followed by **ALL 4 GitHub Actions jobs GREEN** (`Unit & DOM Audit Tests`, `Build APK`, `Emulator Verification (phone)`, `Emulator Verification (tablet)`) and signed `app-release.apk` published.
