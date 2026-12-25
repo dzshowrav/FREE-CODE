@@ -229,7 +229,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
         })}
       </div>
 
-      {/* TOOLS TAB — full live OpenCode tool registry */}
+      {/* TOOLS TAB — full live FREE-CODE tool registry */}
       {tab === "tools" && (
         <div className="space-y-3">
           <input
@@ -246,7 +246,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                 No tool snapshot yet for this session
               </div>
               <div className="text-[12px] text-[var(--fc-text-secondary)]">
-                Send one message or tap Refresh so OpenCode reports every active built-in, plugin, and MCP tool.
+                Send one message or tap Refresh so FREE-CODE reports every active built-in, plugin, and MCP tool.
               </div>
             </div>
           ) : (
@@ -332,7 +332,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
               <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">
                 Add & Persist MCP Server
               </div>
-              <span className="text-[11px] text-[var(--fc-text-muted)]">Saved to opencode.json</span>
+              <span className="text-[11px] text-[var(--fc-text-muted)]">Saved to config</span>
             </div>
             <SegmentedControl
               ariaLabel="MCP transport"
@@ -487,7 +487,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
         <div className="space-y-2">
           {skills.length === 0 ? (
             <div className="py-8 text-center text-[13px] text-[var(--fc-text-muted)] space-y-1">
-              <div>No skills found in workspace or ~/.claude/skills / ~/.config/opencode/skills.</div>
+              <div>No skills found in workspace or ~/.config skills directory.</div>
               <div className="text-[12px]">
                 Add any SKILL.md folder to discover and activate skills here.
               </div>

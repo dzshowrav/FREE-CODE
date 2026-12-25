@@ -6,10 +6,10 @@ import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
 declare const __APP_VERSION__: string | undefined;
 
 const ORDERED_STEPS: Array<{ id: BootstrapState["step"]; title: string }> = [
-  { id: "extract_prefix", title: "Install Termux execution core ($PREFIX)" },
+  { id: "extract_prefix", title: "Install FREE-CODE execution core ($PREFIX)" },
   { id: "provision_runtime", title: "Provision Node.js & proot runtime" },
-  { id: "install_opencode", title: "Deploy opencode agent engine" },
-  { id: "ready", title: "Start local agent & health check" },
+  { id: "install_opencode", title: "Deploy FREE-CODE agent engine" },
+  { id: "ready", title: "Start local engine & health check" },
 ];
 
 function stepIndex(step: BootstrapState["step"]): number {
@@ -19,10 +19,11 @@ function stepIndex(step: BootstrapState["step"]): number {
 
 export const BootstrapSplash: React.FC<{
   state: BootstrapState;
+  connected?: boolean;
   onRetry: () => void;
-}> = ({ state, onRetry }) => {
+}> = ({ state, connected = false, onRetry }) => {
   const currentIdx = stepIndex(state.step);
-  const logoState = state.ready ? "complete" : state.step === "error" ? "idle" : "thinking";
+  const logoState = state.ready || connected ? "complete" : state.step === "error" ? "idle" : "thinking";
   const appVersion = typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.11";
 
   return (

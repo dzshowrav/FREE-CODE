@@ -110,7 +110,7 @@ export const SecurityCredentialsModal: React.FC<SecurityCredentialsModalProps> =
         <div className="space-y-2.5">
           {credentials.length === 0 ? (
             <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-5 text-center text-[13px] text-[var(--fc-text-muted)]">
-              No OpenCode credentials stored yet. Add keys in Settings.
+              No FREE-CODE credentials stored yet. Add keys in Settings.
             </div>
           ) : (
             credentials.map((cred) => (

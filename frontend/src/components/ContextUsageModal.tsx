@@ -178,7 +178,7 @@ export const ContextUsageModal: React.FC<ContextUsageModalProps> = ({
         </div>
       )}
 
-      {/* Usage Limits (OpenCode Go / Console budgets if connected) */}
+      {/* Usage Limits (FREE-CODE / provider budgets if connected) */}
       {usageLimits && (usageLimits.go || usageLimits.budgets.length > 0) && (
         <div className="space-y-2">
           <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[var(--fc-text-muted)]">

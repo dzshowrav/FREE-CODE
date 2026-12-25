@@ -289,14 +289,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 ? "Connect a provider below to load models"
                 : "Choose model..."
             }
-            emptyMessage="No models returned by opencode /api/model yet."
+            emptyMessage="No models returned by FREE-CODE local engine yet."
           />
           <p className="text-[12px] text-[var(--fc-text-muted)]">
             {integrations.length === 0 && serviceStatus.status !== "running" && serviceStatus.status !== "idle"
-              ? "Waiting for local opencode server. Start/Restart agent below, then tap Sync."
+              ? "Waiting for local FREE-CODE engine. Start/Restart agent below, then tap Sync."
               : modelOptions.length === 0
                 ? `${integrations.length} integrations available. Save an API key below and tap Sync to enable chat models.`
-                : `Live snapshot from opencode /api/provider and /api/model (${providers.length} providers, ${modelOptions.length} chat models).`}
+                : `Live snapshot from FREE-CODE local engine (${providers.length} providers, ${modelOptions.length} chat models).`}
           </p>
         </section>
 
@@ -589,7 +589,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)]"
             >
               <RefreshCw className="w-4 h-4" />
-              Restart opencode server
+              Restart FREE-CODE engine
             </button>
             <button
               type="button"
@@ -619,7 +619,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           )}
         </section>
 
-        {/* Full File Access (Termux-equivalent Storage) */}
+        {/* Full File Access (Device Storage) */}
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -640,7 +640,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </span>
           </div>
           <p className="text-[12px] text-[var(--fc-text-secondary)]">
-            Shared storage at <code className="fc-mono">{storageStatus.sharedPath}</code> and Termux symlinks at{" "}
+            Shared storage at <code className="fc-mono">{storageStatus.sharedPath}</code> and workspace symlinks at{" "}
             <code className="fc-mono">{storageStatus.homeStoragePath}</code>.
           </p>
           {!storageStatus.granted && (
@@ -660,7 +660,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-[var(--fc-accent)]" />
               <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
-                OpenCode Capabilities Hub
+                FREE-CODE Capabilities Hub
               </h2>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -697,8 +697,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               value={theme}
               onChange={onChangeTheme}
               options={[
-                { value: "dark", label: "Obsidian", icon: <Moon className="w-3.5 h-3.5" /> },
-                { value: "light", label: "Alabaster", icon: <Sun className="w-3.5 h-3.5" /> },
+                { value: "light", label: "DZ Ember", icon: <Sun className="w-3.5 h-3.5" /> },
+                { value: "dark", label: "Charcoal", icon: <Moon className="w-3.5 h-3.5" /> },
               ]}
             />
           </div>

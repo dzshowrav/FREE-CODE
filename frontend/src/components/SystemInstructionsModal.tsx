@@ -201,7 +201,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
 
       {/* Active Toggle Note + Footer */}
       <div className="flex items-center justify-between gap-2 pt-1 text-[12px] text-[var(--fc-text-muted)]">
-        <span>Instructions are saved locally and injected globally into OpenCode.</span>
+        <span>Instructions are saved locally and injected globally into FREE-CODE.</span>
         {activePreset && activePreset.content.trim() && (
           <button
             type="button"
@@ -233,7 +233,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
       open={open}
       onClose={onClose}
       title="System instructions"
-      subtitle="Applied globally across all sessions via opencode instructions"
+      subtitle="Applied globally across all sessions via FREE-CODE instructions"
       maxWidthClass="max-w-xl"
     >
       {body}

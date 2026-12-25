@@ -1,81 +1,188 @@
 @import "tailwindcss";
 
-:root,
-[data-theme="dark"] {
-  --fc-bg-canvas: #0E1116;
-  --fc-bg-surface: #151A22;
-  --fc-bg-elevated: #1C232E;
-  --fc-bg-tool: #11161E;
-  --fc-bg-user: #192432;
-  --fc-bg-hover: rgba(255, 255, 255, 0.05);
-  --fc-bg-active: rgba(20, 184, 138, 0.12);
-  --fc-bg-scrim: rgba(6, 9, 13, 0.72);
-
-  --fc-border: #252E3C;
-  --fc-border-subtle: rgba(255, 255, 255, 0.07);
-  --fc-border-focus: #14B88A;
-
-  --fc-text-primary: #E9EEF5;
-  --fc-text-secondary: #9AA6B8;
-  --fc-text-muted: #6E7B8F;
-  --fc-text-on-accent: #062119;
-
-  --fc-accent: #14B88A;
-  --fc-accent-hover: #19CE9B;
-  --fc-accent-soft: rgba(20, 184, 138, 0.14);
-  --fc-caution: #F59E0B;
-  --fc-caution-soft: rgba(245, 158, 11, 0.14);
-  --fc-danger: #EF4444;
-  --fc-danger-soft: rgba(239, 68, 68, 0.14);
-  --fc-diff-add-bg: rgba(20, 184, 138, 0.13);
-  --fc-diff-add-text: #6EE7B7;
-  --fc-diff-del-bg: rgba(239, 68, 68, 0.13);
-  --fc-diff-del-text: #FCA5A5;
-
-  --fc-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
-  --fc-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.48);
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/inter.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }
 
+@font-face {
+  font-family: "Roboto Mono";
+  src: url("../assets/fonts/roboto_mono.ttf") format("truetype");
+  font-weight: 100 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* DZ EMBER — BOLD ORANGE LIGHT (DEFAULT / DAY MODE) */
+:root,
 [data-theme="light"] {
-  --fc-bg-canvas: #F6F7F9;
+  /* Core spec tokens */
+  --bg-primary: #FAF7F2;
+  --bg-secondary: #F5F0E8;
+  --bg-sidebar: #F3EEE6;
+  --bg-elevated: #FFFFFF;
+  --bg-card: #FFFFFF;
+
+  --orange-50: #FFF5ED;
+  --orange-100: #FFF0E5;
+  --orange-200: #FFE4D1;
+  --orange-300: #FFB47D;
+  --orange-400: #F47B32;
+  --orange-500: #E96824;
+  --orange-600: #D65A1C;
+  --orange-700: #C94F16;
+  --orange-800: #B94412;
+
+  --accent: var(--orange-500);
+  --accent-hover: var(--orange-700);
+  --accent-active: var(--orange-800);
+  --accent-soft: var(--orange-100);
+  --accent-selected: var(--orange-200);
+
+  --text-primary: #29251F;
+  --text-secondary: #756D64;
+  --text-muted: #A69B90;
+  --text-inverse: #FFFFFF;
+  --text-link: #D65A1C;
+
+  --border: #EAE2D9;
+  --border-strong: #DCD0C3;
+  --border-focus: #E96824;
+
+  --success: #39845B;
+  --warning: #D69A32;
+  --error: #C94B43;
+  --info: #527EAB;
+
+  --button-primary-bg: #E96824;
+  --button-primary-hover: #C94F16;
+  --button-primary-text: #FFFFFF;
+
+  --input-bg: #FFFFFF;
+  --input-border: #E8DED3;
+  --input-focus: #E96824;
+  --placeholder: #A69B90;
+
+  --shadow-sm: 0 1px 3px rgba(50, 35, 20, 0.06);
+  --shadow-md: 0 4px 12px rgba(50, 35, 20, 0.08);
+  --shadow-lg: 0 12px 30px rgba(50, 35, 20, 0.10);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-full: 9999px;
+
+  /* Mapped --fc-* component tokens */
+  --fc-bg-canvas: #FAF7F2;
   --fc-bg-surface: #FFFFFF;
-  --fc-bg-elevated: #ECEFF4;
-  --fc-bg-tool: #F2F4F8;
-  --fc-bg-user: #E8F3F0;
-  --fc-bg-hover: rgba(17, 24, 39, 0.045);
-  --fc-bg-active: rgba(13, 148, 110, 0.1);
-  --fc-bg-scrim: rgba(15, 23, 42, 0.45);
+  --fc-bg-sidebar: #F3EEE6;
+  --fc-bg-elevated: #F5F0E8;
+  --fc-bg-tool: #FAF7F2;
+  --fc-bg-user: #FFF0E5;
+  --fc-bg-hover: rgba(41, 37, 31, 0.045);
+  --fc-bg-active: #FFE4D1;
+  --fc-bg-scrim: rgba(41, 37, 31, 0.38);
 
-  --fc-border: #DCE2EB;
-  --fc-border-subtle: rgba(15, 23, 42, 0.08);
-  --fc-border-focus: #0D946E;
+  --fc-border: #EAE2D9;
+  --fc-border-strong: #DCD0C3;
+  --fc-border-subtle: rgba(41, 37, 31, 0.08);
+  --fc-border-focus: #E96824;
 
-  --fc-text-primary: #111827;
-  --fc-text-secondary: #4B5565;
-  --fc-text-muted: #717D91;
+  --fc-text-primary: #29251F;
+  --fc-text-secondary: #756D64;
+  --fc-text-muted: #A69B90;
   --fc-text-on-accent: #FFFFFF;
+  --fc-text-link: #D65A1C;
 
-  --fc-accent: #0D946E;
-  --fc-accent-hover: #0B7D5D;
-  --fc-accent-soft: rgba(13, 148, 110, 0.12);
-  --fc-caution: #D97706;
-  --fc-caution-soft: rgba(217, 119, 6, 0.12);
-  --fc-danger: #DC2626;
-  --fc-danger-soft: rgba(220, 38, 38, 0.1);
-  --fc-diff-add-bg: rgba(13, 148, 110, 0.12);
-  --fc-diff-add-text: #065F46;
-  --fc-diff-del-bg: rgba(220, 38, 38, 0.1);
-  --fc-diff-del-text: #991B1B;
+  --fc-accent: #E96824;
+  --fc-accent-hover: #C94F16;
+  --fc-accent-active: #B94412;
+  --fc-accent-soft: #FFF0E5;
+  --fc-accent-selected: #FFE4D1;
 
-  --fc-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
-  --fc-shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.14);
+  --fc-success: #39845B;
+  --fc-caution: #D69A32;
+  --fc-caution-soft: rgba(214, 154, 50, 0.14);
+  --fc-danger: #C94B43;
+  --fc-danger-soft: rgba(201, 75, 67, 0.12);
+  --fc-diff-add-bg: rgba(57, 132, 91, 0.12);
+  --fc-diff-add-text: #276342;
+  --fc-diff-del-bg: rgba(201, 75, 67, 0.11);
+  --fc-diff-del-text: #9B3029;
+
+  --fc-shadow-sm: 0 1px 3px rgba(50, 35, 20, 0.06);
+  --fc-shadow-md: 0 4px 12px rgba(50, 35, 20, 0.08);
+  --fc-shadow-lg: 0 12px 30px rgba(50, 35, 20, 0.10);
+}
+
+/* Harmonious Ember Charcoal Dark Mode (optional toggle) */
+[data-theme="dark"] {
+  --fc-bg-canvas: #171310;
+  --fc-bg-surface: #201B17;
+  --fc-bg-sidebar: #1B1612;
+  --fc-bg-elevated: #2A231E;
+  --fc-bg-tool: #1B1713;
+  --fc-bg-user: #2E2119;
+  --fc-bg-hover: rgba(255, 240, 229, 0.06);
+  --fc-bg-active: rgba(233, 104, 36, 0.18);
+  --fc-bg-scrim: rgba(10, 8, 6, 0.72);
+
+  --fc-border: #362D26;
+  --fc-border-strong: #4A3E34;
+  --fc-border-subtle: rgba(255, 240, 229, 0.08);
+  --fc-border-focus: #F47B32;
+
+  --fc-text-primary: #F7F2EC;
+  --fc-text-secondary: #BFB5AA;
+  --fc-text-muted: #8E8276;
+  --fc-text-on-accent: #FFFFFF;
+  --fc-text-link: #FFB47D;
+
+  --fc-accent: #E96824;
+  --fc-accent-hover: #F47B32;
+  --fc-accent-active: #C94F16;
+  --fc-accent-soft: rgba(233, 104, 36, 0.16);
+  --fc-accent-selected: rgba(233, 104, 36, 0.24);
+
+  --fc-success: #4CA474;
+  --fc-caution: #E5AC48;
+  --fc-caution-soft: rgba(229, 172, 72, 0.15);
+  --fc-danger: #DF665D;
+  --fc-danger-soft: rgba(223, 102, 93, 0.16);
+  --fc-diff-add-bg: rgba(76, 164, 116, 0.14);
+  --fc-diff-add-text: #86D6AB;
+  --fc-diff-del-bg: rgba(223, 102, 93, 0.14);
+  --fc-diff-del-text: #F2A29D;
+
+  --fc-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.30);
+  --fc-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.38);
+  --fc-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.50);
 }
 
 :root {
   --fc-radius-sm: 8px;
   --fc-radius-md: 12px;
   --fc-radius-lg: 16px;
+  --fc-radius-xl: 22px;
   --fc-radius-pill: 9999px;
+
+  /* Complete Typography Scale */
+  --fc-type-brand: 22px;
+  --fc-type-title: 20px;
+  --fc-type-heading: 17px;
+  --fc-type-chat: 14px;
+  --fc-type-body: 14px;
+  --fc-type-nav: 13px;
+  --fc-type-button: 13px;
+  --fc-type-input: 14px;
+  --fc-type-menu: 13px;
+  --fc-type-caption: 12px;
+  --fc-type-meta: 11px;
+  --fc-type-terminal: 13px;
 
   --fc-safe-top: env(safe-area-inset-top, 0px);
   --fc-safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -83,8 +190,8 @@
   --fc-safe-right: env(safe-area-inset-right, 0px);
   --fc-ime-height: 0px;
 
-  --fc-duration-fast: 140ms;
-  --fc-duration-base: 220ms;
+  --fc-duration-fast: 110ms;
+  --fc-duration-base: 160ms;
 }
 
 * {
@@ -102,13 +209,23 @@ body,
   overflow: hidden;
   background-color: var(--fc-bg-canvas);
   color: var(--fc-text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-  font-size: 15px;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+::selection {
+  background: var(--fc-accent-selected);
+  color: var(--fc-text-primary);
+}
+
+input,
+textarea {
+  caret-color: #E96824;
 }
 
 /* Keep normal text selection inside message content, code blocks, diffs, and text inputs */
@@ -218,7 +335,7 @@ button:not(:disabled):active,
 }
 
 .fc-mono {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 /* Micro-interactions and animations */

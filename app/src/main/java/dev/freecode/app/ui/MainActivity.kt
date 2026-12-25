@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.ActionMode
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.webkit.MimeTypeMap
@@ -151,8 +152,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = Color.parseColor("#0E1116")
-        window.navigationBarColor = Color.parseColor("#0E1116")
+        window.statusBarColor = Color.parseColor("#FAF7F2")
+        window.navigationBarColor = Color.parseColor("#FAF7F2")
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
 
         bootstrapManager = BootstrapManager(applicationContext)
         vault = ApiKeyVault(applicationContext)
@@ -162,15 +167,25 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#0E1116"))
+            setBackgroundColor(Color.parseColor("#FAF7F2"))
         }
 
-        webView = WebView(this).apply {
+        webView = object : WebView(this) {
+            override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
+                notifyCustomSelectionMenu()
+                return null
+            }
+
+            override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+                notifyCustomSelectionMenu()
+                return null
+            }
+        }.apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#0E1116"))
+            setBackgroundColor(Color.parseColor("#FAF7F2"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = WebView.OVER_SCROLL_NEVER
@@ -215,7 +230,7 @@ class MainActivity : AppCompatActivity() {
                 bootstrapManager.resetRuntimeMarker()
                 val initialState = BootstrapManager.ProgressState(
                     BootstrapManager.StepId.CHECK,
-                    "Re-provisioning Termux & opencode runtime",
+                    "Re-provisioning FREE-CODE local runtime",
                     5
                 )
                 bridge.latestBootstrapState = initialState
@@ -278,9 +293,17 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun notifyCustomSelectionMenu() {
+        runOnUiThread {
+            if (this::webView.isInitialized) {
+                dispatchWebEvent("freecode:selection-menu", JSONObject())
+            }
+        }
+    }
+
     private fun applySystemBarTheme(theme: String) {
-        val isLight = theme == "light"
-        val bg = Color.parseColor(if (isLight) "#F6F7F9" else "#0E1116")
+        val isLight = theme != "dark"
+        val bg = Color.parseColor(if (isLight) "#FAF7F2" else "#171310")
         window.statusBarColor = bg
         window.navigationBarColor = bg
         webView.setBackgroundColor(bg)

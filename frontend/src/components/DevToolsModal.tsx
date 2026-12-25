@@ -195,7 +195,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
                   type="button"
                   onClick={async () => {
                     await opencodeClient.reloadLocations().catch(() => {});
-                    onToast("Reloaded OpenCode configuration", "success");
+                    onToast("Reloaded FREE-CODE configuration", "success");
                   }}
                   className="fc-focus-ring px-2.5 py-1 rounded bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[11px] font-medium text-[var(--fc-text-primary)]"
                 >
@@ -208,7 +208,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
                       JSON.parse(configText);
                       await opencodeClient.writeFileText(configPath || "opencode.json", configText + "\n");
                       await opencodeClient.reloadLocations().catch(() => {});
-                      onToast("Saved & reloaded opencode.json", "success");
+                      onToast("Saved & reloaded configuration", "success");
                     } catch (e) {
                       onToast(`Config save failed: ${(e as Error).message}`, "danger");
                     }
@@ -223,7 +223,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
               rows={8}
               value={configText}
               onChange={(e) => setConfigText(e.target.value)}
-              aria-label="opencode.json editor"
+              aria-label="FREE-CODE config editor"
               className="fc-focus-ring w-full p-2.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] fc-mono text-[12px] text-[var(--fc-text-primary)] resize-y"
             />
           </div>
@@ -311,7 +311,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
         <div className="space-y-3">
           <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-2">
             <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">
-              Termux Sandbox Runtime Inspector
+              FREE-CODE Sandbox Runtime Inspector
             </div>
             {diagnostics ? (
               <>
@@ -364,7 +364,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Query OpenCode websearch..."
+                placeholder="Query FREE-CODE websearch..."
                 aria-label="Web search query"
                 className="fc-focus-ring flex-1 min-h-[42px] px-3 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)]"
               />
@@ -399,7 +399,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
         open={open}
         onClose={onClose}
         title="DevTools, Git & Config"
-        subtitle="VCS, opencode.json, flags, automations & runtime"
+        subtitle="VCS, config, flags, automations & runtime"
         headerActions={headerActions}
       >
         {body}
@@ -412,7 +412,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
       open={open}
       onClose={onClose}
       title="DevTools, Git & Config"
-      subtitle="VCS, opencode.json, flags, automations & runtime"
+      subtitle="VCS, config, flags, automations & runtime"
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-3">

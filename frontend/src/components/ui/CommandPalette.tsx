@@ -150,7 +150,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: "restart-server",
-        label: "Restart opencode server",
+        label: "Restart FREE-CODE engine",
         meta: "Reload local daemon",
         icon: <RefreshCw className="w-4 h-4 text-[var(--fc-caution)]" />,
         run: () => {

@@ -13,6 +13,7 @@ import { AttachmentSheet } from "../components/AttachmentSheet";
 import { FormPromptDialog } from "../components/FormPromptDialog";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
+import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { SessionInspectorModal } from "../components/SessionInspectorModal";
@@ -23,6 +24,7 @@ import { RemoteSyncModal } from "../components/RemoteSyncModal";
 import { ArtifactPanel } from "../components/ArtifactPanel";
 import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
+import { SlashCommandSheet } from "../components/SlashCommandSheet";
 import { BootstrapSplash } from "../components/BootstrapSplash";
 import { opencodeClient } from "../api/opencodeClient";
 import { ACTIVE_EVENT_SET, ACTIVE_OPENCODE_EVENTS, EVENT_INVALIDATION_MAP } from "../sync/opencodeEvents";
@@ -775,7 +777,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     assertZeroNativeStockChrome(document.body);
     expect(screen.getByText("DevTools, Git & Config")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
-    expect(screen.getByText("Termux Sandbox Runtime Inspector")).toBeInTheDocument();
+    expect(screen.getByText("FREE-CODE Sandbox Runtime Inspector")).toBeInTheDocument();
   });
 
   it("renders Phase 4 StudioMediaModal & RemoteSyncModal with zero native chrome", () => {
@@ -1281,5 +1283,41 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("/api/experimental/provider/custom/discover");
     expect(disc.models[0]?.id).toBe("auto/bynara");
     fetchSpy.mockRestore();
+  });
+
+  it("supports Phase 6 DZ Ember Light default theme, local fonts, CustomClipboardBar & FREE-CODE rebrand", () => {
+    const tokensCss = fs.readFileSync(path.resolve(__dirname, "../styles/tokens.css"), "utf8");
+    expect(tokensCss).toContain("#FAF7F2");
+    expect(tokensCss).toContain("#E96824");
+    expect(tokensCss).toContain("#29251F");
+    expect(tokensCss).toContain('font-family: "Inter"');
+    expect(tokensCss).toContain('font-family: "Roboto Mono"');
+
+    localStorage.clear();
+    const appView = render(<App />);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    appView.unmount();
+
+    const { container } = render(
+      <div>
+        <CustomClipboardBar />
+        <textarea aria-label="Test editable input" defaultValue="hello world" />
+        <SlashCommandSheet
+          mode="slash"
+          query=""
+          serverCommands={[{ name: "opencode", description: "Report opencode bug" } as never]}
+          agents={[]}
+          skills={[]}
+          onPickSlash={vi.fn()}
+          onPickMention={vi.fn()}
+        />
+      </div>,
+    );
+    const ta = screen.getByLabelText("Test editable input");
+    fireEvent.contextMenu(ta, { clientX: 120, clientY: 200 });
+    expect(screen.getByRole("toolbar", { name: "FREE-CODE clipboard actions" })).toBeInTheDocument();
+    expect(screen.getByText("/freecode")).toBeInTheDocument();
+    expect(screen.getByText("Report FREE-CODE bug")).toBeInTheDocument();
+    assertZeroNativeStockChrome(container);
   });
 });

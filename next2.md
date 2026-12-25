@@ -129,7 +129,7 @@
     - Full **Edit / Test Connection / Delete** CRUD with live sync into `ModelPickerSheet`!
 
 ### Phase 6 — DZ Ember Bold Orange Light Theme, Local Typography, Auto-Dismiss Splash, Complete Custom Input Chrome & FREE-CODE Rebrand
-- [ ] **DZ Ember — Bold Orange Light Theme (DEFAULT = Day / Light Mode!)**:
+- [x] **DZ Ember — Bold Orange Light Theme (DEFAULT = Day / Light Mode!)**:
   - Update `frontend/src/styles/tokens.css` so `:root` (default) uses **100% exact DZ Ember tokens**:
     - `--bg-primary: #FAF7F2`, `--bg-secondary: #F5F0E8`, `--bg-sidebar: #F3EEE6`, `--bg-elevated: #FFFFFF`, `--bg-card: #FFFFFF`
     - `--orange-50: #FFF5ED`, `--orange-100: #FFF0E5`, `--orange-200: #FFE4D1`, `--orange-300: #FFB47D`, `--orange-400: #F47B32`, `--orange-500: #E96824`, `--orange-600: #D65A1C`, `--orange-700: #C94F16`, `--orange-800: #B94412`
@@ -140,22 +140,22 @@
   - Component styling matching `Screenshot_20261225-151514.jpg`: bold `#E96824` primary button with `#FFFFFF` text, pale peach `#FFF0E5` secondary button with `#C94F16` text, white `#FFFFFF` bordered inputs with `#E96824` focus ring, selected nav `#FFF0E5`/`#FFE4D1` with orange icon/text, subtle warm notification toasts.
   - Set **Light / Day Mode** as default in `App.tsx` (sync Android `statusBarColor` = `#FAF7F2`, `navigationBarColor` = `#FAF7F2`, dark system bar icons via `setSystemBarTheme("light")`).
   - Keep optional Dark Mode variant harmoniously adapted to Ember Charcoal (`#1A1612` / `#E96824`).
-- [ ] **Complete Typography Fonts & Exact Scale**:
+- [x] **Complete Typography Fonts & Exact Scale**:
   - Bundle local `.ttf`/`.woff2` fonts in `frontend/public/fonts/` (no external CDN failure offline!):
     - `Inter` (Regular 400, Medium 500, SemiBold 600, Bold 700) for Main UI, Headings, Chat content.
     - `Roboto Mono` (`roboto_mono.ttf` 400, `roboto_mono_medium.ttf` 500, `roboto_mono_semibold.ttf` 600, `roboto_mono_bold.ttf` 700) for Code editor, diffs, inline code, metadata, and Terminal output!
   - Apply exact typography scale tokens:
     - App branding `22px/700`, Screen title `20px/700`, Section heading `17px/600`, Chat message `14px/400`, Body `14px/400`, Navigation `13px/500`, Button `13px/600`, Input `14px/400`, Menu item `13px/500`, Caption `12px/400`, Metadata `11px/400`, Terminal output `13px/400`.
-- [ ] **Animated Logo Splash Screen — Instant Dismiss on `Connected`**:
+- [x] **Animated Logo Splash Screen — Instant Dismiss on `Connected`**:
   - Render `InfinityBrandLogo` animation during bootstrap & server connection (`starting` / `running`).
   - **Dismiss immediately** (fast fade `120ms` or instant) the exact moment SSE + `/api/info` status turns **`Connected`** — zero artificial timer delay! (If error occurs, stay visible with Retry & diagnostics.)
-- [ ] **Eliminate Android Native Stock Selection Handles / Floating Menu & Tap Flash** (`Screenshot_20261225-175039.jpg`):
+- [x] **Eliminate Android Native Stock Selection Handles / Floating Menu & Tap Flash** (`Screenshot_20261225-175039.jpg`):
   - **Android Host (`MainActivity.kt` / custom `FreeCodeWebView`):**
     - Override `startActionMode()` on custom `WebView` subclass to suppress the stock Android floating `Paste / Select all / ⋮` popup bar (return empty/noop `ActionMode` for editable WebView chrome unless explicitly opted in).
     - Inject CSS `caret-color: #E96824`, `::selection { background: #FFE4D1; color: #29251F }`, `-webkit-tap-highlight-color: transparent`, custom `touch-callout: none` on UI chrome.
     - Provide custom **FREE-CODE Clipboard Pill Toolbar** (`Cut / Copy / Paste / Select all`) positioned cleanly above the focused composer/input on long-press using `nativeBridge.readClipboard()` / `writeClipboard()` (Android `ClipboardManager`).
     - Zero stock `<select>`, `<dialog>`, `<datalist>`, checkboxes, radios, range sliders, date/color pickers, native scrollbars, blue tap flashes, or HTML5 validation bubbles (`noValidate` on every `<form>`!).
-- [ ] **Complete Rebrand: Remove Visible `OpenCode` & `Termux` Names Everywhere**:
+- [x] **Complete Rebrand: Remove Visible `OpenCode` & `Termux` Names Everywhere**:
   - Replace all visible occurrences in `frontend/src/` (`BootstrapSplash.tsx`, `SettingsScreen.tsx`, `WorkspaceHubModal.tsx`, `ModelPickerSheet.tsx`, `AttachmentSheet.tsx`, `ContextUsageModal.tsx`, `DevToolsModal.tsx`, `SystemInstructionsModal.tsx`, `SecurityCredentialsModal.tsx`, `SlashCommandSheet.tsx`, `CommandPalette.tsx`, `ChatThread.tsx`) with **FREE-CODE** / **Local Engine** / **Device Storage** / **FREE-CODE Terminal**.
   - Filter/remap backend slash command names/descriptions (like `/OpenCode`, `/Report ... opencode` seen in `Screenshot_20261225-192333.jpg`) to clean FREE-CODE wording in the command picker.
   - Keep internal license attribution strictly in `LICENSE` & `THIRD_PARTY_LICENSES.md` (GPLv3 compliance) and internal package/API paths untouched.

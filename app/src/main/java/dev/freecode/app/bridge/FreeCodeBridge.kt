@@ -1,5 +1,7 @@
 package dev.freecode.app.bridge
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -442,6 +444,28 @@ class FreeCodeBridge(
     @JavascriptInterface
     fun setSystemBarTheme(theme: String) {
         onSetSystemBarTheme(theme)
+    }
+
+    @JavascriptInterface
+    fun readClipboard(): String {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = cm?.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(context)?.toString() ?: ""
+            } else {
+                ""
+            }
+        }.getOrDefault("")
+    }
+
+    @JavascriptInterface
+    fun writeClipboard(text: String): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("FREE-CODE", text))
+            true
+        }.getOrDefault(false)
     }
 
     @JavascriptInterface

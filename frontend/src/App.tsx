@@ -43,6 +43,7 @@ import type {
   UsageLimitsInfo,
 } from "./types/opencode";
 import { BootstrapSplash } from "./components/BootstrapSplash";
+import { CustomClipboardBar } from "./components/ui/CustomClipboardBar";
 import { ChatThread } from "./components/ChatThread";
 import { SessionDrawer } from "./components/SessionDrawer";
 import { ArtifactPanel, type LocalPreviewArtifact } from "./components/ArtifactPanel";
@@ -94,7 +95,7 @@ export const App: React.FC = () => {
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     const saved = localStorage.getItem(STORAGE_THEME);
-    return saved === "light" ? "light" : "dark";
+    return saved === "dark" ? "dark" : "light";
   });
   const [motionPref, setMotionPref] = useState<"system" | "full" | "reduced">(() => {
     const saved = localStorage.getItem(STORAGE_MOTION);
@@ -787,7 +788,7 @@ export const App: React.FC = () => {
         }
         if (cancelled || !serverUp) {
           setLogs(nativeBridge.getRecentLogs());
-          if (!cancelled) pushToast("Timed out waiting for opencode server /api/info", "danger");
+          if (!cancelled) pushToast("Timed out waiting for FREE-CODE local engine", "danger");
           return;
         }
 
@@ -957,7 +958,7 @@ export const App: React.FC = () => {
       }
 
       if (evType === "installation.update-available" && ev.data?.version) {
-        pushToast(`OpenCode update available: ${String(ev.data.version)}`, "info");
+        pushToast(`FREE-CODE update available: ${String(ev.data.version)}`, "info");
         return;
       }
 
@@ -1516,7 +1517,7 @@ export const App: React.FC = () => {
           return;
         case "restart":
           nativeBridge.restartAgentServer();
-          pushToast("Restarting opencode server...", "info");
+          pushToast("Restarting FREE-CODE engine...", "info");
           return;
         case "compact": {
           const sid = await ensureActiveSession("Compacted session");
@@ -1865,10 +1866,29 @@ export const App: React.FC = () => {
     [sessions, activeSessionId, runningSessions],
   );
 
-  if (!bootstrap.ready) {
+  const showSplash =
+    !bootstrap.ready ||
+    (nativeBridge.isAndroidHost() &&
+      !sseConnected &&
+      serviceStatus.status !== "error" &&
+      serviceStatus.status !== "stopped");
+
+  if (showSplash) {
     return (
       <BootstrapSplash
-        state={bootstrap}
+        state={
+          !bootstrap.ready
+            ? bootstrap
+            : {
+                step: "ready",
+                stepLabel: "Connecting",
+                message: "Connecting to FREE-CODE local engine...",
+                progress: 96,
+                ready: false,
+                error: null,
+              }
+        }
+        connected={sseConnected}
         onRetry={() => nativeBridge.startBootstrap()}
       />
     );
@@ -1876,6 +1896,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--fc-bg-canvas)] text-[var(--fc-text-primary)]">
+      <CustomClipboardBar />
       <ToastStack
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
@@ -2156,11 +2177,11 @@ export const App: React.FC = () => {
                 onRestartServer={() => {
                   nativeBridge.restartAgentServer();
                   setSseReconnectTick((n) => n + 1);
-                  pushToast("Restarting opencode server...", "info");
+                  pushToast("Restarting FREE-CODE engine...", "info");
                 }}
                 onRebootstrap={() => {
                   nativeBridge.rebootstrap();
-                  pushToast("Re-running Termux & opencode bootstrap...", "info");
+                  pushToast("Re-running FREE-CODE runtime bootstrap...", "info");
                 }}
                 onRequestStorageAccess={() => {
                   nativeBridge.requestStorageAccess();
@@ -2420,7 +2441,7 @@ export const App: React.FC = () => {
           baseInfo.plugins = existingList;
           await opencodeClient.writeFileText(configPath, JSON.stringify(baseInfo, null, 2) + "\n");
           await loadCapabilities();
-          pushToast(`Added plugin "${pkg}" to opencode.json — restart server to load`, "success");
+          pushToast(`Added plugin "${pkg}" — restart engine to load`, "success");
         }}
         onSelectAgent={handleSelectAgent}
         onMentionAgent={(name) => {
@@ -2598,7 +2619,7 @@ export const App: React.FC = () => {
         }}
         onRestartServer={() => {
           nativeBridge.restartAgentServer();
-          pushToast("opencode server restarted", "info");
+          pushToast("FREE-CODE engine restarted", "info");
         }}
         onOpenHub={(tab) => {
           void loadCapabilities();

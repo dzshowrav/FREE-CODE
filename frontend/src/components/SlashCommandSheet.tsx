@@ -21,13 +21,13 @@ export const CLIENT_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "agents", description: "Switch agent mode or inspect subagents", source: "client" },
   { name: "mcps", description: "Manage MCP servers & resources", source: "client" },
   { name: "skills", description: "Browse & activate skills", source: "client" },
-  { name: "plugins", description: "Manage OpenCode plugins", source: "client" },
+  { name: "plugins", description: "Manage FREE-CODE plugins", source: "client" },
   { name: "artifacts", description: "Open artifacts, diffs & workspace files", source: "client" },
   { name: "usage", description: "Inspect token, context window & cost HUD", source: "client" },
   { name: "sessions", description: "Open session switcher", source: "client" },
   { name: "settings", description: "Open settings & keystore", source: "client" },
   { name: "export", description: "Export current session JSON", source: "client" },
-  { name: "restart", description: "Restart local OpenCode server", source: "client" },
+  { name: "restart", description: "Restart local FREE-CODE engine", source: "client" },
   { name: "help", description: "Show all available slash commands", source: "client" },
 ];
 
@@ -61,11 +61,15 @@ export const SlashCommandSheet: React.FC<SlashCommandSheetProps> = ({
       const merged: BuiltinSlashCommand[] = [];
       const seen = new Set<string>();
       for (const sc of serverCommands) {
-        if (!seen.has(sc.name)) {
-          seen.add(sc.name);
+        const cleanName = sc.name.toLowerCase() === "opencode" ? "freecode" : sc.name;
+        if (!seen.has(cleanName)) {
+          seen.add(cleanName);
+          const cleanDesc = (sc.description || "Server command")
+            .replace(/opencode/gi, "FREE-CODE")
+            .replace(/termux/gi, "FREE-CODE");
           merged.push({
-            name: sc.name,
-            description: sc.description || "Server command",
+            name: cleanName,
+            description: cleanDesc,
             source: "server",
           });
         }

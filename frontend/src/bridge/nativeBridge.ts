@@ -31,6 +31,8 @@ interface NativeInterface {
   copyIntoWorkspace?(sourcePath: string): string;
   saveGlobalInstructions?(content: string): string;
   setSystemBarTheme?(theme: string): void;
+  readClipboard?(): string;
+  writeClipboard?(text: string): boolean;
   getRuntimeDiagnostics?(): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
@@ -137,6 +139,27 @@ export const nativeBridge = {
     const raw = getNative()?.getRecentLogs();
     if (!raw) return [];
     return JSON.parse(raw) as string[];
+  },
+
+  async readClipboard(): Promise<string> {
+    const native = getNative();
+    if (native?.readClipboard) return native.readClipboard();
+    try {
+      return await navigator.clipboard.readText();
+    } catch {
+      return "";
+    }
+  },
+
+  async writeClipboard(text: string): Promise<boolean> {
+    const native = getNative();
+    if (native?.writeClipboard) return native.writeClipboard(text);
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   openSystemFilePicker(): void {

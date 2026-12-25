@@ -83,7 +83,7 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
     { label: "Shared Storage", path: storageStatus.sharedPath },
     { label: "Downloads", path: `${storageStatus.sharedPath}/Download` },
     { label: "~/storage", path: storageStatus.homeStoragePath },
-    { label: "Termux Home", path: storageStatus.homeDir },
+    { label: "Home Dir", path: storageStatus.homeDir },
   ];
 
   const body = (
@@ -132,7 +132,7 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
             <div className="text-[12px] text-[var(--fc-text-primary)]">
               <div className="font-semibold">All-Files Access not granted</div>
               <div className="text-[var(--fc-text-secondary)]">
-                Grant Termux-style storage access to browse & attach any file or folder in /storage/emulated/0.
+                Grant full device storage access to browse &amp; attach any file or folder in /storage/emulated/0.
               </div>
             </div>
           </div>
