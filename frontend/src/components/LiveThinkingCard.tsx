@@ -72,6 +72,7 @@ export const LiveThinkingCard: React.FC<LiveThinkingCardProps> = ({
   return (
     <div
       className="my-1.5 rounded-[16px] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
+      style={{ touchAction: "pan-y" }}
       aria-live={running ? "polite" : "off"}
     >
       <button
@@ -79,6 +80,7 @@ export const LiveThinkingCard: React.FC<LiveThinkingCardProps> = ({
         disabled={!hasReasoning}
         aria-expanded={hasReasoning ? expanded : undefined}
         onClick={() => hasReasoning && setExpanded((v) => !v)}
+        style={{ touchAction: "pan-y" }}
         className={`w-full px-3.5 py-2.5 text-left transition-colors ${
           hasReasoning ? "hover:bg-[var(--fc-bg-hover)] cursor-pointer" : "cursor-default"
         }`}

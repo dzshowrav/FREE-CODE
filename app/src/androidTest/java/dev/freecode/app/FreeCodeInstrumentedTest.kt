@@ -415,9 +415,20 @@ class FreeCodeInstrumentedTest {
             assertTrue("Artifact panel did not display edited demo.txt diff: $diffShown", diffShown.optBoolean("ok"))
             assertZeroNativeChrome(scenario, "artifact-panel-diff")
 
-            // 4. Open Settings screen (supports both phone bottom nav and tablet header button) and audit DOM
+            // 4. Open Settings screen via sidebar drawer (supports both phone drawer and tablet persistent rail)
             evalJs(
                 scenario,
+                """
+                (function() {
+                  var menuBtn = document.querySelector('button[aria-label="Open sessions"]');
+                  if (menuBtn && menuBtn.offsetParent !== null) {
+                    menuBtn.click();
+                  }
+                  return menuBtn ? 'menu-opened' : 'rail-visible';
+                })()
+                """.trimIndent()
+            )
+            val settingsBtnReady = waitForJsCondition(scenario, 10_000L) {
                 """
                 (function() {
                   var btns = Array.from(document.querySelectorAll('button'));
@@ -427,10 +438,11 @@ class FreeCodeInstrumentedTest {
                     return lbl.trim() === 'Settings';
                   });
                   if (settingsBtn) settingsBtn.click();
-                  return settingsBtn ? 'clicked' : 'missing';
+                  return JSON.stringify({ ok: Boolean(settingsBtn) });
                 })()
                 """.trimIndent()
-            )
+            }
+            assertTrue("Settings button not found in sidebar: $settingsBtnReady", settingsBtnReady.optBoolean("ok"))
 
             val settingsShown = waitForJsCondition(scenario, 10_000L) {
                 """

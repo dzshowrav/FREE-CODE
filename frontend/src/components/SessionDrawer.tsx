@@ -2,11 +2,15 @@ import React, { useMemo, useState } from "react";
 import {
   Bot,
   CornerDownRight,
+  FolderGit2,
+  Layers,
   MessageSquare,
   PanelLeftClose,
   Pencil,
   Plus,
+  ScrollText,
   Search,
+  Settings as SettingsIcon,
   Trash2,
   X,
 } from "lucide-react";
@@ -25,6 +29,11 @@ interface SessionDrawerProps {
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
   onRenameSession?: (id: string, title: string) => void;
+  activeInstructionTitle?: string;
+  onOpenInstructions?: () => void;
+  onOpenToolsHub?: () => void;
+  onOpenFiles?: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const SessionDrawer: React.FC<SessionDrawerProps> = ({
@@ -39,6 +48,11 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onNewSession,
   onDeleteSession,
   onRenameSession,
+  activeInstructionTitle,
+  onOpenInstructions,
+  onOpenToolsHub,
+  onOpenFiles,
+  onOpenSettings,
 }) => {
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -240,6 +254,72 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
               </div>
             );
           })
+        )}
+      </div>
+
+      {/* Docked Sidebar Footer Navigation (replaces bottom nav bar on phone) */}
+      <div
+        className="shrink-0 border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-2.5 py-2 space-y-0.5"
+        style={isMobileDrawer ? { paddingBottom: "calc(8px + var(--fc-safe-bottom))" } : undefined}
+      >
+        {onOpenInstructions && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenInstructions();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <ScrollText className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate">System instructions</div>
+              {activeInstructionTitle && (
+                <div className="text-[11px] font-normal text-[var(--fc-text-muted)] truncate">
+                  {activeInstructionTitle}
+                </div>
+              )}
+            </div>
+          </button>
+        )}
+        {onOpenToolsHub && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenToolsHub();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <Layers className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Tools, MCP & Skills</span>
+          </button>
+        )}
+        {onOpenFiles && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenFiles();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <FolderGit2 className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Files & Diffs</span>
+          </button>
+        )}
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSettings();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <SettingsIcon className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Settings</span>
+          </button>
         )}
       </div>
     </div>

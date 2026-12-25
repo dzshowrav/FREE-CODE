@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   ArrowUpLeft,
   ChevronRight,
+  Copy,
   File as FileIcon,
   Folder,
   FolderOpen,
@@ -65,6 +66,18 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
     }
   };
 
+  const handleAddToWorkspace = (rawPath: string) => {
+    const res = nativeBridge.copyIntoWorkspace(rawPath);
+    if (res.ok && res.attachment) {
+      onAttach(res.attachment);
+      onClose();
+    } else if (res.ok) {
+      onClose();
+    } else {
+      onError(res.error || "Unable to copy into workspace");
+    }
+  };
+
   const quickRoots = [
     { label: "Workspace", path: storageStatus.workspaceDir },
     { label: "Shared Storage", path: storageStatus.sharedPath },
@@ -74,19 +87,24 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
   ];
 
   const body = (
-    <div className="space-y-4 pb-2">
-      {/* Native OS SAF Pickers */}
-      <div className="grid grid-cols-2 gap-2.5">
+    <div className="space-y-4 pb-4">
+      {/* Polished Hero Action Cards */}
+      <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
           onClick={() => {
             onClose();
             nativeBridge.openSystemFilePicker();
           }}
-          className="fc-tap-target fc-focus-ring flex items-center justify-center gap-2 px-3 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] hover:bg-[var(--fc-bg-hover)] text-[13px] font-medium text-[var(--fc-text-primary)]"
+          className="fc-focus-ring flex flex-col items-start gap-2 p-3.5 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 hover:bg-[var(--fc-bg-hover)] text-left"
         >
-          <Paperclip className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
-          <span>Choose Files</span>
+          <span className="w-9 h-9 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] flex items-center justify-center">
+            <Paperclip className="w-4.5 h-4.5 text-[var(--fc-accent)]" />
+          </span>
+          <div>
+            <div className="text-[13.5px] font-semibold text-[var(--fc-text-primary)]">Choose Files</div>
+            <div className="text-[11px] text-[var(--fc-text-muted)]">Any type, up to 20 MB</div>
+          </div>
         </button>
         <button
           type="button"
@@ -94,10 +112,15 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
             onClose();
             nativeBridge.openSystemFolderPicker();
           }}
-          className="fc-tap-target fc-focus-ring flex items-center justify-center gap-2 px-3 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] hover:bg-[var(--fc-bg-hover)] text-[13px] font-medium text-[var(--fc-text-primary)]"
+          className="fc-focus-ring flex flex-col items-start gap-2 p-3.5 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 hover:bg-[var(--fc-bg-hover)] text-left"
         >
-          <FolderPlus className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
-          <span>Choose Folder</span>
+          <span className="w-9 h-9 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] flex items-center justify-center">
+            <FolderPlus className="w-4.5 h-4.5 text-[var(--fc-accent)]" />
+          </span>
+          <div>
+            <div className="text-[13.5px] font-semibold text-[var(--fc-text-primary)]">Choose Folder</div>
+            <div className="text-[11px] text-[var(--fc-text-muted)]">Mount path or stage files</div>
+          </div>
         </button>
       </div>
 
@@ -250,17 +273,30 @@ export const AttachmentSheet: React.FC<AttachmentSheetProps> = ({
                         <ChevronRight className="w-3.5 h-3.5 text-[var(--fc-text-muted)] shrink-0 ml-auto" />
                       )}
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`Attach ${entry.name}`}
-                      onClick={() => handleAttachPath(entry.path)}
-                      className="fc-focus-ring shrink-0 px-2 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[11px] font-medium text-[var(--fc-text-primary)]"
-                    >
-                      {entry.kind === "directory" ? (
-                        <FolderOpen className="w-3.5 h-3.5 inline mr-1" />
-                      ) : null}
-                      Attach
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {listing.path !== storageStatus.workspaceDir && (
+                        <button
+                          type="button"
+                          aria-label={`Add ${entry.name} to workspace`}
+                          title="Copy into workspace & attach"
+                          onClick={() => handleAddToWorkspace(entry.path)}
+                          className="fc-focus-ring p-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[var(--fc-text-secondary)] hover:text-[var(--fc-accent)]"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Attach ${entry.name}`}
+                        onClick={() => handleAttachPath(entry.path)}
+                        className="fc-focus-ring shrink-0 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/30 text-[11px] font-semibold text-[var(--fc-accent)]"
+                      >
+                        {entry.kind === "directory" ? (
+                          <FolderOpen className="w-3.5 h-3.5 inline mr-1" />
+                        ) : null}
+                        Attach
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

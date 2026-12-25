@@ -11,9 +11,9 @@ import { start } from "../../opencode/packages/server/src/process"
 
 declare const __OPENCODE_PKG_VERSION__: string | undefined
 
-// Enable full OpenCode capabilities (artifacts, todowrite, sqlite_fts, session_asset, subagent_join, etc.)
+// Enable safe Node.js-compatible OpenCode capabilities (never enable full_codemode/opencode_api which hide native tools and expect Bun globals)
 if (!process.env.OPENCODE_FLAGS) {
-  process.env.OPENCODE_FLAGS = "all,todo"
+  process.env.OPENCODE_FLAGS = "todo,artifacts,session_asset,sqlite_fts,subagent_join,mcp_apps"
 }
 
 function resolveOpencodeVersion(): string {

@@ -209,6 +209,68 @@ class OpencodeAgentService : Service() {
         }
     }
 
+    /**
+     * Ensures global opencode.json allows full external_directory access (Termux-style)
+     * and wires ~/.config/opencode/FREECODE_INSTRUCTIONS.md without clobbering user config.
+     */
+    private fun ensureDefaultOpencodeConfig(home: File) {
+        runCatching {
+            val cfgDir = File(home, ".config/opencode").apply { mkdirs() }
+            val cfgFile = File(cfgDir, "opencode.json")
+            val instrFile = File(cfgDir, "FREECODE_INSTRUCTIONS.md")
+            val root = if (cfgFile.exists()) {
+                runCatching { org.json.JSONObject(cfgFile.readText()) }.getOrElse { org.json.JSONObject() }
+            } else {
+                org.json.JSONObject()
+            }
+
+            var dirty = false
+            val perms = root.optJSONArray("permissions") ?: org.json.JSONArray().also {
+                root.put("permissions", it)
+                dirty = true
+            }
+            var hasExtAllow = false
+            for (i in 0 until perms.length()) {
+                val p = perms.optJSONObject(i) ?: continue
+                if (p.optString("action") == "external_directory" && p.optString("resource") == "*") {
+                    hasExtAllow = true
+                    break
+                }
+            }
+            if (!hasExtAllow) {
+                perms.put(
+                    org.json.JSONObject().apply {
+                        put("action", "external_directory")
+                        put("resource", "*")
+                        put("effect", "allow")
+                    }
+                )
+                dirty = true
+            }
+
+            val instrArr = root.optJSONArray("instructions") ?: org.json.JSONArray().also {
+                root.put("instructions", it)
+                dirty = true
+            }
+            val instrPath = instrFile.absolutePath
+            var hasInstr = false
+            for (i in 0 until instrArr.length()) {
+                if (instrArr.optString(i) == instrPath) {
+                    hasInstr = true
+                    break
+                }
+            }
+            if (instrFile.exists() && !hasInstr) {
+                instrArr.put(instrPath)
+                dirty = true
+            }
+
+            if (dirty || !cfgFile.exists()) {
+                cfgFile.writeText(root.toString(2) + "\n")
+            }
+        }
+    }
+
     private fun startAgentLocked() {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
@@ -250,8 +312,9 @@ class OpencodeAgentService : Service() {
             env["OPENCODE_DISABLE_FFF"] = "1"
             env["OPENCODE_CLIENT"] = "cli"
             env["OPENCODE_CHANNEL"] = "latest"
-            env["OPENCODE_FLAGS"] = "all,todo"
+            env["OPENCODE_FLAGS"] = "todo,artifacts,session_asset,sqlite_fts,subagent_join,mcp_apps"
             env["OPENCODE_PASSWORD"] = vault.getOrCreateServerPassword()
+            ensureDefaultOpencodeConfig(home)
 
             // Inject stored provider API keys directly into child process env only (never logged).
             env.putAll(vault.buildProviderEnvironmentMap())

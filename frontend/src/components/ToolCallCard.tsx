@@ -91,12 +91,13 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
     : "";
 
   return (
-    <div className="my-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] overflow-hidden">
+    <div className="my-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] overflow-hidden" style={{ touchAction: "pan-y" }}>
       <div className="flex items-center">
         <button
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
+          style={{ touchAction: "pan-y" }}
           className="fc-tap-target fc-focus-ring flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 text-left hover:bg-[var(--fc-bg-hover)] transition-colors"
         >
           <ChevronRight

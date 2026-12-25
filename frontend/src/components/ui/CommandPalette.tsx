@@ -11,7 +11,7 @@ interface CommandPaletteProps {
   onOpenSettings: () => void;
   onOpenFiles: () => void;
   onRestartServer: () => void;
-  onOpenHub?: (tab: "mcp" | "skills" | "plugins" | "agents") => void;
+  onOpenHub?: (tab: "tools" | "mcp" | "skills" | "plugins" | "agents") => void;
   onOpenUsage?: () => void;
 }
 
@@ -72,6 +72,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       ...(onOpenHub
         ? [
+            {
+              id: "open-tools",
+              label: "Inspect registered tools",
+              meta: "Built-in, plugin & MCP tools",
+              icon: <Terminal className="w-4 h-4 text-[var(--fc-accent)]" />,
+              run: () => {
+                onOpenHub("tools");
+                onClose();
+              },
+            },
             {
               id: "open-mcp",
               label: "Manage MCP servers (/mcps)",

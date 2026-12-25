@@ -9,6 +9,7 @@ import {
   GitFork,
   Layers,
   Paperclip,
+  Pencil,
   RotateCcw,
   Sparkles,
   Square,
@@ -66,6 +67,7 @@ interface ChatThreadProps {
   onOpenCodeAsArtifact: (code: string, lang: string) => void;
   onForkAtMessage: (messageId: string) => void;
   onRevertToMessage: (messageId: string) => void;
+  onEditUserMessage?: (messageId: string, newText: string) => void;
   isReverted?: boolean;
   onUndoRevert?: () => void;
   externalDraftInsert?: string;
@@ -103,6 +105,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onOpenCodeAsArtifact,
   onForkAtMessage,
   onRevertToMessage,
+  onEditUserMessage,
   isReverted,
   onUndoRevert,
   externalDraftInsert,
@@ -110,6 +113,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 }) => {
   const [draft, setDraft] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
   const [trigger, setTrigger] = useState<{
     mode: "slash" | "mention" | null;
     query: string;
@@ -296,9 +301,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           <div className="max-w-3xl mx-auto space-y-5 pb-4">
             {messages.map((msg, msgIdx) => {
               if (msg.type === "user") {
+                const isEditing = editingMsgId === msg.id;
                 return (
-                  <div key={msg.id} className="fc-animate-enter flex justify-end">
-                    <div className="max-w-[88%] sm:max-w-[78%] rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-user)] border border-[var(--fc-border)] px-4 py-3 text-[15px] text-[var(--fc-text-primary)]">
+                  <div key={msg.id} className="fc-animate-enter flex flex-col items-end gap-1 group">
+                    <div
+                      className={`${
+                        isEditing ? "w-full max-w-[96%]" : "max-w-[88%] sm:max-w-[78%]"
+                      } rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-user)] border border-[var(--fc-border)] px-4 py-3 text-[15px] text-[var(--fc-text-primary)]`}
+                    >
                       {msg.files && msg.files.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 mb-2">
                           {msg.files.map((f, i) => (
@@ -314,8 +324,91 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           ))}
                         </div>
                       )}
-                      <div className="fc-selectable whitespace-pre-wrap break-words">{msg.text}</div>
+                      {isEditing ? (
+                        <div className="space-y-2">
+                          <textarea
+                            autoFocus
+                            rows={3}
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            aria-label="Edit message"
+                            className="fc-focus-ring w-full p-2.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] resize-y min-h-[72px]"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMsgId(null);
+                                setEditDraft("");
+                              }}
+                              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[12px] font-medium text-[var(--fc-text-secondary)]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!editDraft.trim()}
+                              onClick={() => {
+                                const updated = editDraft.trim();
+                                setEditingMsgId(null);
+                                setEditDraft("");
+                                if (updated && onEditUserMessage) {
+                                  onEditUserMessage(msg.id, updated);
+                                }
+                              }}
+                              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold disabled:opacity-40"
+                            >
+                              Save & resend
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="fc-selectable whitespace-pre-wrap break-words">{msg.text}</div>
+                      )}
                     </div>
+
+                    {!isEditing && (
+                      <div className="flex items-center gap-1 pr-1 text-[11px] text-[var(--fc-text-muted)]">
+                        {onEditUserMessage && !msg.id.startsWith("local_") && (
+                          <button
+                            type="button"
+                            aria-label="Edit message"
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditDraft(msg.text || "");
+                            }}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Copy message"
+                          onClick={() => handleCopyMessage(msg.id, msg.text || "")}
+                          className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                        >
+                          {copiedId === msg.id ? (
+                            <Check className="w-3 h-3 text-[var(--fc-accent)]" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedId === msg.id ? "Copied" : "Copy"}</span>
+                        </button>
+                        {!msg.id.startsWith("local_") && (
+                          <button
+                            type="button"
+                            aria-label="Undo from this message"
+                            onClick={() => onRevertToMessage(msg.id)}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-caution)]"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            <span>Undo</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               }
@@ -538,7 +631,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       </div>
 
       {/* Composer + Live Token HUD */}
-      <div className="border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 pt-2 pb-2.5">
+      <div className="fc-composer-shell border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 pt-2 pb-2.5">
         <div className="max-w-3xl mx-auto">
           <SlashCommandSheet
             mode={trigger.mode}
@@ -690,7 +783,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 <button
                   type="button"
                   onClick={onOpenHub}
-                  aria-label="Open MCP, Skills, Plugins & Agents hub"
+                  aria-label="Open registered tools"
                   className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
                 >
                   <Layers className="w-3 h-3" />

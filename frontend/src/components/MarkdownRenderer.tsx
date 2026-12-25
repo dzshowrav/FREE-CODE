@@ -53,7 +53,7 @@ const FencedCodeBlock: React.FC<{
           </button>
         </div>
       </div>
-      <pre className="fc-selectable fc-mono p-3 text-[12.5px] leading-relaxed overflow-x-auto whitespace-pre text-[var(--fc-text-primary)]">
+      <pre className="fc-selectable fc-mono fc-scroll-x p-3 text-[12.5px] leading-relaxed whitespace-pre text-[var(--fc-text-primary)]">
         <code>{text}</code>
       </pre>
     </div>
@@ -256,7 +256,7 @@ function renderBlocks(
         return (
           <div
             key={key}
-            className="my-2.5 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] overflow-x-auto fc-scroll"
+            className="my-2.5 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] fc-scroll-x"
           >
             <table className="w-full border-collapse text-[13px]">
               <thead>

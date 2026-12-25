@@ -16,6 +16,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -142,36 +143,52 @@ class MainActivity : AppCompatActivity() {
         bootstrapManager = BootstrapManager(applicationContext)
         vault = ApiKeyVault(applicationContext)
 
-        webView = WebView(this).apply {
+        val rootContainer = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#0E1116"))
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#0E1116"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = WebView.OVER_SCROLL_NEVER
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
+        rootContainer.addView(webView)
 
-        // Apply safe-area padding via CSS variables on root if needed + adjustResize keyboard insets
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
-            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+        // Resize the native container cleanly for soft keyboard (IME) & system navigation bar
+        // so the composer smoothly tracks the top edge of the keyboard with zero gap/overlap.
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density
-            val topDp = (sysBars.top / density)
-            val bottomDp = (sysBars.bottom / density)
-            val leftDp = (sysBars.left / density)
-            val rightDp = (sysBars.right / density)
+            val bottomPx = maxOf(sysBars.bottom, imeInsets.bottom)
+            view.setPadding(sysBars.left, 0, sysBars.right, bottomPx)
+            val topDp = sysBars.top / density
+            val imeHeightDp = maxOf(0, imeInsets.bottom - sysBars.bottom) / density
+            val imeOpen = if (imeInsets.bottom > sysBars.bottom + (40 * density)) "1" else "0"
             val js = """
                 document.documentElement.style.setProperty('--fc-safe-top', '${topDp}px');
-                document.documentElement.style.setProperty('--fc-safe-bottom', '${bottomDp}px');
-                document.documentElement.style.setProperty('--fc-safe-left', '${leftDp}px');
-                document.documentElement.style.setProperty('--fc-safe-right', '${rightDp}px');
+                document.documentElement.style.setProperty('--fc-safe-bottom', '0px');
+                document.documentElement.style.setProperty('--fc-safe-left', '0px');
+                document.documentElement.style.setProperty('--fc-safe-right', '0px');
+                document.documentElement.style.setProperty('--fc-ime-height', '${imeHeightDp}px');
+                document.documentElement.setAttribute('data-ime-open', '${imeOpen}');
             """.trimIndent()
             webView.post { webView.evaluateJavascript(js, null) }
             insets
         }
 
-        setContentView(webView)
+        setContentView(rootContainer)
 
         bridge = FreeCodeBridge(
             context = applicationContext,

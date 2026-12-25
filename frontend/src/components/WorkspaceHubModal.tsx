@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Server,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import type {
   AgentInfo,
@@ -25,12 +26,19 @@ import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 
-export type HubTab = "mcp" | "skills" | "plugins" | "agents";
+export type HubTab = "tools" | "mcp" | "skills" | "plugins" | "agents";
+
+export interface RegisteredToolInfo {
+  name: string;
+  description?: string;
+  parameters?: unknown;
+}
 
 interface WorkspaceHubModalProps {
   open: boolean;
   initialTab: HubTab;
   onClose: () => void;
+  tools?: RegisteredToolInfo[];
   mcpServers: McpServerInfo[];
   mcpResources: McpResourceCatalog;
   skills: SkillInfo[];
@@ -54,6 +62,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   open,
   initialTab,
   onClose,
+  tools = [],
   mcpServers,
   mcpResources,
   skills,
@@ -86,6 +95,8 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
 
   // Skill preview
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
+  const [toolFilter, setToolFilter] = useState("");
+  const [expandedToolName, setExpandedToolName] = useState<string | null>(null);
 
   // Add Plugin form
   const [pluginSpec, setPluginSpec] = useState("");
@@ -174,12 +185,13 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
 
   const body = (
     <div className="space-y-4">
-      <div className="grid grid-cols-4 gap-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)]">
+      <div className="grid grid-cols-5 gap-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)]">
         {[
-          { value: "mcp" as const, label: `MCP`, count: mcpServers.length, Icon: Server },
-          { value: "skills" as const, label: `Skills`, count: skills.length, Icon: BookOpen },
-          { value: "plugins" as const, label: `Plugins`, count: plugins.length, Icon: Plug },
-          { value: "agents" as const, label: `Agents`, count: agents.length, Icon: Bot },
+          { value: "tools" as const, label: "Tools", count: tools.length, Icon: Wrench },
+          { value: "mcp" as const, label: "MCP", count: mcpServers.length, Icon: Server },
+          { value: "skills" as const, label: "Skills", count: skills.length, Icon: BookOpen },
+          { value: "plugins" as const, label: "Plugins", count: plugins.length, Icon: Plug },
+          { value: "agents" as const, label: "Agents", count: agents.length, Icon: Bot },
         ].map(({ value, label, count, Icon }) => {
           const active = tab === value;
           return (
@@ -187,20 +199,113 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
               key={value}
               type="button"
               onClick={() => setTab(value)}
-              className={`fc-tap-target fc-focus-ring flex flex-col sm:flex-row items-center justify-center gap-1 px-2 py-2 rounded-[var(--fc-radius-sm)] text-[12px] font-medium transition-colors ${
+              className={`fc-tap-target fc-focus-ring flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-[var(--fc-radius-sm)] text-[11px] font-medium transition-colors ${
                 active
                   ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border border-[var(--fc-accent)]/35"
                   : "text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] border border-transparent"
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {label} ({count})
+              <span className="truncate max-w-full">
+                {label}
               </span>
+              <span className="text-[10px] opacity-75 fc-mono">{count}</span>
             </button>
           );
         })}
       </div>
+
+      {/* TOOLS TAB — full live OpenCode tool registry */}
+      {tab === "tools" && (
+        <div className="space-y-3">
+          <input
+            type="text"
+            value={toolFilter}
+            onChange={(e) => setToolFilter(e.target.value)}
+            placeholder="Filter registered tools..."
+            aria-label="Filter registered tools"
+            className="fc-focus-ring w-full min-h-[42px] px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
+          />
+          {tools.length === 0 ? (
+            <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-5 text-center space-y-1.5">
+              <div className="text-[13.5px] font-medium text-[var(--fc-text-primary)]">
+                No tool snapshot yet for this session
+              </div>
+              <div className="text-[12px] text-[var(--fc-text-secondary)]">
+                Send one message or tap Refresh so OpenCode reports every active built-in, plugin, and MCP tool.
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {tools
+                .filter((t) => {
+                  const q = toolFilter.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    t.name.toLowerCase().includes(q) ||
+                    (t.description ?? "").toLowerCase().includes(q)
+                  );
+                })
+                .map((tool) => {
+                  const isOpen = expandedToolName === tool.name;
+                  const sourceLabel = tool.name.includes(":") || tool.name.startsWith("mcp_")
+                    ? "MCP"
+                    : ["read", "write", "edit", "patch", "shell", "glob", "grep", "webfetch", "websearch", "question", "skill", "subagent", "todowrite", "artifact"].includes(tool.name.toLowerCase())
+                      ? "Built-in"
+                      : "Plugin / Tool";
+                  return (
+                    <div
+                      key={tool.name}
+                      className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() => setExpandedToolName(isOpen ? null : tool.name)}
+                        className="fc-tap-target fc-focus-ring w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-[var(--fc-bg-hover)]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="fc-mono text-[13px] font-semibold text-[var(--fc-text-primary)] truncate">
+                              {tool.name}
+                            </span>
+                            <span className="shrink-0 px-1.5 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[10px] font-medium text-[var(--fc-accent)]">
+                              {sourceLabel}
+                            </span>
+                          </div>
+                          {tool.description && (
+                            <div className="text-[12px] text-[var(--fc-text-secondary)] line-clamp-2 mt-0.5">
+                              {tool.description}
+                            </div>
+                          )}
+                        </div>
+                        <ChevronRight
+                          className={`w-4 h-4 text-[var(--fc-text-muted)] shrink-0 transition-transform ${
+                            isOpen ? "rotate-90" : ""
+                          }`}
+                        />
+                      </button>
+                      {isOpen && (
+                        <div className="border-t border-[var(--fc-border-subtle)] bg-[var(--fc-bg-tool)] px-3.5 py-2.5 space-y-2">
+                          {tool.description && (
+                            <div className="fc-selectable text-[12px] text-[var(--fc-text-primary)] whitespace-pre-wrap leading-relaxed">
+                              {tool.description}
+                            </div>
+                          )}
+                          {tool.parameters !== undefined && (
+                            <pre className="fc-selectable fc-mono fc-scroll-x text-[11px] p-2.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border-subtle)] text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+                              {JSON.stringify(tool.parameters, null, 2)}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* MCP TAB */}
       {tab === "mcp" && (

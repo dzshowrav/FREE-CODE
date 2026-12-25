@@ -306,6 +306,106 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
+    fun copyIntoWorkspace(sourcePath: String): String {
+        return runCatching {
+            val trimmed = sourcePath.trim()
+            val expanded = when {
+                trimmed == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
+                trimmed.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, trimmed.removePrefix("~/")).absolutePath
+                trimmed.startsWith("/") -> trimmed
+                else -> File(bootstrapManager.workspaceDir, trimmed).absolutePath
+            }
+            val src = File(expanded)
+            if (!src.exists() || !src.canRead()) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "Cannot read source path: ${src.absolutePath}")
+                }.toString()
+            }
+            val wsDir = bootstrapManager.workspaceDir.apply { mkdirs() }
+            val dest = File(wsDir, src.name.ifEmpty { "imported" })
+            if (src.canonicalPath == dest.canonicalPath) {
+                return JSONObject().apply {
+                    put("ok", true)
+                    put("path", dest.absolutePath)
+                    put("name", dest.name)
+                    put("kind", if (dest.isDirectory) "directory" else "file")
+                }.toString()
+            }
+            if (src.isDirectory) {
+                src.copyRecursively(dest, overwrite = true)
+            } else {
+                src.copyTo(dest, overwrite = true)
+            }
+            val isDir = dest.isDirectory
+            val mime = if (isDir) "application/x-directory" else (MimeTypeMap.getSingleton().getMimeTypeFromExtension(dest.extension.lowercase()) ?: "application/octet-stream")
+            JSONObject().apply {
+                put("ok", true)
+                put("path", dest.absolutePath)
+                put("name", dest.name)
+                put("kind", if (isDir) "directory" else "file")
+                put("attachment", JSONObject().apply {
+                    put("name", dest.name)
+                    put("mime", mime)
+                    put("uri", Uri.fromFile(dest).toString())
+                    put("path", dest.absolutePath)
+                    put("kind", if (isDir) "directory" else "file")
+                    put("size", if (isDir) (dest.listFiles()?.size?.toLong() ?: 0L) else dest.length())
+                    put("sourceMode", "staged")
+                })
+            }.toString()
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ok", false)
+                put("error", err.message ?: "Failed to copy into workspace")
+            }.toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun saveGlobalInstructions(content: String): String {
+        return runCatching {
+            val home = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
+            val cfgDir = File(home, ".config/opencode").apply { mkdirs() }
+            val instrFile = File(cfgDir, "FREECODE_INSTRUCTIONS.md")
+            val trimmed = content.trim()
+            if (trimmed.isEmpty()) {
+                if (instrFile.exists()) instrFile.delete()
+            } else {
+                instrFile.writeText(content + if (content.endsWith("\n")) "" else "\n")
+            }
+            val cfgFile = File(cfgDir, "opencode.json")
+            val root = if (cfgFile.exists()) {
+                runCatching { JSONObject(cfgFile.readText()) }.getOrElse { JSONObject() }
+            } else {
+                JSONObject()
+            }
+            val instrArr = root.optJSONArray("instructions") ?: JSONArray()
+            val nextArr = JSONArray()
+            val targetPath = instrFile.absolutePath
+            for (i in 0 until instrArr.length()) {
+                val p = instrArr.optString(i)
+                if (p.isNotBlank() && p != targetPath) nextArr.put(p)
+            }
+            if (trimmed.isNotEmpty()) {
+                nextArr.put(targetPath)
+            }
+            root.put("instructions", nextArr)
+            cfgFile.writeText(root.toString(2) + "\n")
+            JSONObject().apply {
+                put("ok", true)
+                put("path", targetPath)
+                put("active", trimmed.isNotEmpty())
+            }.toString()
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ok", false)
+                put("error", err.message ?: "Failed to save global instructions")
+            }.toString()
+        }
+    }
+
+    @JavascriptInterface
     fun readLocalFileText(filePath: String): String {
         return runCatching {
             val trimmed = filePath.trim()

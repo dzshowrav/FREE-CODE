@@ -11,6 +11,7 @@ import { AttachmentSheet } from "../components/AttachmentSheet";
 import { FormPromptDialog } from "../components/FormPromptDialog";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
+import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { ArtifactPanel } from "../components/ArtifactPanel";
 import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
@@ -574,6 +575,101 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       />,
     );
     expect(screen.getByText("Provider key required for compaction")).toBeInTheDocument();
+  });
+
+  it("renders WorkspaceHubModal Tools tab with full live registered tools list", () => {
+    render(
+      <WorkspaceHubModal
+        open
+        initialTab="tools"
+        onClose={vi.fn()}
+        tools={[
+          { name: "read", description: "Read a file or directory", parameters: { path: "string" } },
+          { name: "shell", description: "Run shell commands in workspace", parameters: { command: "string" } },
+        ]}
+        mcpServers={[]}
+        mcpResources={{ resources: [], templates: [] }}
+        skills={[]}
+        plugins={[]}
+        agents={[]}
+        activeAgentId="build"
+        onRefresh={vi.fn()}
+        onAddMcp={vi.fn().mockResolvedValue(undefined)}
+        onToggleMcp={vi.fn().mockResolvedValue(undefined)}
+        onRemoveMcp={vi.fn().mockResolvedValue(undefined)}
+        onRunSkill={vi.fn().mockResolvedValue(undefined)}
+        onCheckPluginUpdates={vi.fn().mockResolvedValue(undefined)}
+        onUpdatePlugins={vi.fn().mockResolvedValue(undefined)}
+        onAddPluginPackage={vi.fn().mockResolvedValue(undefined)}
+        onSelectAgent={vi.fn().mockResolvedValue(undefined)}
+        onMentionAgent={vi.fn()}
+      />,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("read")).toBeInTheDocument();
+    expect(screen.getByText("shell")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("read"));
+    expect(screen.getByText(/"path": "string"/)).toBeInTheDocument();
+  });
+
+  it("supports SystemInstructionsModal presets and inline user message Edit CRUD", () => {
+    const onUpsert = vi.fn();
+    const onEdit = vi.fn();
+    render(
+      <>
+        <SystemInstructionsModal
+          open
+          onClose={vi.fn()}
+          presets={[{ id: "p1", title: "Concise", content: "Be concise.", updatedAt: 100 }]}
+          activePresetId="p1"
+          onSelectPreset={vi.fn()}
+          onUpsertPreset={onUpsert}
+          onDeletePreset={vi.fn()}
+        />
+        <ChatThread
+          messages={[
+            { id: "usr_1", type: "user", text: "Original prompt", time: { created: 1000 } },
+          ]}
+          loading={false}
+          running={false}
+          activeModelLabel="anthropic/claude-sonnet-4"
+          activeAgentId="build"
+          agents={[]}
+          availableVariants={[]}
+          onSelectVariant={vi.fn()}
+          onCycleAgent={vi.fn()}
+          contextUsed={0}
+          contextLimit={128000}
+          sessionTokens={{ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+          sessionCost={0}
+          activeSubagents={[]}
+          serverCommands={[]}
+          skills={[]}
+          attachments={[]}
+          onRemoveAttachment={vi.fn()}
+          onAttachFile={vi.fn()}
+          onSend={vi.fn()}
+          onRunSlashCommand={vi.fn()}
+          onInterrupt={vi.fn()}
+          onOpenDiffPanel={vi.fn()}
+          onOpenModelPicker={vi.fn()}
+          onOpenContextModal={vi.fn()}
+          onOpenHub={vi.fn()}
+          onOpenSubagent={vi.fn()}
+          onOpenCodeAsArtifact={vi.fn()}
+          onForkAtMessage={vi.fn()}
+          onRevertToMessage={vi.fn()}
+          onEditUserMessage={onEdit}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByDisplayValue("Concise")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    const editBox = screen.getByLabelText("Edit message");
+    fireEvent.change(editBox, { target: { value: "Updated prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save & resend" }));
+    expect(onEdit).toHaveBeenCalledWith("usr_1", "Updated prompt");
   });
 
   it("queries session messages with limit <= 200 matching opencode schema", async () => {

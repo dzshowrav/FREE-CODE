@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle, HardDrive, ShieldCheck, Layers, BookOpen, Plug, Bot } from "lucide-react";
+import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle, HardDrive, ShieldCheck, Layers, BookOpen, Plug, Bot, ScrollText, ChevronRight } from "lucide-react";
 import type {
   IntegrationInfo,
   ModelInfo,
@@ -34,7 +34,9 @@ interface SettingsScreenProps {
   onDeleteProviderKey: (providerId: string) => void;
   logs: string[];
   onRefreshData: () => void;
-  onOpenHub?: (tab: "mcp" | "skills" | "plugins" | "agents") => void;
+  onOpenInstructions?: () => void;
+  activeInstructionTitle?: string;
+  onOpenHub?: (tab: "tools" | "mcp" | "skills" | "plugins" | "agents") => void;
   mcpCount?: number;
   skillCount?: number;
   pluginCount?: number;
@@ -63,6 +65,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onDeleteProviderKey,
   logs,
   onRefreshData,
+  onOpenInstructions,
+  activeInstructionTitle,
   onOpenHub,
   mcpCount = 0,
   skillCount = 0,
@@ -195,6 +199,32 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </pre>
             )}
           </div>
+        )}
+
+        {/* Global System Instructions Card */}
+        {onOpenInstructions && (
+          <button
+            type="button"
+            onClick={onOpenInstructions}
+            className="fc-focus-ring w-full rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 flex items-center justify-between gap-3 text-left hover:border-[var(--fc-accent)]/40 hover:bg-[var(--fc-bg-hover)]"
+          >
+            <div className="min-w-0 flex items-start gap-3">
+              <span className="w-8 h-8 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] flex items-center justify-center shrink-0 mt-0.5">
+                <ScrollText className="w-4 h-4 text-[var(--fc-accent)]" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[14.5px] font-semibold text-[var(--fc-text-primary)]">
+                  System instructions
+                </div>
+                <div className="text-[12.5px] text-[var(--fc-text-muted)] truncate">
+                  {activeInstructionTitle
+                    ? `Active: ${activeInstructionTitle}`
+                    : "Optional tone and style instructions for the model"}
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[var(--fc-text-muted)] shrink-0" />
+          </button>
         )}
 
         {/* Active Model Selection */}

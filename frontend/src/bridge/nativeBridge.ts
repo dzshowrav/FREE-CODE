@@ -28,6 +28,8 @@ interface NativeInterface {
   listLocalDirectory?(dirPath: string): string;
   resolveLocalPathAttachment?(inputPath: string): string;
   readLocalFileText?(filePath: string): string;
+  copyIntoWorkspace?(sourcePath: string): string;
+  saveGlobalInstructions?(content: string): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -203,6 +205,30 @@ export const nativeBridge = {
       return parsed.ok && typeof parsed.content === "string" ? parsed.content : null;
     } catch {
       return null;
+    }
+  },
+
+  copyIntoWorkspace(sourcePath: string): { ok: boolean; path?: string; attachment?: PickedAttachment; error?: string } {
+    const raw = getNative()?.copyIntoWorkspace?.(sourcePath);
+    if (!raw) {
+      return { ok: false, error: "Workspace copy requires the Android native bridge" };
+    }
+    try {
+      return JSON.parse(raw) as { ok: boolean; path?: string; attachment?: PickedAttachment; error?: string };
+    } catch {
+      return { ok: false, error: "Invalid bridge response" };
+    }
+  },
+
+  saveGlobalInstructions(content: string): { ok: boolean; path?: string; active?: boolean; error?: string } {
+    const raw = getNative()?.saveGlobalInstructions?.(content);
+    if (!raw) {
+      return { ok: true, active: content.trim().length > 0 };
+    }
+    try {
+      return JSON.parse(raw) as { ok: boolean; path?: string; active?: boolean; error?: string };
+    } catch {
+      return { ok: false, error: "Invalid bridge response" };
     }
   },
 };

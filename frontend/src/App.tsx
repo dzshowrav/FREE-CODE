@@ -4,7 +4,6 @@ import {
   FolderGit2,
   Layers,
   Menu,
-  MessageSquare,
   PanelLeftOpen,
   Settings as SettingsIcon,
 } from "lucide-react";
@@ -52,7 +51,11 @@ import { FormPromptDialog } from "./components/FormPromptDialog";
 import { AttachmentSheet } from "./components/AttachmentSheet";
 import { ModelPickerSheet } from "./components/ModelPickerSheet";
 import { ContextUsageModal } from "./components/ContextUsageModal";
-import { WorkspaceHubModal, type HubTab } from "./components/WorkspaceHubModal";
+import { WorkspaceHubModal, type HubTab, type RegisteredToolInfo } from "./components/WorkspaceHubModal";
+import {
+  SystemInstructionsModal,
+  type SystemInstructionPreset,
+} from "./components/SystemInstructionsModal";
 import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
@@ -65,6 +68,8 @@ const STORAGE_SIDEBAR_COLLAPSED = "freecode:sidebarCollapsed";
 const STORAGE_THEME = "freecode:theme";
 const STORAGE_MOTION = "freecode:motion";
 const STORAGE_ACTIVE_MODEL = "freecode:activeModelRef";
+const STORAGE_INSTR_PRESETS = "freecode:instructionPresets";
+const STORAGE_INSTR_ACTIVE = "freecode:activeInstructionId";
 
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapState>(() => nativeBridge.getBootstrapState());
@@ -92,7 +97,20 @@ export const App: React.FC = () => {
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
   const [contextModalOpen, setContextModalOpen] = useState(false);
   const [hubOpen, setHubOpen] = useState(false);
-  const [hubTab, setHubTab] = useState<HubTab>("mcp");
+  const [hubTab, setHubTab] = useState<HubTab>("tools");
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructionPresets, setInstructionPresets] = useState<SystemInstructionPreset[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_INSTR_PRESETS);
+      return raw ? (JSON.parse(raw) as SystemInstructionPreset[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeInstructionId, setActiveInstructionId] = useState<string | null>(() =>
+    localStorage.getItem(STORAGE_INSTR_ACTIVE),
+  );
+  const [registeredTools, setRegisteredTools] = useState<RegisteredToolInfo[]>([]);
   const [storageStatus, setStorageStatus] = useState<StorageStatusInfo>(() => nativeBridge.getStorageStatus());
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -189,8 +207,47 @@ export const App: React.FC = () => {
     }
   }, [activeSessionId]);
 
+  const activeInstruction = useMemo(
+    () => instructionPresets.find((p) => p.id === activeInstructionId) ?? null,
+    [instructionPresets, activeInstructionId],
+  );
+
+  const syncGlobalInstructions = useCallback(
+    (content: string) => {
+      nativeBridge.saveGlobalInstructions(content);
+      const home = storageStatus.homeDir;
+      if (home) {
+        void opencodeClient
+          .writeFileText(`${home}/.config/opencode/FREECODE_INSTRUCTIONS.md`, content.trim() ? `${content}\n` : "")
+          .catch(() => {});
+      }
+    },
+    [storageStatus.homeDir],
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_INSTR_PRESETS, JSON.stringify(instructionPresets));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [instructionPresets]);
+
+  useEffect(() => {
+    if (activeInstructionId) {
+      localStorage.setItem(STORAGE_INSTR_ACTIVE, activeInstructionId);
+    } else {
+      localStorage.removeItem(STORAGE_INSTR_ACTIVE);
+    }
+    syncGlobalInstructions(activeInstruction?.content ?? "");
+  }, [activeInstructionId, activeInstruction?.content, syncGlobalInstructions]);
+
   useEffect(() => {
     window.__freeCodeHandleBack = () => {
+      if (instructionsOpen) {
+        setInstructionsOpen(false);
+        return true;
+      }
       if (hubOpen) {
         setHubOpen(false);
         return true;
@@ -226,6 +283,7 @@ export const App: React.FC = () => {
       return false;
     };
   }, [
+    instructionsOpen,
     hubOpen,
     contextModalOpen,
     paletteOpen,
@@ -455,7 +513,8 @@ export const App: React.FC = () => {
   );
 
   const loadCapabilities = useCallback(async () => {
-    const [agList, cmdList, skList, mcpList, mcpRes, plList, limits] = await Promise.all([
+    const sid = activeSessionRef.current;
+    const [agList, cmdList, skList, mcpList, mcpRes, plList, limits, toolList] = await Promise.all([
       opencodeClient.listAgents().catch(() => [] as AgentInfo[]),
       opencodeClient.listCommands().catch(() => [] as CommandInfo[]),
       opencodeClient.listSkills().catch(() => [] as SkillInfo[]),
@@ -463,6 +522,9 @@ export const App: React.FC = () => {
       opencodeClient.listMcpResources().catch(() => ({ resources: [], templates: [] })),
       opencodeClient.listPlugins().catch(() => [] as PluginInfo[]),
       opencodeClient.getUsageLimits().catch(() => null),
+      sid
+        ? opencodeClient.getSessionContextTools(sid).catch(() => [] as RegisteredToolInfo[])
+        : Promise.resolve([] as RegisteredToolInfo[]),
     ]);
     setAgents(agList);
     setServerCommands(cmdList);
@@ -471,6 +533,7 @@ export const App: React.FC = () => {
     setMcpResources(mcpRes);
     setPlugins(plList);
     if (limits) setUsageLimits(limits);
+    if (toolList.length > 0) setRegisteredTools(toolList);
     void syncMcpJsonConfigs(mcpList, false);
   }, [syncMcpJsonConfigs]);
 
@@ -1061,6 +1124,16 @@ export const App: React.FC = () => {
       }));
       setAttachments([]);
 
+      // Always include explicit readable absolute paths in prompt text so even text-only models
+      // immediately see attached files & folders (including paths outside workspace).
+      const attachmentContext =
+        pendingAttachments.length > 0
+          ? `\n\n[Attached files & folders — accessible via read/glob/grep/shell tools]\n${pendingAttachments
+              .map((a) => `- ${a.kind}: ${a.path || a.uri} (${a.name})`)
+              .join("\n")}`
+          : "";
+      const promptTextToSend = `${text}${attachmentContext}`;
+
       // Extract @agent mentions matching known agents
       const agentMentions: Array<{ name: string; mention?: { start: number; end: number; text: string } }> = [];
       for (const m of text.matchAll(/(?:^|\s)(@([a-zA-Z0-9_-]+))/g)) {
@@ -1087,7 +1160,7 @@ export const App: React.FC = () => {
 
       await opencodeClient.sendPrompt(
         sid,
-        text,
+        promptTextToSend,
         filesToSend,
         agentMentions.length > 0 ? { agents: agentMentions } : undefined,
       );
@@ -1103,6 +1176,22 @@ export const App: React.FC = () => {
         });
       }
       pushToast(`Prompt failed: ${(err as Error).message}`, "danger");
+    }
+  };
+
+  const handleEditUserMessage = async (msgId: string, newText: string) => {
+    if (!activeSessionId || !newText.trim()) return;
+    try {
+      await opencodeClient.stageSessionRevert(activeSessionId, msgId, true);
+      await opencodeClient.commitSessionRevert(activeSessionId).catch(() => {});
+      const [refreshedSessions] = await Promise.all([
+        opencodeClient.listSessions().catch(() => sessions),
+        loadSessionMessages(activeSessionId),
+      ]);
+      setSessions(refreshedSessions);
+      await handleSend(newText.trim());
+    } catch (err) {
+      pushToast(`Edit failed: ${(err as Error).message}`, "danger");
     }
   };
 
@@ -1524,6 +1613,23 @@ export const App: React.FC = () => {
         onNewSession={() => void handleNewSession()}
         onDeleteSession={(id) => void handleDeleteSession(id)}
         onRenameSession={(id, title) => void handleRenameSession(id, title)}
+        activeInstructionTitle={activeInstruction?.title}
+        onOpenInstructions={() => setInstructionsOpen(true)}
+        onOpenToolsHub={() => {
+          void loadCapabilities();
+          setHubTab("tools");
+          setHubOpen(true);
+        }}
+        onOpenFiles={() => {
+          setActiveTab("chat");
+          setArtifactOpen(true);
+          void loadWorkspaceArtifacts(activeSessionId);
+        }}
+        onOpenSettings={() => {
+          setArtifactOpen(false);
+          setActiveTab("settings");
+          void refreshMetadata();
+        }}
       />
 
       {/* Main Content Area */}
@@ -1697,6 +1803,7 @@ export const App: React.FC = () => {
                 }}
                 onOpenHub={() => {
                   void loadCapabilities();
+                  setHubTab("tools");
                   setHubOpen(true);
                 }}
                 onOpenSubagent={(sid) => void handleSelectSession(sid)}
@@ -1716,19 +1823,24 @@ export const App: React.FC = () => {
                   if (!activeSessionId) return;
                   void opencodeClient
                     .stageSessionRevert(activeSessionId, msgId, true)
-                    .then(() => {
-                      void loadSessionMessages(activeSessionId);
+                    .then(async () => {
+                      const updated = await opencodeClient.listSessions().catch(() => sessions);
+                      setSessions(updated);
+                      await loadSessionMessages(activeSessionId);
                       pushToast("Reverted turn & staged changes", "caution");
                     })
                     .catch((e) => pushToast(`Undo failed: ${(e as Error).message}`, "danger"));
                 }}
+                onEditUserMessage={(msgId, newText) => void handleEditUserMessage(msgId, newText)}
                 isReverted={Boolean(activeSession?.revert)}
                 onUndoRevert={() => {
                   if (!activeSessionId) return;
                   void opencodeClient
                     .clearSessionRevert(activeSessionId)
-                    .then(() => {
-                      void loadSessionMessages(activeSessionId);
+                    .then(async () => {
+                      const updated = await opencodeClient.listSessions().catch(() => sessions);
+                      setSessions(updated);
+                      await loadSessionMessages(activeSessionId);
                       pushToast("Restored reverted turn", "success");
                     })
                     .catch((e) => pushToast(`Redo failed: ${(e as Error).message}`, "danger"));
@@ -1776,6 +1888,8 @@ export const App: React.FC = () => {
                 }}
                 logs={logs}
                 onRefreshData={() => void refreshMetadata(true)}
+                onOpenInstructions={() => setInstructionsOpen(true)}
+                activeInstructionTitle={activeInstruction?.title}
                 onOpenHub={(tab) => {
                   void loadCapabilities();
                   setHubTab(tab);
@@ -1854,46 +1968,6 @@ export const App: React.FC = () => {
             onRefresh={() => void loadWorkspaceArtifacts(activeSessionId)}
           />
         </div>
-
-        {/* One-handed Bottom Navigation on phone */}
-        <nav
-          aria-label="Primary navigation"
-          style={{ paddingBottom: "var(--fc-safe-bottom)" }}
-          className="md:hidden shrink-0 grid grid-cols-3 border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)]"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab("chat")}
-            className={`fc-tap-target fc-focus-ring flex flex-col items-center justify-center py-1.5 text-[11px] font-medium ${
-              activeTab === "chat" ? "text-[var(--fc-accent)]" : "text-[var(--fc-text-secondary)]"
-            }`}
-          >
-            <MessageSquare className="w-5 h-5 mb-0.5" />
-            <span>Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDrawerOpenMobile(true)}
-            className="fc-tap-target fc-focus-ring flex flex-col items-center justify-center py-1.5 text-[11px] font-medium text-[var(--fc-text-secondary)]"
-          >
-            <Menu className="w-5 h-5 mb-0.5" />
-            <span>Sessions</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setArtifactOpen(false);
-              setActiveTab("settings");
-              void refreshMetadata();
-            }}
-            className={`fc-tap-target fc-focus-ring flex flex-col items-center justify-center py-1.5 text-[11px] font-medium ${
-              activeTab === "settings" ? "text-[var(--fc-accent)]" : "text-[var(--fc-text-secondary)]"
-            }`}
-          >
-            <SettingsIcon className="w-5 h-5 mb-0.5" />
-            <span>Settings</span>
-          </button>
-        </nav>
       </div>
 
       {/* Custom Permission Gate Modal */}
@@ -1979,6 +2053,7 @@ export const App: React.FC = () => {
         open={hubOpen}
         initialTab={hubTab}
         onClose={() => setHubOpen(false)}
+        tools={registeredTools}
         mcpServers={mcpServers}
         mcpResources={mcpResources}
         skills={skills}
@@ -2049,6 +2124,26 @@ export const App: React.FC = () => {
         onMentionAgent={(name) => {
           setActiveTab("chat");
           setExternalDraftInsert(`@${name}`);
+        }}
+      />
+
+      {/* Global System Instructions Modal */}
+      <SystemInstructionsModal
+        open={instructionsOpen}
+        onClose={() => setInstructionsOpen(false)}
+        presets={instructionPresets}
+        activePresetId={activeInstructionId}
+        onSelectPreset={setActiveInstructionId}
+        onUpsertPreset={(preset) => {
+          setInstructionPresets((prev) => {
+            const exists = prev.some((p) => p.id === preset.id);
+            return exists ? prev.map((p) => (p.id === preset.id ? preset : p)) : [preset, ...prev];
+          });
+        }}
+        onDeletePreset={(id) => {
+          setInstructionPresets((prev) => prev.filter((p) => p.id !== id));
+          if (activeInstructionId === id) setActiveInstructionId(null);
+          pushToast("Deleted instruction preset");
         }}
       />
 

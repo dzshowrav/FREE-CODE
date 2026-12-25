@@ -296,6 +296,42 @@ export class OpencodeApiClient {
     }
   }
 
+  async getSessionContextTools(
+    sessionId: string,
+  ): Promise<Array<{ name: string; description?: string; parameters?: unknown }>> {
+    try {
+      const res = await this.request<{
+        data?: {
+          parts?: Array<{ slot?: string; text?: string }>;
+        };
+      }>(
+        `/api/experimental/session/${encodeURIComponent(sessionId)}/context/raw?includePrompt=true`,
+        {},
+        true,
+      );
+      const toolsPart = res.data?.parts?.find((p) => p.slot === "tools" && typeof p.text === "string");
+      if (!toolsPart?.text) return [];
+      const parsed = JSON.parse(toolsPart.text) as Array<Record<string, unknown>>;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((t) => {
+          const fn = typeof t.function === "object" && t.function !== null ? (t.function as Record<string, unknown>) : t;
+          const name = typeof fn.name === "string" ? fn.name : typeof t.name === "string" ? t.name : "";
+          const description =
+            typeof fn.description === "string"
+              ? fn.description
+              : typeof t.description === "string"
+                ? t.description
+                : undefined;
+          const parameters = fn.parameters ?? fn.input_schema ?? fn.inputSchema ?? t.parameters;
+          return name ? { name, description, parameters } : null;
+        })
+        .filter((x): x is { name: string; description?: string; parameters?: unknown } => x !== null);
+    } catch {
+      return [];
+    }
+  }
+
   async getUsageLimits(): Promise<UsageLimitsInfo | null> {
     try {
       const res = await this.request<{ data: UsageLimitsInfo | null }>(
