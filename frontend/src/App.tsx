@@ -62,6 +62,7 @@ import { SecurityCredentialsModal } from "./components/SecurityCredentialsModal"
 import { DevToolsModal } from "./components/DevToolsModal";
 import { StudioMediaModal } from "./components/StudioMediaModal";
 import { RemoteSyncModal } from "./components/RemoteSyncModal";
+import { ConfirmActionModal } from "./components/ui/ConfirmActionModal";
 import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
@@ -117,6 +118,19 @@ export const App: React.FC = () => {
   const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: "delete"; messageId: string; role: "user" | "assistant" }
+    | { kind: "undo"; messageId: string }
+    | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [liveStreamStats, setLiveStreamStats] = useState<{
+    estimatedOutputTokens: number;
+    tokensPerSec: number;
+  }>({ estimatedOutputTokens: 0, tokensPerSec: 0 });
+  const streamCharsRef = useRef(0);
+  const streamStartMsRef = useRef(0);
+  const streamRafRef = useRef<number | null>(null);
   const [instructionPresets, setInstructionPresets] = useState<SystemInstructionPreset[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_INSTR_PRESETS);
@@ -266,6 +280,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     window.__freeCodeHandleBack = () => {
+      if (confirmAction) {
+        setConfirmAction(null);
+        return true;
+      }
       if (remoteOpen) {
         setRemoteOpen(false);
         return true;
@@ -329,6 +347,7 @@ export const App: React.FC = () => {
       return false;
     };
   }, [
+    confirmAction,
     remoteOpen,
     studioOpen,
     devToolsOpen,
@@ -987,6 +1006,9 @@ export const App: React.FC = () => {
 
       if (evType === "session.execution.started") {
         setRunningSessions((prev) => new Set(prev).add(sid));
+        streamCharsRef.current = 0;
+        streamStartMsRef.current = Date.now();
+        setLiveStreamStats({ estimatedOutputTokens: 0, tokensPerSec: 0 });
         return;
       }
 
@@ -996,6 +1018,11 @@ export const App: React.FC = () => {
         evType === "session.execution.interrupted" ||
         evType === "session.idle"
       ) {
+        if (sid === activeSessionRef.current) {
+          streamCharsRef.current = 0;
+          streamStartMsRef.current = 0;
+          setLiveStreamStats({ estimatedOutputTokens: 0, tokensPerSec: 0 });
+        }
         setRunningSessions((prev) => {
           const next = new Set(prev);
           next.delete(sid);
@@ -1048,6 +1075,21 @@ export const App: React.FC = () => {
       } else if (evType === "session.text.delta") {
         const msgId = ev.data.assistantMessageID as string;
         const delta = (ev.data.delta as string) ?? "";
+        if (sid === activeSessionRef.current && delta.length > 0) {
+          if (!streamStartMsRef.current) streamStartMsRef.current = Date.now();
+          streamCharsRef.current += delta.length;
+          if (streamRafRef.current === null) {
+            streamRafRef.current = window.setTimeout(() => {
+              streamRafRef.current = null;
+              const est = Math.ceil(streamCharsRef.current / 4);
+              const elapsedSec = Math.max(0.25, (Date.now() - streamStartMsRef.current) / 1000);
+              setLiveStreamStats({
+                estimatedOutputTokens: est,
+                tokensPerSec: Math.round(est / elapsedSec),
+              });
+            }, 100);
+          }
+        }
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== msgId || m.type !== "assistant") return m;
@@ -1064,6 +1106,21 @@ export const App: React.FC = () => {
       } else if (evType === "session.reasoning.delta") {
         const msgId = ev.data.assistantMessageID as string;
         const delta = (ev.data.delta as string) ?? "";
+        if (sid === activeSessionRef.current && delta.length > 0) {
+          if (!streamStartMsRef.current) streamStartMsRef.current = Date.now();
+          streamCharsRef.current += delta.length;
+          if (streamRafRef.current === null) {
+            streamRafRef.current = window.setTimeout(() => {
+              streamRafRef.current = null;
+              const est = Math.ceil(streamCharsRef.current / 4);
+              const elapsedSec = Math.max(0.25, (Date.now() - streamStartMsRef.current) / 1000);
+              setLiveStreamStats({
+                estimatedOutputTokens: est,
+                tokensPerSec: Math.round(est / elapsedSec),
+              });
+            }, 100);
+          }
+        }
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== msgId || m.type !== "assistant") return m;
@@ -1467,9 +1524,7 @@ export const App: React.FC = () => {
           if (!activeSessionId || messages.length === 0) return;
           const lastUser = [...messages].reverse().find((m) => m.type === "user");
           const targetId = lastUser?.id || messages[messages.length - 1].id;
-          await opencodeClient.stageSessionRevert(activeSessionId, targetId, true);
-          await loadSessionMessages(activeSessionId);
-          pushToast("Reverted last turn", "caution");
+          setConfirmAction({ kind: "undo", messageId: targetId });
           return;
         }
         case "redo": {
@@ -2027,16 +2082,13 @@ export const App: React.FC = () => {
                 }}
                 onRevertToMessage={(msgId) => {
                   if (!activeSessionId) return;
-                  void opencodeClient
-                    .stageSessionRevert(activeSessionId, msgId, true)
-                    .then(async () => {
-                      const updated = await opencodeClient.listSessions().catch(() => sessions);
-                      setSessions(updated);
-                      await loadSessionMessages(activeSessionId);
-                      pushToast("Reverted turn & staged changes", "caution");
-                    })
-                    .catch((e) => pushToast(`Undo failed: ${(e as Error).message}`, "danger"));
+                  setConfirmAction({ kind: "undo", messageId: msgId });
                 }}
+                onDeleteMessage={(msgId, role) => {
+                  if (!activeSessionId) return;
+                  setConfirmAction({ kind: "delete", messageId: msgId, role });
+                }}
+                liveStreamStats={liveStreamStats}
                 onEditUserMessage={(msgId, newText) => void handleEditUserMessage(msgId, newText)}
                 isReverted={Boolean(activeSession?.revert)}
                 onUndoRevert={() => {
@@ -2404,6 +2456,84 @@ export const App: React.FC = () => {
         activeSessionId={activeSessionId}
         onClose={() => setRemoteOpen(false)}
         onToast={pushToast}
+      />
+
+      <ConfirmActionModal
+        open={confirmAction !== null}
+        busy={confirmBusy}
+        tone={confirmAction?.kind === "delete" ? "danger" : "caution"}
+        title={confirmAction?.kind === "delete" ? "Delete message?" : "Undo from this message?"}
+        description={
+          confirmAction?.kind === "delete"
+            ? `Permanently delete this ${confirmAction.role === "user" ? "user message" : "AI response"} from the session? This cannot be undone.`
+            : "Undo now permanently removes this turn and subsequent messages immediately. Or choose 'Undo (keep Redo)' to stage it with the restore banner."
+        }
+        primaryLabel={confirmAction?.kind === "delete" ? "Delete permanently" : "Undo now"}
+        primaryTone={confirmAction?.kind === "delete" ? "danger" : "caution"}
+        secondaryLabel={confirmAction?.kind === "undo" ? "Undo (keep Redo)" : undefined}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onPrimary={() => {
+          if (!confirmAction || !activeSessionId) return;
+          setConfirmBusy(true);
+          if (confirmAction.kind === "delete") {
+            const target = confirmAction.messageId;
+            void opencodeClient
+              .deleteSessionMessage(activeSessionId, target)
+              .then(async () => {
+                setMessages((prev) => prev.filter((m) => m.id !== target));
+                const [updated] = await Promise.all([
+                  opencodeClient.listSessions().catch(() => sessions),
+                  opencodeClient
+                    .getSessionContextUsage(activeSessionId)
+                    .then((u) => setContextUsage(u))
+                    .catch(() => {}),
+                ]);
+                setSessions(updated);
+                pushToast("Message deleted", "success");
+              })
+              .catch((e) => pushToast(`Delete failed: ${(e as Error).message}`, "danger"))
+              .finally(() => {
+                setConfirmBusy(false);
+                setConfirmAction(null);
+              });
+          } else {
+            const target = confirmAction.messageId;
+            void opencodeClient
+              .stageSessionRevert(activeSessionId, target, true)
+              .then(() => opencodeClient.commitSessionRevert(activeSessionId))
+              .then(async () => {
+                const updated = await opencodeClient.listSessions().catch(() => sessions);
+                setSessions(updated);
+                await loadSessionMessages(activeSessionId);
+                pushToast("Turn undone immediately", "caution");
+              })
+              .catch((e) => pushToast(`Undo failed: ${(e as Error).message}`, "danger"))
+              .finally(() => {
+                setConfirmBusy(false);
+                setConfirmAction(null);
+              });
+          }
+        }}
+        onSecondary={() => {
+          if (!confirmAction || confirmAction.kind !== "undo" || !activeSessionId) return;
+          setConfirmBusy(true);
+          const target = confirmAction.messageId;
+          void opencodeClient
+            .stageSessionRevert(activeSessionId, target, true)
+            .then(async () => {
+              const updated = await opencodeClient.listSessions().catch(() => sessions);
+              setSessions(updated);
+              await loadSessionMessages(activeSessionId);
+              pushToast("Reverted turn staged — Redo available", "caution");
+            })
+            .catch((e) => pushToast(`Undo failed: ${(e as Error).message}`, "danger"))
+            .finally(() => {
+              setConfirmBusy(false);
+              setConfirmAction(null);
+            });
+        }}
       />
 
       {/* Command Palette */}

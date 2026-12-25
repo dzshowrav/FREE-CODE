@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { start } from "../../opencode/packages/server/src/process"
+import { findFreePort, startExtensionGateway } from "./freecode-extensions"
 
 declare const __OPENCODE_PKG_VERSION__: string | undefined
 
@@ -63,6 +64,9 @@ const password =
 const main = Effect.gen(function* () {
   const global = yield* Global.Service
   const opencodeVersion = resolveOpencodeVersion()
+  const dbPath = join(global.data, "opencode.db")
+  const allowedOrigins = ["https://appassets.androidplatform.net"]
+  const internalPort = yield* Effect.promise(() => findFreePort(hostname))
   yield* start({
     app: {
       name: process.env.OPENCODE_CLIENT ?? "cli",
@@ -70,11 +74,11 @@ const main = Effect.gen(function* () {
       channel: process.env.OPENCODE_CHANNEL ?? "latest",
     },
     hostname,
-    port,
+    port: internalPort,
     password,
-    cors: ["https://appassets.androidplatform.net"],
+    cors: allowedOrigins,
     database: {
-      path: join(global.data, "opencode.db"),
+      path: dbPath,
     },
     models: {
       url: process.env.OPENCODE_MODELS_URL,
@@ -96,7 +100,14 @@ const main = Effect.gen(function* () {
       fff: false,
     },
   })
-  console.log(`server listening on http://${hostname}:${port}`)
+  startExtensionGateway({
+    hostname,
+    publicPort: port,
+    internalPort,
+    password,
+    dbPath,
+    allowedOrigins,
+  })
   return yield* Effect.never
 }).pipe(
   Effect.scoped,

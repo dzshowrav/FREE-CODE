@@ -54,30 +54,29 @@
 - [x] **Fix stale session 404 delete toast** (`App.tsx:1256-1275`):
   - When `DELETE /api/session/:id` returns `404` / `SessionNotFoundError`, gracefully remove from local `sessions` state, refresh `listSessions()`, and display `"Removed stale session"` instead of raw JSON.
 
-### Phase 2 — Conversation Thread CRUD, Instant Undo, Smart Auto-Scroll & Live Token HUD
-- [ ] **Bidirectional Single-Message Delete (User & AI responses)**:
-  - **Backend (`opencode-runtime/src/freecode-entry.ts` / SQLite session store proxy endpoint):** Add `DELETE /api/experimental/session/:sessionID/message/:messageID` (deletes message row + emits `session.message.content.updated` / `session.deleted` or new `session.message.deleted` SSE event so all connected clients stay 100% synced!).
-  - **API Client (`opencodeClient.ts`):** Add `deleteSessionMessage(sessionId, messageId)`.
-  - **Frontend (`ChatThread.tsx` + `App.tsx`):** Add custom `Delete` icon/button on BOTH user messages and AI responses, opening a custom **Caution Confirm Modal** (`ConfirmDeleteModal`, zero `window.confirm()`). On confirm, delete on backend, update live via SSE + state sync.
-- [ ] **Instant Undo with Custom Caution Confirmation (Keep Staged Redo Banner!)**:
-  - Clicking **Undo** on any user or AI message opens a custom **Caution Modal**:
-    - Primary destructive action: **"Undo now"** → calls `stageSessionRevert(sid, targetId, true)` **AND** immediately `commitSessionRevert(sid)` so the message/turn disappears immediately from backend & frontend!
-    - Secondary safe action: **"Undo (keep Redo option)"** → calls `stageSessionRevert(sid, targetId, true)` so the top `Reverted turn staged — send a new message or restore` + `Redo` button (`Screenshot_20261225-173520.jpg`) stays available!
+### Phase 2 — Conversation Thread CRUD, Instant Undo, Smart Auto-Scroll & Live Token HUD (COMPLETED)
+- [x] **Bidirectional Single-Message Delete (User & AI responses)**:
+  - **Backend (`opencode-runtime/src/freecode-entry.ts` / `freecode-extensions.ts`):** Added `DELETE /api/experimental/session/:sessionID/message/:messageID` via transparent loopback extension gateway using `node:sqlite` (`session_message` table + search-index trigger cleanup + Basic Auth!).
+  - **API Client (`opencodeClient.ts`):** Added `deleteSessionMessage(sessionId, messageId)`.
+  - **Frontend (`ChatThread.tsx` + `App.tsx`):** Added custom `Delete` button on BOTH user messages and AI responses, opening custom **Caution Confirm Modal** (`ConfirmActionModal`, zero `window.confirm()`). On confirm, deletes on backend and syncs messages, sessions & context usage live.
+- [x] **Instant Undo with Custom Caution Confirmation (Keep Staged Redo Banner!)**:
+  - Clicking **Undo** on any user or AI message opens custom **Caution Modal**:
+    - Primary destructive action: **"Undo now"** → calls `stageSessionRevert(sid, targetId, true)` **AND** immediately `commitSessionRevert(sid)` so the turn disappears immediately from backend & frontend!
+    - Secondary safe action: **"Undo (keep Redo)"** → calls `stageSessionRevert(sid, targetId, true)` so the top `Reverted turn staged — send a new message or restore` + `Redo` button (`Screenshot_20261225-173520.jpg`) stays available!
   - Fix backend/frontend sync so session list, context usage, diff panel, and message list all refresh immediately in both modes.
-- [ ] **Smart Auto-Scroll to Bottom + Floating Circular `↓` Button** (`ChatThread.tsx`, reference `Screenshot_20261225-190328.jpg`):
+- [x] **Smart Auto-Scroll to Bottom + Floating Circular `↓` Button** (`ChatThread.tsx`, reference `Screenshot_20261225-190328.jpg`):
   - Track `autoScrollRef` (default `true`), `isAtBottom` (`scrollHeight - scrollTop - clientHeight < 48`), and `isUserScrolling` (debounced `180ms` after scroll stops).
-  - While AI streams (`running` or any delta/tool update), auto-scroll smoothly/instantly to bottom **only when `autoScrollRef.current === true`**.
-  - On user touch drag (`onTouchStart` / `onWheel` / scroll-up beyond threshold): immediately set `autoScrollRef.current = false`.
+  - While AI streams (`running` or any delta/tool update), auto-scrolls to bottom **only when `autoScrollRef.current === true`**.
+  - On user touch drag / wheel up: immediately sets `autoScrollRef.current = false`.
   - Floating semi-transparent circular **`↓` Scroll-to-Bottom button**:
-    - Positioned bottom-right above the composer (warm translucent DZ Ember glass styling, `44dp` target).
-    - **Hidden** when at bottom.
-    - **Hidden** while actively dragging/scrolling (`isUserScrolling === true`).
-    - **Appears** when scroll stops and `!isAtBottom`.
-    - On tap: smoothly scrolls to very bottom, re-enables `autoScrollRef.current = true`, and hides itself!
-- [ ] **Real-Time Live Token Usage & Performance Indicator** (`App.tsx` + `ChatThread.tsx`):
-  - Track live streaming token estimate (`deltaChars / 4` updated via `requestAnimationFrame` / 100ms throttle) during `session.text.delta`, `session.reasoning.delta`, `session.tool.input.delta`, and `session.step.streamed`, PLUS live generation speed (`tok/s` from first-token timestamp).
-  - Reconcile immediately to exact server counts on `session.usage.recorded`, `session.usage.updated`, and `session.step.ended`.
-  - Keep bottom-right Token HUD pill live-ticking (`12.4k/128k · 10% · 42 tok/s · $0.012`) with zero stale lag!
+    - Hidden when at bottom.
+    - Hidden while actively dragging/scrolling (`isUserScrolling === true`).
+    - Appears when scroll stops and `!isAtBottom`.
+    - On tap: smoothly scrolls to bottom, re-enables `autoScrollRef.current = true`, hides itself!
+- [x] **Real-Time Live Token Usage & Performance Indicator** (`App.tsx` + `ChatThread.tsx`):
+  - Tracks live streaming token estimate (`deltaChars / 4` throttled at 100ms) during `session.text.delta` & `session.reasoning.delta`, plus live generation speed (`tok/s`).
+  - Reconciles immediately to exact server counts on step end / idle / usage update.
+  - Displays live-ticking HUD pill (`12.4k/128k · 10% · 42 tok/s · $0.012`)!
 
 ### Phase 3 — Prototype Shop-Shutter Sidebar, Sticky-Track Cards & Slide-Over Drawers
 - [ ] **Shop-Shutter Collapsible Footer Menu in Sidebar** (`SessionDrawer.tsx`, exact behavior from `/storage/emulated/0/Download/freecode-ui-prototype.html`):

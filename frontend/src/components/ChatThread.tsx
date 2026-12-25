@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowUp,
   Bot,
   Check,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Trash2,
   Undo2,
   X,
 } from "lucide-react";
@@ -67,7 +69,9 @@ interface ChatThreadProps {
   onOpenCodeAsArtifact: (code: string, lang: string) => void;
   onForkAtMessage: (messageId: string) => void;
   onRevertToMessage: (messageId: string) => void;
+  onDeleteMessage?: (messageId: string, role: "user" | "assistant") => void;
   onEditUserMessage?: (messageId: string, newText: string) => void;
+  liveStreamStats?: { estimatedOutputTokens: number; tokensPerSec: number };
   isReverted?: boolean;
   onUndoRevert?: () => void;
   externalDraftInsert?: string;
@@ -105,7 +109,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onOpenCodeAsArtifact,
   onForkAtMessage,
   onRevertToMessage,
+  onDeleteMessage,
   onEditUserMessage,
+  liveStreamStats,
   isReverted,
   onUndoRevert,
   externalDraftInsert,
@@ -121,7 +127,64 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     atIndex: number;
   }>({ mode: null, query: "", atIndex: 0 });
   const endRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoScrollRef = useRef(true);
+  const scrollStopTimerRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const [isAtBottom, setIsAtBottom] = useState(true);
+  const [isUserScrolling, setIsUserScrolling] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const checkAtBottom = (el: HTMLDivElement) =>
+    el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+
+  const handleThreadScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const atBottom = checkAtBottom(el);
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 4;
+    lastScrollTopRef.current = el.scrollTop;
+    setIsAtBottom(atBottom);
+    setIsUserScrolling(true);
+    if (scrolledUp && !atBottom) {
+      autoScrollRef.current = false;
+    } else if (atBottom) {
+      autoScrollRef.current = true;
+    }
+    if (scrollStopTimerRef.current !== null) {
+      window.clearTimeout(scrollStopTimerRef.current);
+    }
+    scrollStopTimerRef.current = window.setTimeout(() => {
+      setIsUserScrolling(false);
+    }, 180);
+  };
+
+  const handleUserScrollIntent = () => {
+    const el = scrollContainerRef.current;
+    if (el && !checkAtBottom(el)) {
+      autoScrollRef.current = false;
+    }
+  };
+
+  const scrollToBottomAndResume = () => {
+    autoScrollRef.current = true;
+    setIsAtBottom(true);
+    setIsUserScrolling(false);
+    const el = scrollContainerRef.current;
+    if (el && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      endRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (scrollStopTimerRef.current !== null) {
+        window.clearTimeout(scrollStopTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (externalDraftInsert) {
@@ -132,8 +195,15 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   }, [externalDraftInsert, onClearExternalDraftInsert]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, running]);
+    if (!autoScrollRef.current) return;
+    const el = scrollContainerRef.current;
+    if (el && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: running ? "auto" : "smooth" });
+    } else {
+      endRef.current?.scrollIntoView({ behavior: running ? "auto" : "smooth" });
+    }
+    setIsAtBottom(true);
+  }, [messages, running, liveStreamStats?.estimatedOutputTokens]);
 
   // Extract latest todos from any todowrite tool calls
   const latestTodos = useMemo<TodoItem[]>(() => {
@@ -238,7 +308,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     contextLimit > 0 ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0;
 
   return (
-    <div className="flex flex-col h-full min-h-0">
+    <div className="relative flex flex-col h-full min-h-0">
       <TaskChecklistBar
         todos={latestTodos}
         activeSubagents={activeSubagents}
@@ -261,7 +331,18 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         </div>
       )}
 
-      <div className="fc-scroll flex-1 px-4 py-4">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleThreadScroll}
+        onTouchStart={() => {
+          setIsUserScrolling(true);
+        }}
+        onTouchMove={handleUserScrollIntent}
+        onWheel={(e) => {
+          if (e.deltaY < 0) autoScrollRef.current = false;
+        }}
+        className="relative fc-scroll flex-1 overflow-y-auto overscroll-contain px-4 py-4"
+      >
         {loading ? (
           <ThreadSkeleton />
         ) : messages.length === 0 ? (
@@ -407,6 +488,17 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                             <span>Undo</span>
                           </button>
                         )}
+                        {onDeleteMessage && !msg.id.startsWith("local_") && (
+                          <button
+                            type="button"
+                            aria-label="Delete user message"
+                            onClick={() => onDeleteMessage(msg.id, "user")}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -501,7 +593,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     </div>
 
                     {/* Message Token / Cost / Actions Row */}
-                    {msg.time.completed && (
+                    {(!isTurnRunning || Boolean(msg.error)) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--fc-text-muted)]">
                         <div className="flex items-center gap-2 fc-mono">
                           {tokTotal > 0 && (
@@ -548,6 +640,17 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                             <Undo2 className="w-3 h-3" />
                             <span>Undo</span>
                           </button>
+                          {onDeleteMessage && !msg.id.startsWith("local_") && (
+                            <button
+                              type="button"
+                              aria-label="Delete response"
+                              onClick={() => onDeleteMessage(msg.id, "assistant")}
+                              className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--fc-bg-hover)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
@@ -629,6 +732,18 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           </div>
         )}
       </div>
+
+      {/* Semi-transparent floating Scroll-to-Bottom button */}
+      {!isAtBottom && !isUserScrolling && messages.length > 0 && (
+        <button
+          type="button"
+          aria-label="Scroll to bottom"
+          onClick={scrollToBottomAndResume}
+          className="fc-tap-target fc-focus-ring absolute right-4 bottom-[108px] z-20 inline-flex items-center justify-center w-11 h-11 rounded-full bg-[var(--fc-bg-surface)]/80 backdrop-blur-md border border-[var(--fc-border)] shadow-[var(--fc-shadow-md)] text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-surface)] transition-opacity duration-150"
+        >
+          <ArrowDown className="w-5 h-5" />
+        </button>
+      )}
 
       {/* Composer + Live Token HUD */}
       <div className="fc-composer-shell border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 pt-2 pb-2.5">
@@ -807,9 +922,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   }`}
                 />
                 <span className="text-[var(--fc-text-primary)]">
-                  {formatTokenCount(contextUsed)}/{formatTokenCount(contextLimit)}
+                  {formatTokenCount(contextUsed + (running ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0))}/
+                  {formatTokenCount(contextLimit)}
                 </span>
                 <span className="text-[var(--fc-text-muted)]">{pct}%</span>
+                {running && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
+                  <span className="text-[var(--fc-accent)]">{liveStreamStats!.tokensPerSec} tok/s</span>
+                )}
                 {sessionCost > 0 && (
                   <span className="text-[var(--fc-accent)]">${sessionCost.toFixed(3)}</span>
                 )}

@@ -5,6 +5,7 @@ import { PermissionDialog } from "../components/PermissionDialog";
 import { ToolCallCard } from "../components/ToolCallCard";
 import { SelectCombobox } from "../components/ui/SelectCombobox";
 import { CustomSwitch } from "../components/ui/CustomSwitch";
+import { ConfirmActionModal } from "../components/ui/ConfirmActionModal";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { ModelPickerSheet } from "../components/ModelPickerSheet";
 import { AttachmentSheet } from "../components/AttachmentSheet";
@@ -951,5 +952,94 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(listbox.className).toContain("overflow-y-auto");
     expect(listbox.className).toContain("min-h-0");
     expect(listbox.className).toContain("overscroll-contain");
+  });
+
+  it("supports Phase 2 Delete buttons (user & AI), ConfirmActionModal, live tok/s HUD, and deleteSessionMessage API", async () => {
+    const onDelete = vi.fn();
+    const onPrimary = vi.fn();
+    const onSecondary = vi.fn();
+    render(
+      <>
+        <ChatThread
+          messages={[
+            { id: "usr_p2", type: "user", text: "Hello", time: { created: 1000 } },
+            {
+              id: "ast_p2",
+              type: "assistant",
+              agent: "build",
+              model: { id: "m1", providerID: "p1" },
+              content: [{ type: "text", text: "Streaming reply" }],
+              time: { created: 1000, completed: 2000 },
+            },
+          ]}
+          loading={false}
+          running={true}
+          liveStreamStats={{ estimatedOutputTokens: 400, tokensPerSec: 42 }}
+          activeModelLabel="p1/m1"
+          activeAgentId="build"
+          agents={[]}
+          availableVariants={[]}
+          onSelectVariant={vi.fn()}
+          onCycleAgent={vi.fn()}
+          contextUsed={1000}
+          contextLimit={10000}
+          sessionTokens={{ input: 1000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+          sessionCost={0.01}
+          activeSubagents={[]}
+          serverCommands={[]}
+          skills={[]}
+          attachments={[]}
+          onRemoveAttachment={vi.fn()}
+          onAttachFile={vi.fn()}
+          onSend={vi.fn()}
+          onRunSlashCommand={vi.fn()}
+          onInterrupt={vi.fn()}
+          onOpenDiffPanel={vi.fn()}
+          onOpenModelPicker={vi.fn()}
+          onOpenContextModal={vi.fn()}
+          onOpenHub={vi.fn()}
+          onOpenSubagent={vi.fn()}
+          onOpenCodeAsArtifact={vi.fn()}
+          onForkAtMessage={vi.fn()}
+          onRevertToMessage={vi.fn()}
+          onDeleteMessage={onDelete}
+        />
+        <ConfirmActionModal
+          open
+          tone="caution"
+          title="Undo from this message?"
+          description="Choose instant undo or stage with Redo."
+          primaryLabel="Undo now"
+          primaryTone="caution"
+          secondaryLabel="Undo (keep Redo)"
+          onPrimary={onPrimary}
+          onSecondary={onSecondary}
+          onCancel={vi.fn()}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("42 tok/s")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete user message" }));
+    expect(onDelete).toHaveBeenCalledWith("usr_p2", "user");
+    fireEvent.click(screen.getByRole("button", { name: "Delete response" }));
+    expect(onDelete).toHaveBeenCalledWith("ast_p2", "assistant");
+    fireEvent.click(screen.getByRole("button", { name: "Undo now" }));
+    expect(onPrimary).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo (keep Redo)" }));
+    expect(onSecondary).toHaveBeenCalledTimes(1);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ deleted: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await opencodeClient.deleteSessionMessage("ses_1", "msg_1");
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      "/api/experimental/session/ses_1/message/msg_1",
+    );
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe("DELETE");
+    fetchSpy.mockRestore();
   });
 });

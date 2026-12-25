@@ -165,6 +165,13 @@ export class OpencodeApiClient {
     return res.data ?? [];
   }
 
+  async deleteSessionMessage(sessionId: string, messageId: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/message/${encodeURIComponent(messageId)}`,
+      { method: "DELETE" },
+    );
+  }
+
   async sendPrompt(
     sessionId: string,
     text: string,
