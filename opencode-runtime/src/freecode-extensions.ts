@@ -22,8 +22,59 @@ const TOOLS_FALLBACK_RE = /^\/api\/experimental\/tools\/?$/
 const CUSTOM_PROVIDER_LIST_RE = /^\/api\/experimental\/provider\/custom\/?$/
 const CUSTOM_PROVIDER_DISCOVER_RE = /^\/api\/experimental\/provider\/custom\/discover\/?$/
 const CUSTOM_PROVIDER_TEST_RE = /^\/api\/experimental\/provider\/custom\/test\/?$/
+const CUSTOM_PROVIDER_KEY_RE = /^\/api\/experimental\/provider\/custom\/key\/?$/
+const CUSTOM_PROVIDER_KEY_ITEM_RE = /^\/api\/experimental\/provider\/custom\/key\/([^/]+)\/?$/
 const CUSTOM_PROVIDER_ITEM_RE = /^\/api\/experimental\/provider\/custom\/([^/]+)\/?$/
 const NARAROUTER_SETUP_RE = /^\/api\/experimental\/nararouter\/setup\/?$/
+
+// In-memory live key cache synced from Android Keystore bridge (never persisted to disk or returned to clients)
+const runtimeKeys = new Map<string, string>()
+
+async function readCredentialKeyFromSqlite(dbPath: string, providerId: string): Promise<string | undefined> {
+  try {
+    const db = await openSqlite(dbPath)
+    try {
+      const row = db
+        .prepare(
+          "SELECT value FROM credential WHERE LOWER(integration_id) = ? ORDER BY COALESCE(active, 0) DESC, time_updated DESC LIMIT 1",
+        )
+        .get(providerId.toLowerCase())
+      if (!row || typeof row.value !== "string") return undefined
+      const parsed = JSON.parse(row.value) as Record<string, unknown>
+      const key =
+        typeof parsed.key === "string" && parsed.key.trim()
+          ? parsed.key.trim()
+          : typeof parsed.token === "string" && parsed.token.trim()
+            ? parsed.token.trim()
+            : typeof parsed.access === "string" && parsed.access.trim()
+              ? parsed.access.trim()
+              : undefined
+      return key
+    } finally {
+      db.close()
+    }
+  } catch {
+    return undefined
+  }
+}
+
+async function resolveGatewayApiKey(
+  dbPath: string,
+  providerId: string | undefined,
+  explicitKey: unknown,
+): Promise<string | undefined> {
+  if (typeof explicitKey === "string" && explicitKey.trim()) {
+    return explicitKey.trim()
+  }
+  const id = providerId ? normalizeProviderId(providerId) : ""
+  if (!id) return undefined
+  const mem = runtimeKeys.get(id)
+  if (mem && mem.trim()) return mem.trim()
+  const fromDb = await readCredentialKeyFromSqlite(dbPath, id)
+  if (fromDb) return fromDb
+  const envVal = process.env[providerEnvName(id)]
+  return envVal && envVal.trim() ? envVal.trim() : undefined
+}
 
 type CustomProtocol = "openai-chat" | "openai-responses" | "anthropic-messages"
 
@@ -524,6 +575,28 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       return sendJson(res, 200, { data: items })
     }
 
+    // 6b. POST / DELETE /api/experimental/provider/custom/key (live in-memory key sync from Keystore bridge)
+    if (method === "POST" && CUSTOM_PROVIDER_KEY_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const id = typeof body.id === "string" ? normalizeProviderId(body.id) : ""
+        const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : ""
+        if (!id || !apiKey) return sendJson(res, 400, { ok: false, error: "id and apiKey required" })
+        runtimeKeys.set(id, apiKey)
+        return sendJson(res, 200, { ok: true, id })
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message || "Key sync failed" })
+      }
+    }
+    const delKeyMatch = method === "DELETE" ? CUSTOM_PROVIDER_KEY_ITEM_RE.exec(urlPath) : null
+    if (delKeyMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const id = normalizeProviderId(decodeURIComponent(delKeyMatch[1]))
+      runtimeKeys.delete(id)
+      return sendJson(res, 200, { ok: true, id })
+    }
+
     // 7. POST /api/experimental/provider/custom/discover
     if (method === "POST" && CUSTOM_PROVIDER_DISCOVER_RE.test(urlPath)) {
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
@@ -537,11 +610,11 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           body.protocol === "openai-responses" || body.protocol === "anthropic-messages"
             ? body.protocol
             : "openai-chat"
-        const apiKey = typeof body.apiKey === "string" && body.apiKey.trim()
-          ? body.apiKey.trim()
-          : typeof body.id === "string" && body.id.trim()
-            ? process.env[providerEnvName(normalizeProviderId(body.id))]
-            : undefined
+        const apiKey = await resolveGatewayApiKey(
+          opts.dbPath,
+          typeof body.id === "string" ? body.id : undefined,
+          body.apiKey,
+        )
         const headers = typeof body.headers === "object" && body.headers !== null
           ? Object.fromEntries(
               Object.entries(body.headers as Record<string, unknown>)
@@ -578,11 +651,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         if (!baseURL || !/^https?:\/\//i.test(baseURL)) {
           return sendJson(res, 400, { ok: false, error: "Valid http(s) baseURL is required" })
         }
-        const apiKey = typeof body.apiKey === "string" && body.apiKey.trim()
-          ? body.apiKey.trim()
-          : providerId
-            ? process.env[providerEnvName(providerId)]
-            : undefined
+        const apiKey = await resolveGatewayApiKey(opts.dbPath, providerId || undefined, body.apiKey)
         const result = await fetchGatewayModels({ baseURL, protocol, apiKey })
         return sendJson(res, 200, {
           ok: result.ok,

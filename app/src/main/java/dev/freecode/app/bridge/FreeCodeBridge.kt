@@ -141,6 +141,7 @@ class FreeCodeBridge(
     fun saveProviderKey(providerId: String, apiKey: String): String {
         return runCatching {
             vault.saveProviderKey(providerId, apiKey)
+            syncLiveKeyToExtensionGateway(providerId, apiKey)
             val synced = syncKeyToLoopbackOpencode(providerId, apiKey)
             onEmitWebEvent(
                 "freecode:keystore-changed",
@@ -168,6 +169,7 @@ class FreeCodeBridge(
     fun deleteProviderKey(providerId: String): String {
         return runCatching {
             vault.deleteProviderKey(providerId)
+            removeLiveKeyFromExtensionGateway(providerId)
             val disconnected = removeCredentialsFromLoopbackOpencode(providerId)
             onEmitWebEvent(
                 "freecode:keystore-changed",
@@ -537,6 +539,51 @@ class FreeCodeBridge(
             }
         }.getOrElse {
             JSONObject().apply { put("ok", false) }.toString()
+        }
+    }
+
+    private fun syncLiveKeyToExtensionGateway(providerId: String, apiKey: String): Boolean {
+        val svc = serviceProvider() ?: return false
+        return try {
+            val cleanId = providerId.trim().lowercase()
+            val url = URL("${svc.getServerUrl()}/api/experimental/provider/custom/key")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 2000
+                readTimeout = 3000
+                setRequestProperty("Authorization", svc.getAuthHeader())
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = JSONObject().apply {
+                put("id", cleanId)
+                put("apiKey", apiKey.trim())
+            }.toString()
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun removeLiveKeyFromExtensionGateway(providerId: String): Boolean {
+        val svc = serviceProvider() ?: return false
+        return try {
+            val cleanId = providerId.trim().lowercase()
+            val url = URL("${svc.getServerUrl()}/api/experimental/provider/custom/key/${URLEncoder.encode(cleanId, "UTF-8")}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 2000
+                readTimeout = 3000
+                setRequestProperty("Authorization", svc.getAuthHeader())
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299
+        } catch (_: Throwable) {
+            false
         }
     }
 
