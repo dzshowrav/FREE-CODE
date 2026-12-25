@@ -1400,6 +1400,612 @@ export class OpencodeApiClient {
     );
   }
 
+  // ===== PHASE 4: Remaining Core Leftovers (Forms, Permissions, OAuth complete, Client MCP) =====
+  async listAllPendingForms(): Promise<PendingFormInfo[]> {
+    try {
+      const res = await this.request<{ data: PendingFormInfo[] }>("/api/form", {}, true);
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async createSessionForm(sessionId: string, payload: Record<string, unknown>): Promise<PendingFormInfo> {
+    const res = await this.request<{ data: PendingFormInfo }>(
+      `/api/session/${encodeURIComponent(sessionId)}/form`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return res.data;
+  }
+
+  async getSessionForm(sessionId: string, formId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}`,
+    );
+    return res.data;
+  }
+
+  async createSessionPermission(
+    sessionId: string,
+    payload: {
+      id?: string;
+      action: string;
+      resources: string[];
+      save?: string[];
+      metadata?: Record<string, unknown>;
+      source?: Record<string, unknown>;
+      agent?: string;
+    },
+  ): Promise<{ id: string; effect: string }> {
+    const res = await this.request<{ data: { id: string; effect: string } }>(
+      `/api/session/${encodeURIComponent(sessionId)}/permission`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return res.data;
+  }
+
+  async getSessionPermission(sessionId: string, requestId: string): Promise<PermissionRequest> {
+    const res = await this.request<{ data: PermissionRequest }>(
+      `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}`,
+    );
+    return res.data;
+  }
+
+  async completeIntegrationOAuth(integrationId: string, attemptId: string, code?: string): Promise<void> {
+    await this.request<void>(
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}/complete`,
+      { method: "POST", body: JSON.stringify(code ? { code } : {}) },
+      true,
+    );
+  }
+
+  async createMcpClientToken(name: string): Promise<{ data?: Record<string, unknown> }> {
+    return this.request(`/api/experimental/client-mcp/token?name=${encodeURIComponent(name)}`, {
+      method: "POST",
+      headers: { "x-opencode-pty-token": "1" },
+    }, true);
+  }
+
+  getMcpClientWebSocketUrl(name: string, ticket?: string): string {
+    const wsBase = this.baseUrl.replace(/^http/, "ws");
+    const qs = new URLSearchParams({ name });
+    if (ticket) qs.set("ticket", ticket);
+    if (this.workspaceDir) qs.set("directory", this.workspaceDir);
+    return `${wsBase}/api/experimental/client-mcp?${qs.toString()}`;
+  }
+
+  // ===== PHASE 4: Blobs & Media =====
+  async listBlobs(options?: {
+    sessionID?: string;
+    mime?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<{
+    data: Array<Record<string, unknown>>;
+    cursor?: { previous?: string; next?: string };
+  }> {
+    const qs = new URLSearchParams();
+    if (options?.sessionID) qs.set("sessionID", options.sessionID);
+    if (options?.mime) qs.set("mime", options.mime);
+    if (options?.limit) qs.set("limit", String(options.limit));
+    if (options?.cursor) qs.set("cursor", options.cursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    try {
+      return await this.request(`/api/experimental/blob${suffix}`);
+    } catch {
+      return { data: [] };
+    }
+  }
+
+  async createBlob(
+    body: Blob | Uint8Array | ArrayBuffer,
+    options?: { name?: string; sessionID?: string; contentType?: string },
+  ): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams();
+    if (options?.name) qs.set("name", options.name);
+    if (options?.sessionID) qs.set("sessionID", options.sessionID);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const headers: Record<string, string> = {};
+    if (options?.contentType) headers["Content-Type"] = options.contentType;
+    else if (body instanceof Blob && body.type) headers["Content-Type"] = body.type;
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/blob${suffix}`,
+      {
+        method: "POST",
+        headers,
+        body: body as BodyInit,
+      },
+    );
+    return res.data;
+  }
+
+  async getBlob(blobId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/blob/${encodeURIComponent(blobId)}`,
+    );
+    return res.data;
+  }
+
+  getBlobContentUrl(blobId: string): string {
+    return `${this.baseUrl}/api/experimental/blob/${encodeURIComponent(blobId)}/content`;
+  }
+
+  async fetchBlobContent(blobId: string): Promise<Blob> {
+    const headers = new Headers();
+    if (this.authHeader) headers.set("Authorization", this.authHeader);
+    const res = await fetch(this.getBlobContentUrl(blobId), { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    return await res.blob();
+  }
+
+  async updateBlob(
+    blobId: string,
+    patch: { name?: string; metadata?: Record<string, unknown> },
+  ): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/blob/${encodeURIComponent(blobId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    );
+    return res.data;
+  }
+
+  async deleteBlob(blobId: string): Promise<void> {
+    await this.request<void>(`/api/experimental/blob/${encodeURIComponent(blobId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  getMediaUrl(hash: string): string {
+    return `${this.baseUrl}/api/experimental/media/${encodeURIComponent(hash)}`;
+  }
+
+  async fetchMedia(hash: string): Promise<Blob> {
+    const headers = new Headers();
+    if (this.authHeader) headers.set("Authorization", this.authHeader);
+    const res = await fetch(this.getMediaUrl(hash), { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    return await res.blob();
+  }
+
+  // ===== PHASE 4: Direct Generate Studio =====
+  async generateText(
+    prompt: string,
+    model?: { id: string; providerID: string; variant?: string },
+  ): Promise<{ text: string }> {
+    const res = await this.request<{ data: { text: string } }>("/api/experimental/generate/text", {
+      method: "POST",
+      body: JSON.stringify({ prompt, ...(model ? { model } : {}) }),
+    });
+    return res.data;
+  }
+
+  async generateTextLegacy(
+    prompt: string,
+    model?: { id: string; providerID: string; variant?: string },
+  ): Promise<{ text: string }> {
+    const res = await this.request<{ data: { text: string } }>("/api/experimental/generate", {
+      method: "POST",
+      body: JSON.stringify({ prompt, ...(model ? { model } : {}) }),
+    });
+    return res.data;
+  }
+
+  async generateImage(payload: {
+    model: { id: string; providerID: string; variant?: string };
+    prompt: string;
+    n?: number;
+    aspect?: string;
+    resolution?: string;
+    images?: Array<{ data: string; mime: string; name?: string }>;
+  }): Promise<{
+    images: Array<{ type: "image"; data: string; mime: string; name?: string }>;
+    cost?: number;
+    tokens?: { input?: number; output?: number };
+    warnings?: string[];
+  }> {
+    const res = await this.request<{
+      data: {
+        images: Array<{ type: "image"; data: string; mime: string; name?: string }>;
+        cost?: number;
+        tokens?: { input?: number; output?: number };
+        warnings?: string[];
+      };
+    }>("/api/experimental/generate/image", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  }
+
+  async generateSpeech(payload: {
+    model: { id: string; providerID: string; variant?: string };
+    text: string;
+    voice?: string;
+    format?: string;
+    speed?: number;
+    language?: string;
+    instructions?: string;
+  }): Promise<Blob> {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (this.authHeader) headers.set("Authorization", this.authHeader);
+    const res = await fetch(`${this.baseUrl}/api/experimental/generate/speech`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    }
+    return await res.blob();
+  }
+
+  async generateTranscription(payload: {
+    model: { id: string; providerID: string; variant?: string };
+    audio: { data: string; mime: string; name?: string };
+    language?: string;
+    prompt?: string;
+    timestamps?: "segment" | "word";
+  }): Promise<{
+    text: string;
+    language?: string;
+    duration?: number;
+    segments?: Array<{ text: string; startSeconds: number; endSeconds: number }>;
+    words?: Array<{ text: string; startSeconds: number; endSeconds: number }>;
+    cost?: number;
+  }> {
+    const res = await this.request<{
+      data: {
+        text: string;
+        language?: string;
+        duration?: number;
+        segments?: Array<{ text: string; startSeconds: number; endSeconds: number }>;
+        words?: Array<{ text: string; startSeconds: number; endSeconds: number }>;
+        cost?: number;
+      };
+    }>("/api/experimental/generate/transcription", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  }
+
+  async createVideoGeneration(payload: {
+    model: { id: string; providerID: string; variant?: string };
+    prompt: string;
+    duration?: number;
+    aspect?: string;
+    resolution?: string;
+    sound?: boolean;
+  }): Promise<{ id: string; status: "running" }> {
+    const res = await this.request<{ data: { id: string; status: "running" } }>(
+      "/api/experimental/generate/video",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+    return res.data;
+  }
+
+  async getVideoGeneration(id: string): Promise<{
+    id: string;
+    status: "running" | "completed" | "error";
+    blobs?: Array<Record<string, unknown>>;
+    error?: string;
+    reason?: string;
+  }> {
+    const res = await this.request<{
+      data: {
+        id: string;
+        status: "running" | "completed" | "error";
+        blobs?: Array<Record<string, unknown>>;
+        error?: string;
+        reason?: string;
+      };
+    }>(`/api/experimental/generate/video/${encodeURIComponent(id)}`);
+    return res.data;
+  }
+
+  async generateDecisions(payload: {
+    model: { id: string; providerID: string; variant?: string };
+    input: Array<Record<string, unknown>>;
+    questions: Array<Record<string, unknown>>;
+  }): Promise<{
+    answers: Array<Record<string, unknown>>;
+    cost?: number;
+    tokens?: { input?: number; output?: number };
+  }> {
+    const res = await this.request<{
+      data: {
+        answers: Array<Record<string, unknown>>;
+        cost?: number;
+        tokens?: { input?: number; output?: number };
+      };
+    }>("/api/experimental/generate/decisions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  }
+
+  // ===== PHASE 4: Voice Sessions =====
+  async listVoiceModels(): Promise<{
+    models: Array<{
+      model: string;
+      name: string;
+      engine: string;
+      provider: string;
+      transports: Array<"webrtc" | "websocket">;
+      available: boolean;
+    }>;
+    default?: string;
+  }> {
+    try {
+      const res = await this.request<{
+        data: {
+          models: Array<{
+            model: string;
+            name: string;
+            engine: string;
+            provider: string;
+            transports: Array<"webrtc" | "websocket">;
+            available: boolean;
+          }>;
+          default?: string;
+        };
+      }>("/api/experimental/voice/models");
+      return res.data ?? { models: [] };
+    } catch {
+      return { models: [] };
+    }
+  }
+
+  async createVoiceSession(payload: {
+    model: string;
+    session?: Record<string, unknown>;
+    transport: { type: "websocket" } | { type: "webrtc"; sdp: string; dcid?: number };
+  }): Promise<{ transport: Record<string, unknown> }> {
+    const res = await this.request<{ data: { transport: Record<string, unknown> } }>(
+      "/api/experimental/voice/session",
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return res.data;
+  }
+
+  // ===== PHASE 4: Push Notification Subscriptions =====
+  async getPushSettings(): Promise<{
+    settings: { paused: boolean; until?: number };
+    devices: Array<Record<string, unknown>>;
+    sessions: Record<string, { level: "all" | "attention" | "none"; until?: number }>;
+  }> {
+    try {
+      const res = await this.request<{
+        data: {
+          settings: { paused: boolean; until?: number };
+          devices: Array<Record<string, unknown>>;
+          sessions: Record<string, { level: "all" | "attention" | "none"; until?: number }>;
+        };
+      }>("/api/experimental/push");
+      return res.data;
+    } catch {
+      return { settings: { paused: false }, devices: [], sessions: {} };
+    }
+  }
+
+  async registerPushDevice(
+    deviceId: string,
+    payload: {
+      callbackURL: string;
+      expiresAt: number;
+      publicKey: string;
+      platform: "android" | "ios";
+      name: string;
+      settings?: { default: "all" | "attention" | "none" };
+    },
+  ): Promise<{ publicKey: string }> {
+    const res = await this.request<{ data: { publicKey: string } }>(
+      `/api/experimental/push/device/${encodeURIComponent(deviceId)}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+    );
+    return res.data;
+  }
+
+  async removePushDevice(deviceId: string): Promise<void> {
+    await this.request<void>(`/api/experimental/push/device/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async updatePushDevice(
+    deviceId: string,
+    patch: { paused?: boolean; settings?: { default: "all" | "attention" | "none" } },
+  ): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/push/device/${encodeURIComponent(deviceId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    );
+    return res.data;
+  }
+
+  async setPushDeviceSessionBell(
+    deviceId: string,
+    sessionId: string,
+    bell: { level: "all" | "attention" | "none"; until?: number },
+  ): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/push/device/${encodeURIComponent(deviceId)}/session/${encodeURIComponent(sessionId)}`,
+      { method: "PUT", body: JSON.stringify(bell) },
+    );
+    return res.data;
+  }
+
+  async removePushDeviceSessionBell(deviceId: string, sessionId: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/push/device/${encodeURIComponent(deviceId)}/session/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async setPushSessionBell(
+    sessionId: string,
+    bell: { level: "all" | "attention" | "none"; until?: number },
+  ): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/push/session/${encodeURIComponent(sessionId)}`,
+      { method: "PUT", body: JSON.stringify(bell) },
+    );
+    return res.data;
+  }
+
+  async removePushSessionBell(sessionId: string): Promise<void> {
+    await this.request<void>(`/api/experimental/push/session/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async setPushGlobalSettings(settings: {
+    paused: boolean;
+    until?: number;
+  }): Promise<{ paused: boolean; until?: number }> {
+    const res = await this.request<{ data: { paused: boolean; until?: number } }>(
+      "/api/experimental/push/settings",
+      { method: "PUT", body: JSON.stringify(settings) },
+    );
+    return res.data;
+  }
+
+  // ===== PHASE 4: Remote Machines, Pairing, Browser Tunnel, RPC & Space Sync =====
+  getMachineLinkWebSocketUrl(): string {
+    return `${this.baseUrl.replace(/^http/, "ws")}/api/experimental/machine/link`;
+  }
+
+  async listMachines(): Promise<Array<{ id: string; status: Record<string, unknown> }>> {
+    try {
+      const res = await this.request<{ data: Array<{ id: string; status: Record<string, unknown> }> }>(
+        "/api/experimental/machine",
+      );
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async addMachine(payload: {
+    name: string;
+    reach: Array<{ type: "url"; url: string }>;
+    replace?: boolean;
+  }): Promise<{ name: string; join: string; expires: number; reach: Array<Record<string, unknown>> }> {
+    const res = await this.request<{
+      data: { name: string; join: string; expires: number; reach: Array<Record<string, unknown>> };
+    }>("/api/experimental/machine", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  }
+
+  async removeMachine(name: string): Promise<void> {
+    await this.request<void>(`/api/experimental/machine/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async updateMachineWorker(
+    name: string,
+    payload: { version?: string; mode?: "drain" | "force" },
+  ): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/machine/${encodeURIComponent(name)}/update`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return res.data;
+  }
+
+  async createMachineFileTicket(path: string): Promise<{ url: string; expires?: number }> {
+    const res = await this.request<{ data: { url: string; expires?: number } }>(
+      `/api/experimental/machine/file/ticket?path=${encodeURIComponent(path)}`,
+      { method: "POST" },
+    );
+    return res.data;
+  }
+
+  getMachineFileReadUrl(path: string, ticket?: string): string {
+    const qs = new URLSearchParams({ path });
+    if (ticket) qs.set("ticket", ticket);
+    return `${this.baseUrl}/api/experimental/machine/file/read?${qs.toString()}`;
+  }
+
+  async listMachineDirectory(path: string): Promise<Array<{ path: string; type: "file" | "directory" }>> {
+    const res = await this.request<{ data: Array<{ path: string; type: "file" | "directory" }> }>(
+      `/api/experimental/machine/file/list?path=${encodeURIComponent(path)}`,
+    );
+    return res.data ?? [];
+  }
+
+  async createPairingCode(): Promise<{ code: string; expires_in: number }> {
+    return this.request("/api/pair", { method: "POST" });
+  }
+
+  async redeemPairingCode(code: string): Promise<{ token: string }> {
+    return this.request(`/auth/connect/${encodeURIComponent(code)}`);
+  }
+
+  getBrowserTunnelWebSocketUrl(): string {
+    return `${this.baseUrl.replace(/^http/, "ws")}/api/experimental/browser/tunnel`;
+  }
+
+  async callPluginRpc(
+    rpcId: string,
+    method: string,
+    input?: unknown,
+  ): Promise<{ output?: unknown }> {
+    return this.request(
+      `/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}`,
+      { method: "POST", body: JSON.stringify(input !== undefined ? { input } : {}) },
+      true,
+    );
+  }
+
+  async writeSpace(
+    changes: Array<{ space: string; key: string; value: string | null }>,
+  ): Promise<{ spaces: Array<{ space: string; revision: number; cursor: string }> }> {
+    return this.request("/api/experimental/space/write", {
+      method: "POST",
+      body: JSON.stringify({ changes }),
+    });
+  }
+
+  async syncSpaces(
+    spaces: Array<{ space: string; cursor?: string }>,
+  ): Promise<{ pages: Array<Record<string, unknown>> }> {
+    return this.request("/api/experimental/space/sync", {
+      method: "POST",
+      body: JSON.stringify({ spaces }),
+    });
+  }
+
+  async subscribeSpaces(
+    stream: string,
+    spaces: Array<{ space: string; cursor: string }>,
+  ): Promise<void> {
+    await this.request<void>("/api/experimental/space/subscribe", {
+      method: "POST",
+      body: JSON.stringify({ stream, spaces }),
+    });
+  }
+
+  async unsubscribeSpaces(stream: string, spaces: string[]): Promise<void> {
+    await this.request<void>("/api/experimental/space/unsubscribe", {
+      method: "POST",
+      body: JSON.stringify({ stream, spaces }),
+    });
+  }
+
+  async resetSpaces(): Promise<void> {
+    await this.request<void>("/api/experimental/space/reset", { method: "POST" });
+  }
+
   subscribeEvents(
     onEvent: (event: OpencodeEvent) => void,
     onStatusChange: (connected: boolean) => void,

@@ -16,6 +16,8 @@ import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { SessionInspectorModal } from "../components/SessionInspectorModal";
 import { SecurityCredentialsModal } from "../components/SecurityCredentialsModal";
 import { DevToolsModal } from "../components/DevToolsModal";
+import { StudioMediaModal } from "../components/StudioMediaModal";
+import { RemoteSyncModal } from "../components/RemoteSyncModal";
 import { ArtifactPanel } from "../components/ArtifactPanel";
 import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
@@ -772,6 +774,87 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("DevTools, Git & Config")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
     expect(screen.getByText("Termux Sandbox Runtime Inspector")).toBeInTheDocument();
+  });
+
+  it("renders Phase 4 StudioMediaModal & RemoteSyncModal with zero native chrome", () => {
+    render(
+      <>
+        <StudioMediaModal
+          open
+          initialTab="studio"
+          activeSessionId="ses_test"
+          models={[{ id: "m1", providerID: "p1", name: "Test Model" } as never]}
+          onClose={vi.fn()}
+          onToast={vi.fn()}
+        />
+        <RemoteSyncModal
+          open
+          initialTab="machines"
+          activeSessionId="ses_test"
+          onClose={vi.fn()}
+          onToast={vi.fn()}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("Studio, Blobs & Voice")).toBeInTheDocument();
+    expect(screen.getByText("Remote, Pairing & Sync")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Blobs & Media" }));
+    expect(screen.getByText("No stored blobs found.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+    expect(screen.getByText("No voice models reported by server.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pair & Push" }));
+    expect(screen.getByText("Device pairing")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Spaces & RPC" }));
+    expect(screen.getByText("Space Sync KV")).toBeInTheDocument();
+  });
+
+  it("covers all 214 backend HTTP/WS endpoints in opencodeClient.ts", () => {
+    const groupsDir = path.resolve(process.cwd(), "../opencode/packages/protocol/src/groups");
+    const clientPath = path.resolve(process.cwd(), "src/api/opencodeClient.ts");
+    const clientText = fs.readFileSync(clientPath, "utf8");
+    const constMap = new Map<string, string>();
+    const collectFiles = (dir: string): string[] => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const files: string[] = [];
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) files.push(...collectFiles(full));
+        else if (e.name.endsWith(".ts")) files.push(full);
+      }
+      return files;
+    };
+    const files = collectFiles(groupsDir);
+    for (const f of files) {
+      const text = fs.readFileSync(f, "utf8");
+      for (const m of text.matchAll(/export const ([A-Z0-9_]+)\s*=\s*"([^"]+)"/g)) {
+        constMap.set(m[1], m[2]);
+      }
+    }
+    const routeList: Array<{ id: string; rawPath: string }> = [];
+    const epRe = /HttpApiEndpoint\.(?:get|post|put|patch|delete)\(\s*"([^"]+)"\s*,\s*(?:"([^"]+)"|`([^`]+)`|([A-Z0-9_]+))/g;
+    for (const f of files) {
+      const text = fs.readFileSync(f, "utf8");
+      const localVars = new Map(constMap);
+      for (const m of text.matchAll(/(?:export )?const ([A-Za-z0-9_]+)\s*=\s*"([^"]+)"/g)) {
+        localVars.set(m[1], m[2]);
+      }
+      for (const m of text.matchAll(epRe)) {
+        let p = m[2] || m[3] || localVars.get(m[4] || "") || "";
+        p = p.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_, k: string) => localVars.get(k) || "");
+        if (p) routeList.push({ id: m[1], rawPath: p });
+      }
+    }
+    const normalizedClient = clientText.replace(/\$\{[^}]+\}/g, ":p");
+    const missing = routeList.filter((ep) => {
+      if (ep.rawPath === "/api/event") return !clientText.includes("/api/event");
+      const base = ep.rawPath
+        .replace(/:[^/]+/g, ":p")
+        .replace(/\/\*$/, "");
+      return !normalizedClient.includes(base);
+    });
+    expect(missing).toEqual([]);
+    expect(routeList.length).toBeGreaterThanOrEqual(210);
   });
 
   it("queries session messages with limit <= 200 matching opencode schema", async () => {

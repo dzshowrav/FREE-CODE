@@ -60,6 +60,8 @@ import { RuntimeControlModal } from "./components/RuntimeControlModal";
 import { SessionInspectorModal } from "./components/SessionInspectorModal";
 import { SecurityCredentialsModal } from "./components/SecurityCredentialsModal";
 import { DevToolsModal } from "./components/DevToolsModal";
+import { StudioMediaModal } from "./components/StudioMediaModal";
+import { RemoteSyncModal } from "./components/RemoteSyncModal";
 import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
@@ -113,6 +115,8 @@ export const App: React.FC = () => {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [instructionPresets, setInstructionPresets] = useState<SystemInstructionPreset[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_INSTR_PRESETS);
@@ -262,6 +266,14 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     window.__freeCodeHandleBack = () => {
+      if (remoteOpen) {
+        setRemoteOpen(false);
+        return true;
+      }
+      if (studioOpen) {
+        setStudioOpen(false);
+        return true;
+      }
       if (devToolsOpen) {
         setDevToolsOpen(false);
         return true;
@@ -317,6 +329,8 @@ export const App: React.FC = () => {
       return false;
     };
   }, [
+    remoteOpen,
+    studioOpen,
     devToolsOpen,
     securityOpen,
     inspectorOpen,
@@ -1804,6 +1818,8 @@ export const App: React.FC = () => {
         onOpenInspector={() => setInspectorOpen(true)}
         onOpenSecurity={() => setSecurityOpen(true)}
         onOpenDevTools={() => setDevToolsOpen(true)}
+        onOpenStudio={() => setStudioOpen(true)}
+        onOpenRemote={() => setRemoteOpen(true)}
         onOpenSettings={() => {
           setArtifactOpen(false);
           setActiveTab("settings");
@@ -2352,6 +2368,30 @@ export const App: React.FC = () => {
       <DevToolsModal
         open={devToolsOpen}
         onClose={() => setDevToolsOpen(false)}
+        onToast={pushToast}
+      />
+
+      <StudioMediaModal
+        open={studioOpen}
+        activeSessionId={activeSessionId}
+        activeModel={
+          activeModelRef && activeModelRef.includes("/")
+            ? {
+                providerID: activeModelRef.split("/")[0],
+                id: activeModelRef.slice(activeModelRef.indexOf("/") + 1),
+                variant: activeVariant,
+              }
+            : null
+        }
+        models={models}
+        onClose={() => setStudioOpen(false)}
+        onToast={pushToast}
+      />
+
+      <RemoteSyncModal
+        open={remoteOpen}
+        activeSessionId={activeSessionId}
+        onClose={() => setRemoteOpen(false)}
         onToast={pushToast}
       />
 

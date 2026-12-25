@@ -15,6 +15,8 @@ import {
   ShieldCheck,
   Terminal,
   Inbox,
+  Laptop,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -41,6 +43,8 @@ interface SessionDrawerProps {
   onOpenInspector?: () => void;
   onOpenSecurity?: () => void;
   onOpenDevTools?: () => void;
+  onOpenStudio?: () => void;
+  onOpenRemote?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -64,6 +68,8 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onOpenInspector,
   onOpenSecurity,
   onOpenDevTools,
+  onOpenStudio,
+  onOpenRemote,
   onOpenSettings,
 }) => {
   const [search, setSearch] = useState("");
@@ -370,6 +376,32 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           >
             <GitBranch className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
             <span>DevTools, Git & Config</span>
+          </button>
+        )}
+        {onOpenStudio && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenStudio();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <Sparkles className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Studio, Blobs & Voice</span>
+          </button>
+        )}
+        {onOpenRemote && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenRemote();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <Laptop className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Remote, Pairing & Sync</span>
           </button>
         )}
         {onOpenSettings && (
