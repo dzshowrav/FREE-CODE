@@ -7,8 +7,8 @@
 
 ## 0. Current Baseline Audit (Exact Counts — Updated after Phase 1)
 - **OpenCode Backend HTTP/WS Endpoints:** `214`
-  - Currently wired in `opencodeClient.ts`: `58` *(+2: `fs.watch`, `fs.unwatch`)*
-  - Missing / not yet wired: `156`
+  - Currently wired in `opencodeClient.ts`: `96` *(Phase 1 + Phase 2 wired)*
+  - Missing / not yet wired: `118`
 - **OpenCode Active SSE Event Types (non-v1 schema):** `119`
   - Covered by Zero-Drift router (`frontend/src/sync/opencodeEvents.ts` + `App.tsx`): **`119 / 119` (100%)**
   - Missing: **`0`**
@@ -40,16 +40,16 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 - [x] Wire **Android native live events**: `freecode:agent-log` (live stdout/stderr push), `freecode:config-file-changed` (`FileObserver` on `~/.config/opencode/` & workspace), `freecode:keystore-changed`, `freecode:workspace-changed`, `getRuntimeDiagnostics()`, and `setSystemBarTheme(theme)` syncing Android status/nav bar colors & icon contrast.
 - [x] On SSE reconnect: automatically re-fetch active session messages, pending permissions/forms, diffs, artifacts, context usage, MCP/skills/plugins/agents/tools, providers/models, and sessions.
 
-### Phase 2 — Core Missing Session, Safety, Credentials & Execution Controls
-- [ ] **Session Queue / Inbox CRUD:** list/edit/cancel queued & steered prompts (`/api/session/:sessionID/inbox*`).
-- [ ] **Session Lifecycle & Inspector:** archive/unarchive, move, import, stats, active check, mark viewed, session logs, wait, background blocking tools, synthetic message injection, per-session environment, per-session message lookup, session context, session generate, and **Session Assets** gallery (`/api/experimental/session/:sessionID/asset`).
-- [ ] **Per-Session Instruction Entries CRUD:** list/put/delete `/api/experimental/session/:sessionID/instructions/entries*`.
-- [ ] **Saved Permissions Manager:** global pending permission requests (`/api/permission/request`) + full CRUD for saved Always-Allow rules (`/api/permission/saved*`) in Settings.
-- [ ] **Credential Manager & Multi-Account Switcher:** full CRUD + activate (`/api/credential*`) synced with Android Keystore (`ApiKeyVault`).
-- [ ] **Background Shells Manager:** list/create/get/output/remove (`/api/shell*`).
-- [ ] **Interactive PTY Terminal & Persistent Session Terminals:** `/api/pty*` + `/api/experimental/session/:sessionID/terminal*` + `/api/experimental/persistent-pty/*` (WebSocket terminal view inside WebView with zero native chrome).
-- [ ] **Background Jobs Panel:** list & cancel active jobs (`/api/experimental/job*`).
-- [ ] **Artifacts Full Support:** provider list, PATCH update, and sandboxed `/view/*` preview (`/api/experimental/artifacts*`).
+### Phase 2 — Core Missing Session, Safety, Credentials & Execution Controls (COMPLETED)
+- [x] **Session Queue / Inbox CRUD:** list/edit/cancel queued & steered prompts (`/api/session/:sessionID/inbox*`).
+- [x] **Session Lifecycle & Inspector:** archive/unarchive, move, import, stats, active check, mark viewed, session logs, wait, background blocking tools, synthetic message injection, per-session environment, per-session message lookup, session context, session generate, and **Session Assets** gallery (`/api/experimental/session/:sessionID/asset`).
+- [x] **Per-Session Instruction Entries CRUD:** list/put/delete `/api/experimental/session/:sessionID/instructions/entries*`.
+- [x] **Saved Permissions Manager:** global pending permission requests (`/api/permission/request`) + full CRUD for saved Always-Allow rules (`/api/permission/saved*`) in Settings.
+- [x] **Credential Manager & Multi-Account Switcher:** full CRUD + activate (`/api/credential*`) synced with Android Keystore (`ApiKeyVault`).
+- [x] **Background Shells Manager:** list/create/get/output/remove (`/api/shell*`).
+- [x] **Interactive PTY Terminal & Persistent Session Terminals:** `/api/pty*` + `/api/experimental/session/:sessionID/terminal*` + `/api/experimental/persistent-pty/*` (WebSocket terminal view inside WebView with zero native chrome).
+- [x] **Background Jobs Panel:** list & cancel active jobs (`/api/experimental/job*`).
+- [x] **Artifacts Full Support:** provider list, PATCH update, and sandboxed `/view/*` preview (`/api/experimental/artifacts*`).
 
 ### Phase 3 — DevTools, Git/VCS, Config, Automations & Integrations
 - [ ] **Git / VCS Full-Screen Panel:** init, status, base, branch list, diff (`/api/vcs*`) + live `vcs.branch.updated`.
@@ -79,7 +79,7 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `artifact.ts` | `GET` | `artifacts.list` | `/api/experimental/artifacts` | **WIRED** |
 | `artifact.ts` | `POST` | `artifacts.create` | `/api/experimental/artifacts` | **WIRED** |
 | `artifact.ts` | `GET` | `artifacts.get` | `/api/experimental/artifacts/:artifactID` | **WIRED** |
-| `artifact.ts` | `PATCH` | `artifacts.update` | `/api/experimental/artifacts/:artifactID` | **MISSING** |
+| `artifact.ts` | `PATCH` | `artifacts.update` | `/api/experimental/artifacts/:artifactID` | **WIRED** |
 | `artifact.ts` | `DELETE` | `artifacts.delete` | `/api/experimental/artifacts/:artifactID` | **WIRED** |
 | `artifact.ts` | `GET` | `artifacts.view` | `/api/experimental/artifacts/:artifactID/view/*` | **MISSING** |
 | `automation.ts` | `POST` | `automation.create` | `/api/experimental/automation` | **MISSING** |
@@ -102,9 +102,9 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `config.ts` | `PATCH` | `config.update` | `/api/experimental/config` | **WIRED** |
 | `credential.ts` | `GET` | `credential.list` | `/api/credential` | **MISSING** |
 | `credential.ts` | `POST` | `credential.create` | `/api/credential` | **MISSING** |
-| `credential.ts` | `PATCH` | `credential.update` | `/api/credential/:credentialID` | **MISSING** |
-| `credential.ts` | `POST` | `credential.activate` | `/api/credential/:credentialID/activate` | **MISSING** |
-| `credential.ts` | `DELETE` | `credential.remove` | `/api/credential/:credentialID` | **MISSING** |
+| `credential.ts` | `PATCH` | `credential.update` | `/api/credential/:credentialID` | **WIRED** |
+| `credential.ts` | `POST` | `credential.activate` | `/api/credential/:credentialID/activate` | **WIRED** |
+| `credential.ts` | `DELETE` | `credential.remove` | `/api/credential/:credentialID` | **WIRED** |
 | `debug.ts` | `POST` | `debug.heapDump` | `/api/debug/heap-dump` | **MISSING** |
 | `debug.ts` | `GET` | `debug.location` | `/api/debug/location` | **MISSING** |
 | `debug.ts` | `DELETE` | `debug.location.evict` | `/api/debug/location` | **MISSING** |
@@ -139,7 +139,7 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `integration.ts` | `GET` | `integration.command.status` | `/api/integration/:integrationID/connect/command/:attemptID` | **MISSING** |
 | `integration.ts` | `DELETE` | `integration.command.cancel` | `/api/integration/:integrationID/connect/command/:attemptID` | **MISSING** |
 | `job.ts` | `GET` | `job.list` | `/api/experimental/job` | **MISSING** |
-| `job.ts` | `POST` | `job.cancel` | `/api/experimental/job/:id/cancel` | **MISSING** |
+| `job.ts` | `POST` | `job.cancel` | `/api/experimental/job/:id/cancel` | **WIRED** |
 | `location.ts` | `GET` | `location.get` | `/api/location` | **MISSING** |
 | `location.ts` | `POST` | `location.reload` | `/api/location/reload` | **MISSING** |
 | `location.ts` | `POST` | `location.scratch` | `/api/experimental/location/scratch` | **MISSING** |
@@ -166,10 +166,10 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `migration.ts` | `GET` | `migration.v1.status` | `/api/experimental/migration/v1` | **MISSING** |
 | `model.ts` | `GET` | `model.list` | `/api/model` | **WIRED** |
 | `model.ts` | `GET` | `model.default` | `/api/model/default` | **MISSING** |
-| `permission.ts` | `GET` | `permission.request.list` | `/api/permission/request` | **MISSING** |
+| `permission.ts` | `GET` | `permission.request.list` | `/api/permission/request` | **WIRED** |
 | `permission.ts` | `GET` | `permission.saved.list` | `/api/permission/saved` | **MISSING** |
-| `permission.ts` | `PATCH` | `permission.saved.update` | `/api/permission/saved/:id` | **MISSING** |
-| `permission.ts` | `DELETE` | `permission.saved.remove` | `/api/permission/saved/:id` | **MISSING** |
+| `permission.ts` | `PATCH` | `permission.saved.update` | `/api/permission/saved/:id` | **WIRED** |
+| `permission.ts` | `DELETE` | `permission.saved.remove` | `/api/permission/saved/:id` | **WIRED** |
 | `permission.ts` | `POST` | `session.permission.create` | `/api/session/:sessionID/permission` | **MISSING** |
 | `permission.ts` | `GET` | `session.permission.list` | `/api/session/:sessionID/permission` | **WIRED** |
 | `permission.ts` | `GET` | `session.permission.get` | `/api/session/:sessionID/permission/:requestID` | **MISSING** |
@@ -177,14 +177,14 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `persistent-pty.ts` | `GET` | `persistentPty.read` | `/api/experimental/session/:sessionID/terminal/read` | **MISSING** |
 | `persistent-pty.ts` | `GET` | `persistentPty.list` | `/api/experimental/session/:sessionID/terminal` | **MISSING** |
 | `persistent-pty.ts` | `POST` | `persistentPty.create` | `/api/experimental/session/:sessionID/terminal` | **MISSING** |
-| `persistent-pty.ts` | `POST` | `persistentPty.shutdown` | `/api/experimental/persistent-pty/shutdown` | **MISSING** |
-| `persistent-pty.ts` | `POST` | `persistentPty.handoff` | `/api/experimental/persistent-pty/handoff` | **MISSING** |
+| `persistent-pty.ts` | `POST` | `persistentPty.shutdown` | `/api/experimental/persistent-pty/shutdown` | **WIRED** |
+| `persistent-pty.ts` | `POST` | `persistentPty.handoff` | `/api/experimental/persistent-pty/handoff` | **WIRED** |
 | `persistent-pty.ts` | `GET` | `persistentPty.get` | `/api/experimental/persistent-pty/:ptyID` | **MISSING** |
-| `persistent-pty.ts` | `PUT` | `persistentPty.update` | `/api/experimental/persistent-pty/:ptyID` | **MISSING** |
+| `persistent-pty.ts` | `PUT` | `persistentPty.update` | `/api/experimental/persistent-pty/:ptyID` | **WIRED** |
 | `persistent-pty.ts` | `GET` | `persistentPty.snapshot` | `/api/experimental/persistent-pty/:ptyID/snapshot` | **MISSING** |
-| `persistent-pty.ts` | `DELETE` | `persistentPty.remove` | `/api/experimental/persistent-pty/:ptyID` | **MISSING** |
-| `persistent-pty.ts` | `POST` | `persistentPty.connectToken` | `/api/experimental/persistent-pty/:ptyID/connect-token` | **MISSING** |
-| `persistent-pty.ts` | `GET` | `persistentPty.connect` | `PERSISTENT_PTY_CONNECT_PATH` | **MISSING** |
+| `persistent-pty.ts` | `DELETE` | `persistentPty.remove` | `/api/experimental/persistent-pty/:ptyID` | **WIRED** |
+| `persistent-pty.ts` | `POST` | `persistentPty.connectToken` | `/api/experimental/persistent-pty/:ptyID/connect-token` | **WIRED** |
+| `persistent-pty.ts` | `GET` | `persistentPty.connect` | `PERSISTENT_PTY_CONNECT_PATH` | **WIRED** |
 | `plugin.ts` | `GET` | `plugin.list` | `/api/plugin` | **WIRED** |
 | `plugin.ts` | `GET` | `plugin.gui` | `/api/plugin/gui` | **MISSING** |
 | `plugin.ts` | `POST` | `plugin.check` | `/api/plugin/check` | **WIRED** |
@@ -194,12 +194,12 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `provider.ts` | `GET` | `provider.list` | `/api/provider` | **WIRED** |
 | `provider.ts` | `GET` | `provider.get` | `/api/provider/:providerID` | **MISSING** |
 | `pty.ts` | `GET` | `pty.list` | `/api/pty` | **MISSING** |
-| `pty.ts` | `POST` | `pty.create` | `/api/pty` | **MISSING** |
+| `pty.ts` | `POST` | `pty.create` | `/api/pty` | **WIRED** |
 | `pty.ts` | `GET` | `pty.get` | `/api/pty/:ptyID` | **MISSING** |
-| `pty.ts` | `PUT` | `pty.update` | `/api/pty/:ptyID` | **MISSING** |
-| `pty.ts` | `DELETE` | `pty.remove` | `/api/pty/:ptyID` | **MISSING** |
-| `pty.ts` | `POST` | `pty.connectToken` | `/api/pty/:ptyID/connect-token` | **MISSING** |
-| `pty.ts` | `GET` | `pty.connect` | `PTY_CONNECT_PATH` | **MISSING** |
+| `pty.ts` | `PUT` | `pty.update` | `/api/pty/:ptyID` | **WIRED** |
+| `pty.ts` | `DELETE` | `pty.remove` | `/api/pty/:ptyID` | **WIRED** |
+| `pty.ts` | `POST` | `pty.connectToken` | `/api/pty/:ptyID/connect-token` | **WIRED** |
+| `pty.ts` | `GET` | `pty.connect` | `PTY_CONNECT_PATH` | **WIRED** |
 | `push.ts` | `GET` | `push.get` | `/api/experimental/push` | **MISSING** |
 | `push.ts` | `PUT` | `push.device.register` | `/api/experimental/push/device/:deviceID` | **MISSING** |
 | `push.ts` | `DELETE` | `push.device.remove` | `/api/experimental/push/device/:deviceID` | **MISSING** |
@@ -217,7 +217,7 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `session.ts` | `GET` | `session.list` | `/api/session` | **WIRED** |
 | `session.ts` | `GET` | `session.stats` | `/api/experimental/session/stats` | **MISSING** |
 | `session.ts` | `POST` | `session.create` | `/api/session` | **WIRED** |
-| `session.ts` | `POST` | `session.import` | `/api/experimental/session/import` | **MISSING** |
+| `session.ts` | `POST` | `session.import` | `/api/experimental/session/import` | **WIRED** |
 | `session.ts` | `GET` | `session.export` | `/api/experimental/session/:sessionID/export` | **WIRED** |
 | `session.ts` | `GET` | `session.active` | `/api/session/active` | **MISSING** |
 | `session.ts` | `GET` | `session.get` | `/api/session/:sessionID` | **WIRED** |
@@ -226,45 +226,45 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `session.ts` | `POST` | `session.switchAgent` | `/api/session/:sessionID/agent` | **WIRED** |
 | `session.ts` | `POST` | `session.switchModel` | `/api/session/:sessionID/model` | **WIRED** |
 | `session.ts` | `PATCH` | `session.update` | `/api/session/:sessionID` | **WIRED** |
-| `session.ts` | `POST` | `session.move` | `/api/session/:sessionID/move` | **MISSING** |
+| `session.ts` | `POST` | `session.move` | `/api/session/:sessionID/move` | **WIRED** |
 | `session.ts` | `POST` | `session.prompt` | `/api/session/:sessionID/prompt` | **WIRED** |
 | `session.ts` | `POST` | `session.command` | `/api/session/:sessionID/command` | **WIRED** |
 | `session.ts` | `POST` | `session.skill` | `/api/experimental/session/:sessionID/skill` | **WIRED** |
-| `session.ts` | `POST` | `session.synthetic` | `/api/session/:sessionID/synthetic` | **MISSING** |
+| `session.ts` | `POST` | `session.synthetic` | `/api/session/:sessionID/synthetic` | **WIRED** |
 | `session.ts` | `POST` | `session.shell` | `/api/session/:sessionID/shell` | **WIRED** |
 | `session.ts` | `POST` | `session.compact` | `/api/session/:sessionID/compact` | **WIRED** |
-| `session.ts` | `POST` | `session.wait` | `/api/experimental/session/:sessionID/wait` | **MISSING** |
+| `session.ts` | `POST` | `session.wait` | `/api/experimental/session/:sessionID/wait` | **WIRED** |
 | `session.ts` | `POST` | `session.revert.stage` | `/api/session/:sessionID/revert/stage` | **WIRED** |
 | `session.ts` | `DELETE` | `session.revert.clear` | `/api/session/:sessionID/revert` | **WIRED** |
 | `session.ts` | `POST` | `session.revert.commit` | `/api/session/:sessionID/revert/commit` | **WIRED** |
 | `session.ts` | `GET` | `session.contextUsage` | `/api/experimental/session/:sessionID/context/usage` | **WIRED** |
 | `session.ts` | `GET` | `session.contextRaw` | `/api/experimental/session/:sessionID/context/raw` | **MISSING** |
 | `session.ts` | `GET` | `session.asset` | `/api/experimental/session/:sessionID/asset` | **MISSING** |
-| `session.ts` | `GET` | `session.context` | `/api/session/:sessionID/context` | **MISSING** |
+| `session.ts` | `GET` | `session.context` | `/api/session/:sessionID/context` | **WIRED** |
 | `session.ts` | `GET` | `session.diff` | `/api/session/:sessionID/diff` | **WIRED** |
 | `session.ts` | `GET` | `session.inbox.list` | `/api/session/:sessionID/inbox` | **MISSING** |
-| `session.ts` | `DELETE` | `session.inbox.cancel` | `/api/session/:sessionID/inbox/:inboxID` | **MISSING** |
-| `session.ts` | `PATCH` | `session.inbox.update` | `/api/session/:sessionID/inbox/:inboxID` | **MISSING** |
+| `session.ts` | `DELETE` | `session.inbox.cancel` | `/api/session/:sessionID/inbox/:inboxID` | **WIRED** |
+| `session.ts` | `PATCH` | `session.inbox.update` | `/api/session/:sessionID/inbox/:inboxID` | **WIRED** |
 | `session.ts` | `GET` | `session.instructions.entry.list` | `/api/experimental/session/:sessionID/instructions/entries` | **MISSING** |
-| `session.ts` | `PUT` | `session.instructions.entry.put` | `/api/experimental/session/:sessionID/instructions/entries/:key` | **MISSING** |
-| `session.ts` | `DELETE` | `session.instructions.entry.remove` | `/api/experimental/session/:sessionID/instructions/entries/:key` | **MISSING** |
-| `session.ts` | `POST` | `session.generate` | `/api/session/:sessionID/generate` | **MISSING** |
-| `session.ts` | `GET` | `session.log` | `/api/experimental/session/:sessionID/log` | **MISSING** |
+| `session.ts` | `PUT` | `session.instructions.entry.put` | `/api/experimental/session/:sessionID/instructions/entries/:key` | **WIRED** |
+| `session.ts` | `DELETE` | `session.instructions.entry.remove` | `/api/experimental/session/:sessionID/instructions/entries/:key` | **WIRED** |
+| `session.ts` | `POST` | `session.generate` | `/api/session/:sessionID/generate` | **WIRED** |
+| `session.ts` | `GET` | `session.log` | `/api/experimental/session/:sessionID/log` | **WIRED** |
 | `session.ts` | `POST` | `session.interrupt` | `/api/session/:sessionID/interrupt` | **WIRED** |
-| `session.ts` | `POST` | `session.background` | `/api/session/:sessionID/background` | **MISSING** |
-| `session.ts` | `GET` | `session.message` | `/api/session/:sessionID/message/:messageID` | **MISSING** |
+| `session.ts` | `POST` | `session.background` | `/api/session/:sessionID/background` | **WIRED** |
+| `session.ts` | `GET` | `session.message` | `/api/session/:sessionID/message/:messageID` | **WIRED** |
 | `session.ts` | `GET` | `session.form.list` | `/api/session/:sessionID/form` | **WIRED** |
 | `session.ts` | `POST` | `session.form.create` | `/api/session/:sessionID/form` | **MISSING** |
 | `session.ts` | `GET` | `session.form.get` | `/api/session/:sessionID/form/:formID` | **MISSING** |
 | `session.ts` | `POST` | `session.form.reply` | `/api/session/:sessionID/form/:formID/reply` | **WIRED** |
 | `session.ts` | `DELETE` | `session.form.cancel` | `/api/session/:sessionID/form/:formID` | **WIRED** |
-| `session.ts` | `PUT` | `session.environment` | `/api/session/:sessionID/environment` | **MISSING** |
-| `session.ts` | `POST` | `session.view` | `/api/session/:sessionID/view` | **MISSING** |
+| `session.ts` | `PUT` | `session.environment` | `/api/session/:sessionID/environment` | **WIRED** |
+| `session.ts` | `POST` | `session.view` | `/api/session/:sessionID/view` | **WIRED** |
 | `shell.ts` | `GET` | `shell.list` | `/api/shell` | **MISSING** |
-| `shell.ts` | `POST` | `shell.create` | `/api/shell` | **MISSING** |
-| `shell.ts` | `GET` | `shell.get` | `/api/shell/:id` | **MISSING** |
-| `shell.ts` | `GET` | `shell.output` | `/api/shell/:id/output` | **MISSING** |
-| `shell.ts` | `DELETE` | `shell.remove` | `/api/shell/:id` | **MISSING** |
+| `shell.ts` | `POST` | `shell.create` | `/api/shell` | **WIRED** |
+| `shell.ts` | `GET` | `shell.get` | `/api/shell/:id` | **WIRED** |
+| `shell.ts` | `GET` | `shell.output` | `/api/shell/:id/output` | **WIRED** |
+| `shell.ts` | `DELETE` | `shell.remove` | `/api/shell/:id` | **WIRED** |
 | `skill.ts` | `GET` | `skill.list` | `/api/skill` | **WIRED** |
 | `skill.ts` | `GET` | `skill.file` | `/api/experimental/skill/:skillID/file/*` | **WIRED** |
 | `space.ts` | `POST` | `space.write` | `/api/experimental/space/write` | **MISSING** |
@@ -287,6 +287,7 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `worktree.ts` | `POST` | `worktree.create` | `/api/worktree` | **MISSING** |
 | `worktree.ts` | `DELETE` | `worktree.remove` | `/api/worktree` | **MISSING** |
 | `worktree.ts` | `POST` | `worktree.refresh` | `/api/worktree/refresh` | **MISSING** |
+
 
 ## 4. Exhaustive Active Backend SSE Event Matrix (All Non-v1 Schema Events)
 

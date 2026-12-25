@@ -647,6 +647,438 @@ export class OpencodeApiClient {
     );
   }
 
+  // ===== PHASE 2: Session Queue / Inbox, Lifecycle, Assets, Instructions =====
+  async listSessionInbox(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    const res = await this.request<{ data: Array<Record<string, unknown>> }>(
+      `/api/session/${encodeURIComponent(sessionId)}/inbox`,
+    );
+    return res.data ?? [];
+  }
+
+  async updateSessionInbox(sessionId: string, inboxId: string, delivery: "steer" | "queue"): Promise<void> {
+    await this.request<void>(
+      `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(inboxId)}`,
+      { method: "PATCH", body: JSON.stringify({ delivery }) },
+    );
+  }
+
+  async cancelSessionInbox(sessionId: string, inboxId: string): Promise<void> {
+    await this.request<void>(
+      `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(inboxId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async getSessionStats(): Promise<Record<string, unknown> | null> {
+    try {
+      const res = await this.request<{ data: Record<string, unknown> }>("/api/experimental/session/stats");
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async getActiveSessions(): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>("/api/session/active");
+    return res.data ?? {};
+  }
+
+  async importSession(payload: unknown): Promise<SessionInfo> {
+    const res = await this.request<{ data: SessionInfo }>("/api/experimental/session/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  }
+
+  async moveSession(sessionId: string, directory: string): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/move`, {
+      method: "POST",
+      body: JSON.stringify({ directory }),
+    });
+  }
+
+  async archiveSession(sessionId: string, archived: boolean): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ archived }),
+    });
+  }
+
+  async markSessionViewed(sessionId: string): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/view`, {
+      method: "POST",
+    });
+  }
+
+  async getSessionLog(sessionId: string): Promise<unknown> {
+    return this.request(`/api/experimental/session/${encodeURIComponent(sessionId)}/log`);
+  }
+
+  async waitForSession(sessionId: string): Promise<void> {
+    await this.request<void>(`/api/experimental/session/${encodeURIComponent(sessionId)}/wait`, {
+      method: "POST",
+    });
+  }
+
+  async backgroundSessionTools(sessionId: string): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/background`, {
+      method: "POST",
+    });
+  }
+
+  async sendSyntheticMessage(sessionId: string, text: string, resume = true): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, {
+      method: "POST",
+      body: JSON.stringify({ text, resume }),
+    });
+  }
+
+  async setSessionEnvironment(sessionId: string, env: Record<string, string>): Promise<void> {
+    await this.request<void>(`/api/session/${encodeURIComponent(sessionId)}/environment`, {
+      method: "PUT",
+      body: JSON.stringify({ env }),
+    });
+  }
+
+  async getSessionMessage(sessionId: string, messageId: string): Promise<SessionMessage> {
+    const res = await this.request<{ data: SessionMessage }>(
+      `/api/session/${encodeURIComponent(sessionId)}/message/${encodeURIComponent(messageId)}`,
+    );
+    return res.data;
+  }
+
+  async getSessionContext(sessionId: string): Promise<unknown> {
+    return this.request(`/api/session/${encodeURIComponent(sessionId)}/context`);
+  }
+
+  async generateInSession(sessionId: string, prompt: string): Promise<unknown> {
+    return this.request(`/api/session/${encodeURIComponent(sessionId)}/generate`, {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    });
+  }
+
+  async listSessionAssets(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data: Array<Record<string, unknown>> }>(
+        `/api/experimental/session/${encodeURIComponent(sessionId)}/asset?counts=true&limit=100`,
+      );
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async listSessionInstructionEntries(sessionId: string): Promise<Array<{ key: string; value: unknown }>> {
+    const res = await this.request<{ data: Array<{ key: string; value: unknown }> }>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries`,
+    );
+    return res.data ?? [];
+  }
+
+  async putSessionInstructionEntry(sessionId: string, key: string, value: unknown): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/${encodeURIComponent(key)}`,
+      { method: "PUT", body: JSON.stringify({ value }) },
+    );
+  }
+
+  async deleteSessionInstructionEntry(sessionId: string, key: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/${encodeURIComponent(key)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // ===== PHASE 2: Permissions (Global + Saved Rules CRUD) =====
+  async listGlobalPendingPermissions(): Promise<PermissionRequest[]> {
+    const res = await this.request<{ data: PermissionRequest[] }>("/api/permission/request", {}, true);
+    return res.data ?? [];
+  }
+
+  async listSavedPermissions(): Promise<Array<{ id: string; action: string; resource: string; projectID?: string }>> {
+    const res = await this.request<{
+      data: Array<{ id: string; action: string; resource: string; projectID?: string }>;
+    }>("/api/permission/saved", {}, true);
+    return res.data ?? [];
+  }
+
+  async updateSavedPermission(id: string, patch: { action?: string; resource?: string }): Promise<void> {
+    await this.request(`/api/permission/saved/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async deleteSavedPermission(id: string): Promise<void> {
+    await this.request<void>(`/api/permission/saved/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  // ===== PHASE 2: Credentials CRUD & Account Switcher =====
+  async listCredentials(): Promise<Array<{ id: string; integrationID: string; label?: string; type?: string; active?: boolean }>> {
+    const res = await this.request<{
+      data: Array<{ id: string; integrationID: string; label?: string; type?: string; active?: boolean }>;
+    }>("/api/credential");
+    return res.data ?? [];
+  }
+
+  async createCredential(input: {
+    integrationID: string;
+    label?: string;
+    secret: Record<string, unknown>;
+    activate?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>("/api/credential", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  }
+
+  async updateCredential(credentialId: string, label: string): Promise<void> {
+    await this.request<void>(`/api/credential/${encodeURIComponent(credentialId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ label }),
+    });
+  }
+
+  async activateCredential(credentialId: string): Promise<void> {
+    await this.request<void>(`/api/credential/${encodeURIComponent(credentialId)}/activate`, {
+      method: "POST",
+    });
+  }
+
+  async deleteCredential(credentialId: string): Promise<void> {
+    await this.request<void>(`/api/credential/${encodeURIComponent(credentialId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  // ===== PHASE 2: Background Shells =====
+  async listShells(): Promise<Array<{ id: string; status: string; command: string; cwd: string; exit?: number; pid?: number }>> {
+    const res = await this.request<{
+      data: Array<{ id: string; status: string; command: string; cwd: string; exit?: number; pid?: number }>;
+    }>("/api/shell", {}, true);
+    return res.data ?? [];
+  }
+
+  async createShell(command: string, cwd?: string): Promise<{ id: string; status: string; command: string; cwd: string }> {
+    const res = await this.request<{
+      data: { id: string; status: string; command: string; cwd: string };
+    }>(
+      "/api/shell",
+      {
+        method: "POST",
+        body: JSON.stringify({ command, ...(cwd ? { cwd } : {}) }),
+      },
+      true,
+    );
+    return res.data;
+  }
+
+  async getShell(id: string): Promise<{ id: string; status: string; command: string; cwd: string; exit?: number }> {
+    const res = await this.request<{
+      data: { id: string; status: string; command: string; cwd: string; exit?: number };
+    }>(`/api/shell/${encodeURIComponent(id)}`, {}, true);
+    return res.data;
+  }
+
+  async readShellOutput(id: string, cursor = 0, limit = 32768): Promise<{ text: string; next?: number; eof?: boolean }> {
+    const qs = new URLSearchParams({ cursor: String(cursor), limit: String(limit) });
+    const res = await this.request<{
+      data: { text?: string; chunk?: string; next?: number; eof?: boolean };
+    }>(`/api/shell/${encodeURIComponent(id)}/output?${qs.toString()}`, {}, true);
+    return {
+      text: res.data?.text ?? res.data?.chunk ?? "",
+      next: res.data?.next,
+      eof: res.data?.eof,
+    };
+  }
+
+  async removeShell(id: string): Promise<void> {
+    await this.request<void>(`/api/shell/${encodeURIComponent(id)}`, { method: "DELETE" }, true);
+  }
+
+  // ===== PHASE 2: Interactive PTY & Persistent Terminals =====
+  async listPtys(): Promise<Array<{ id: string; title: string; command: string; status: string; pid: number; exitCode?: number }>> {
+    const res = await this.request<{
+      data: Array<{ id: string; title: string; command: string; status: string; pid: number; exitCode?: number }>;
+    }>("/api/pty", {}, true);
+    return res.data ?? [];
+  }
+
+  async createPty(input?: { command?: string; args?: string[]; cwd?: string; title?: string }): Promise<{
+    id: string;
+    title: string;
+    command: string;
+    status: string;
+    pid: number;
+  }> {
+    const res = await this.request<{
+      data: { id: string; title: string; command: string; status: string; pid: number };
+    }>(
+      "/api/pty",
+      { method: "POST", body: JSON.stringify(input ?? {}) },
+      true,
+    );
+    return res.data;
+  }
+
+  async getPty(ptyId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/pty/${encodeURIComponent(ptyId)}`,
+      {},
+      true,
+    );
+    return res.data;
+  }
+
+  async updatePty(ptyId: string, patch: { title?: string; size?: { rows: number; cols: number } }): Promise<void> {
+    await this.request(
+      `/api/pty/${encodeURIComponent(ptyId)}`,
+      { method: "PUT", body: JSON.stringify(patch) },
+      true,
+    );
+  }
+
+  async removePty(ptyId: string): Promise<void> {
+    await this.request<void>(`/api/pty/${encodeURIComponent(ptyId)}`, { method: "DELETE" }, true);
+  }
+
+  async createPtyConnectToken(ptyId: string): Promise<string> {
+    const res = await this.request<{ data: { ticket?: string; token?: string } }>(
+      `/api/pty/${encodeURIComponent(ptyId)}/connect-token`,
+      {
+        method: "POST",
+        headers: { "x-opencode-ticket": "1" },
+      },
+      true,
+    );
+    return res.data?.ticket ?? res.data?.token ?? "";
+  }
+
+  getPtyWebSocketUrl(ptyId: string, ticket: string): string {
+    const wsBase = this.baseUrl.replace(/^http/i, "ws");
+    const qs = new URLSearchParams({ ticket });
+    if (this.workspaceDir) qs.set("directory", this.workspaceDir);
+    return `${wsBase}/api/pty/${encodeURIComponent(ptyId)}/connect?${qs.toString()}`;
+  }
+
+  async listSessionTerminals(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data: Array<Record<string, unknown>> }>(
+        `/api/experimental/session/${encodeURIComponent(sessionId)}/terminal`,
+      );
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async createSessionTerminal(sessionId: string, input?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/terminal`,
+      { method: "POST", body: JSON.stringify(input ?? {}) },
+    );
+    return res.data;
+  }
+
+  async readSessionTerminal(sessionId: string, lines = 200): Promise<Record<string, unknown> | null> {
+    const res = await this.request<{ data: Record<string, unknown> | null }>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/terminal/read?lines=${lines}`,
+    );
+    return res.data ?? null;
+  }
+
+  async getPersistentPty(ptyId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/persistent-pty/${encodeURIComponent(ptyId)}`,
+    );
+    return res.data;
+  }
+
+  async updatePersistentPty(ptyId: string, patch: Record<string, unknown>): Promise<void> {
+    await this.request(`/api/experimental/persistent-pty/${encodeURIComponent(ptyId)}`, {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async getPersistentPtySnapshot(ptyId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/persistent-pty/${encodeURIComponent(ptyId)}/snapshot`,
+    );
+    return res.data;
+  }
+
+  async removePersistentPty(ptyId: string): Promise<void> {
+    await this.request<void>(`/api/experimental/persistent-pty/${encodeURIComponent(ptyId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async createPersistentPtyConnectToken(ptyId: string): Promise<string> {
+    const res = await this.request<{ data: { ticket?: string; token?: string } }>(
+      `/api/experimental/persistent-pty/${encodeURIComponent(ptyId)}/connect-token`,
+      { method: "POST", headers: { "x-opencode-ticket": "1" } },
+    );
+    return res.data?.ticket ?? res.data?.token ?? "";
+  }
+
+  async shutdownPersistentPtys(): Promise<void> {
+    await this.request<void>("/api/experimental/persistent-pty/shutdown", { method: "POST" });
+  }
+
+  async handoffPersistentPtys(): Promise<unknown> {
+    return this.request("/api/experimental/persistent-pty/handoff", { method: "POST" });
+  }
+
+  // ===== PHASE 2: Background Jobs =====
+  async listJobs(sessionId?: string): Promise<Array<{ id: string; kind?: string; title?: string; status: string; command?: string; sessionID?: string }>> {
+    const qs = sessionId ? `?sessionID=${encodeURIComponent(sessionId)}` : "";
+    const res = await this.request<{
+      data: Array<{ id: string; kind?: string; title?: string; status: string; command?: string; sessionID?: string }>;
+    }>(`/api/experimental/job${qs}`);
+    return res.data ?? [];
+  }
+
+  async cancelJob(id: string, quiet = false): Promise<void> {
+    const qs = quiet ? "?quiet=true" : "";
+    await this.request<void>(`/api/experimental/job/${encodeURIComponent(id)}/cancel${qs}`, {
+      method: "POST",
+    });
+  }
+
+  // ===== PHASE 2: Artifacts Extra =====
+  async listArtifactProviders(): Promise<Array<{ id: string; name?: string }>> {
+    const res = await this.request<{ data: Array<{ id: string; name?: string }> }>(
+      "/api/experimental/artifacts/providers",
+      {},
+      true,
+    );
+    return res.data ?? [];
+  }
+
+  async updateArtifact(
+    artifactId: string,
+    patch: { title?: string; entry?: string; files: Record<string, string> },
+  ): Promise<ArtifactInfo> {
+    const res = await this.request<{ data: ArtifactInfo }>(
+      `/api/experimental/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+      true,
+    );
+    return res.data;
+  }
+
+  getArtifactViewUrl(artifactId: string, entryPath = "index.html"): string {
+    const clean = entryPath.replace(/^\/+/, "");
+    return `${this.baseUrl}/api/experimental/artifacts/${encodeURIComponent(artifactId)}/view/${clean}`;
+  }
+
   subscribeEvents(
     onEvent: (event: OpencodeEvent) => void,
     onStatusChange: (connected: boolean) => void,

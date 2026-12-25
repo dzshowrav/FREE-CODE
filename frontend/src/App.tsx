@@ -56,6 +56,9 @@ import {
   SystemInstructionsModal,
   type SystemInstructionPreset,
 } from "./components/SystemInstructionsModal";
+import { RuntimeControlModal } from "./components/RuntimeControlModal";
+import { SessionInspectorModal } from "./components/SessionInspectorModal";
+import { SecurityCredentialsModal } from "./components/SecurityCredentialsModal";
 import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
@@ -105,6 +108,9 @@ export const App: React.FC = () => {
   const [hubOpen, setHubOpen] = useState(false);
   const [hubTab, setHubTab] = useState<HubTab>("tools");
   const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [runtimeOpen, setRuntimeOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [instructionPresets, setInstructionPresets] = useState<SystemInstructionPreset[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_INSTR_PRESETS);
@@ -254,6 +260,18 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     window.__freeCodeHandleBack = () => {
+      if (securityOpen) {
+        setSecurityOpen(false);
+        return true;
+      }
+      if (inspectorOpen) {
+        setInspectorOpen(false);
+        return true;
+      }
+      if (runtimeOpen) {
+        setRuntimeOpen(false);
+        return true;
+      }
       if (instructionsOpen) {
         setInstructionsOpen(false);
         return true;
@@ -293,6 +311,9 @@ export const App: React.FC = () => {
       return false;
     };
   }, [
+    securityOpen,
+    inspectorOpen,
+    runtimeOpen,
     instructionsOpen,
     hubOpen,
     contextModalOpen,
@@ -1772,6 +1793,9 @@ export const App: React.FC = () => {
           setArtifactOpen(true);
           void loadWorkspaceArtifacts(activeSessionId);
         }}
+        onOpenTerminal={() => setRuntimeOpen(true)}
+        onOpenInspector={() => setInspectorOpen(true)}
+        onOpenSecurity={() => setSecurityOpen(true)}
         onOpenSettings={() => {
           setArtifactOpen(false);
           setActiveTab("settings");
@@ -2293,6 +2317,28 @@ export const App: React.FC = () => {
           if (activeInstructionId === id) setActiveInstructionId(null);
           pushToast("Deleted instruction preset");
         }}
+      />
+
+      {/* Phase 2 Control Panels */}
+      <RuntimeControlModal
+        open={runtimeOpen}
+        activeSessionId={activeSessionId}
+        onClose={() => setRuntimeOpen(false)}
+        onToast={pushToast}
+      />
+
+      <SessionInspectorModal
+        open={inspectorOpen}
+        activeSessionId={activeSessionId}
+        onClose={() => setInspectorOpen(false)}
+        onToast={pushToast}
+      />
+
+      <SecurityCredentialsModal
+        open={securityOpen}
+        onClose={() => setSecurityOpen(false)}
+        onToast={pushToast}
+        onMetadataChanged={() => void refreshMetadata(false)}
       />
 
       {/* Command Palette */}

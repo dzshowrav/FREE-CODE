@@ -11,6 +11,9 @@ import {
   ScrollText,
   Search,
   Settings as SettingsIcon,
+  ShieldCheck,
+  Terminal,
+  Inbox,
   Trash2,
   X,
 } from "lucide-react";
@@ -33,6 +36,9 @@ interface SessionDrawerProps {
   onOpenInstructions?: () => void;
   onOpenToolsHub?: () => void;
   onOpenFiles?: () => void;
+  onOpenTerminal?: () => void;
+  onOpenInspector?: () => void;
+  onOpenSecurity?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -52,6 +58,9 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onOpenInstructions,
   onOpenToolsHub,
   onOpenFiles,
+  onOpenTerminal,
+  onOpenInspector,
+  onOpenSecurity,
   onOpenSettings,
 }) => {
   const [search, setSearch] = useState("");
@@ -306,6 +315,45 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           >
             <FolderGit2 className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
             <span>Files & Diffs</span>
+          </button>
+        )}
+        {onOpenTerminal && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenTerminal();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <Terminal className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Terminal, Shells & Jobs</span>
+          </button>
+        )}
+        {onOpenInspector && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenInspector();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <Inbox className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Session Inspector</span>
+          </button>
+        )}
+        {onOpenSecurity && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSecurity();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <ShieldCheck className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>Credentials & Rules</span>
           </button>
         )}
         {onOpenSettings && (

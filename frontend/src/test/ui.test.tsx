@@ -12,6 +12,9 @@ import { FormPromptDialog } from "../components/FormPromptDialog";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
+import { RuntimeControlModal } from "../components/RuntimeControlModal";
+import { SessionInspectorModal } from "../components/SessionInspectorModal";
+import { SecurityCredentialsModal } from "../components/SecurityCredentialsModal";
 import { ArtifactPanel } from "../components/ArtifactPanel";
 import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
@@ -722,6 +725,37 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     fireEvent.change(editBox, { target: { value: "Updated prompt" } });
     fireEvent.click(screen.getByRole("button", { name: "Save & resend" }));
     expect(onEdit).toHaveBeenCalledWith("usr_1", "Updated prompt");
+  });
+
+  it("renders Phase 2 RuntimeControlModal, SessionInspectorModal, and SecurityCredentialsModal with zero native chrome", () => {
+    render(
+      <>
+        <RuntimeControlModal
+          open
+          initialTab="terminal"
+          activeSessionId="ses_test"
+          onClose={vi.fn()}
+          onToast={vi.fn()}
+        />
+        <SessionInspectorModal
+          open
+          initialTab="queue"
+          activeSessionId="ses_test"
+          onClose={vi.fn()}
+          onToast={vi.fn()}
+        />
+        <SecurityCredentialsModal
+          open
+          initialTab="credentials"
+          onClose={vi.fn()}
+          onToast={vi.fn()}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("Terminal, Shells & Jobs")).toBeInTheDocument();
+    expect(screen.getByText("Session Inspector")).toBeInTheDocument();
+    expect(screen.getByText("Credentials & Permissions")).toBeInTheDocument();
   });
 
   it("queries session messages with limit <= 200 matching opencode schema", async () => {
