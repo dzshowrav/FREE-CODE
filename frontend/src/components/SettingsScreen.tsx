@@ -36,6 +36,7 @@ import { CustomSwitch } from "./ui/CustomSwitch";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { CustomProviderDrawer } from "./CustomProviderDrawer";
 import { opencodeClient } from "../api/opencodeClient";
+import { formatModelPrice } from "../utils/modelPricing";
 
 interface SettingsScreenProps {
   theme: "dark" | "light";
@@ -136,12 +137,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     const providerMap = new Map(providers.map((p) => [p.id, p.name]));
     return models
       .filter((m) => m.enabled && (!m.type || m.type === "chat"))
-      .map((m) => ({
-        value: `${m.providerID}/${m.id}`,
-        label: m.name || m.id,
-        group: providerMap.get(m.providerID) || m.providerID,
-        meta: `${Math.round(m.limit.context / 1000)}k ctx`,
-      }));
+      .map((m) => {
+        const price = formatModelPrice(m);
+        const ctx = `${Math.round(m.limit.context / 1000)}k ctx`;
+        return {
+          value: `${m.providerID}/${m.id}`,
+          label: m.name || m.id,
+          group: providerMap.get(m.providerID) || m.providerID,
+          meta: price ? `${price} · ${ctx}` : ctx,
+        };
+      });
   }, [models, providers]);
 
   const providerOptions = useMemo(() => {

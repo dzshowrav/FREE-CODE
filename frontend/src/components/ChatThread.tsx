@@ -43,6 +43,7 @@ interface ChatThreadProps {
   loading: boolean;
   running: boolean;
   activeModelLabel: string;
+  activeModelIsFree?: boolean;
   activeAgentId: string;
   agents: AgentInfo[];
   availableVariants: string[];
@@ -86,6 +87,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   loading,
   running,
   activeModelLabel,
+  activeModelIsFree = false,
   activeAgentId,
   agents,
   availableVariants,
@@ -887,6 +889,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   <span className="fc-mono text-[var(--fc-text-primary)] truncate">
                     {activeModelLabel}
                   </span>
+                  {activeModelIsFree && (
+                    <span className="shrink-0 px-1 py-0.5 rounded bg-[#39845B]/15 text-[#39845B] text-[9.5px] font-semibold leading-none">
+                      Free
+                    </span>
+                  )}
                 </button>
 
                 <button

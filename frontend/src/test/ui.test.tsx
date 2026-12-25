@@ -27,6 +27,7 @@ import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
 import { SlashCommandSheet } from "../components/SlashCommandSheet";
 import { BootstrapSplash } from "../components/BootstrapSplash";
+import { formatModelPrice, isFreeModel } from "../utils/modelPricing";
 import { opencodeClient } from "../api/opencodeClient";
 import { ACTIVE_EVENT_SET, ACTIVE_OPENCODE_EVENTS, EVENT_INVALIDATION_MAP } from "../sync/opencodeEvents";
 import { App } from "../App";
@@ -1387,5 +1388,76 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     }
     expect(missingNoValidate).toEqual([]);
     expect(stockTags).toEqual([]);
+  });
+
+  it("auto-marks free models like OpenCode CLI (cost input===0 + :free/-free fallback) with Free filter & badges", () => {
+    expect(isFreeModel({ id: "gpt-4o", cost: [{ input: 2.5, output: 10 }] })).toBe(false);
+    expect(isFreeModel({ id: "big-pickle", cost: [{ input: 0, output: 0 }] })).toBe(true);
+    expect(
+      isFreeModel({
+        id: "tiered-model",
+        cost: [
+          { input: 0, output: 0 },
+          { tier: { type: "context", size: 200000 }, input: 1.5, output: 5 },
+        ],
+      }),
+    ).toBe(false);
+    expect(isFreeModel({ id: "google/gemini-2.5-flash:free" })).toBe(true);
+    expect(isFreeModel({ id: "deepseek-r1-free" })).toBe(true);
+    expect(formatModelPrice({ id: "claude-sonnet", cost: [{ input: 3, output: 15 }] })).toBe("$3/$15");
+    expect(formatModelPrice({ id: "big-pickle", cost: [{ input: 0, output: 0 }] })).toBe("Free");
+
+    render(
+      <ModelPickerSheet
+        open={true}
+        onClose={vi.fn()}
+        providers={[{ id: "openrouter", name: "OpenRouter" } as never]}
+        models={[
+          {
+            id: "paid-model",
+            modelID: "paid-model",
+            providerID: "openrouter",
+            name: "Paid Model",
+            status: "active",
+            enabled: true,
+            limit: { context: 128000, output: 8192 },
+            cost: [{ input: 3, output: 15 }],
+          },
+          {
+            id: "zero-cost-model",
+            modelID: "zero-cost-model",
+            providerID: "openrouter",
+            name: "Zero Cost Model",
+            status: "active",
+            enabled: true,
+            limit: { context: 128000, output: 8192 },
+            cost: [{ input: 0, output: 0 }],
+          },
+          {
+            id: "router/llama:free",
+            modelID: "router/llama:free",
+            providerID: "openrouter",
+            name: "Llama Free",
+            status: "active",
+            enabled: true,
+            limit: { context: 64000, output: 4096 },
+          },
+        ]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+      />,
+    );
+
+    const options = screen.getAllByRole("option");
+    expect(options[0]).toHaveTextContent("Zero Cost Model");
+    expect(options[0]).toHaveTextContent("Free");
+    expect(options[1]).toHaveTextContent("Llama Free");
+    expect(options[2]).toHaveTextContent("Paid Model");
+    expect(options[2]).toHaveTextContent("$3/$15");
+
+    fireEvent.click(screen.getByRole("button", { name: "Free (2)" }));
+    const filtered = screen.getAllByRole("option");
+    expect(filtered).toHaveLength(2);
+    expect(screen.queryByText("Paid Model")).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Search } from "lucide-react";
 import type { ModelInfo, ProviderInfo } from "../types/opencode";
+import { formatModelPrice, isFreeModel } from "../utils/modelPricing";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 
@@ -54,6 +55,11 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
     [models],
   );
 
+  const freeCount = useMemo(
+    () => chatModels.filter((m) => isFreeModel(m)).length,
+    [chatModels],
+  );
+
   const availableProviders = useMemo(() => {
     const counts = new Map<string, number>();
     for (const m of chatModels) {
@@ -70,11 +76,17 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
     const q = query.trim().toLowerCase();
     return chatModels
       .filter((m) => {
-        if (providerFilter !== "all" && m.providerID !== providerFilter) return false;
+        if (providerFilter === "__free__") {
+          if (!isFreeModel(m)) return false;
+        } else if (providerFilter !== "all" && m.providerID !== providerFilter) {
+          return false;
+        }
         if (!q) return true;
         const pName = (providerNames.get(m.providerID) || m.providerID).toLowerCase();
         const fullRef = `${m.providerID}/${m.id}`.toLowerCase();
+        const freeHit = q === "free" && isFreeModel(m);
         return (
+          freeHit ||
           (m.name || "").toLowerCase().includes(q) ||
           fullRef.includes(q) ||
           pName.includes(q)
@@ -85,6 +97,8 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
         const refB = `${b.providerID}/${b.id}`;
         if (refA === activeModelRef) return -1;
         if (refB === activeModelRef) return 1;
+        const freeDiff = Number(isFreeModel(b)) - Number(isFreeModel(a));
+        if (freeDiff !== 0) return freeDiff;
         return 0;
       });
   }, [chatModels, providerFilter, query, providerNames, activeModelRef]);
@@ -104,7 +118,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
         />
       </div>
 
-      {availableProviders.length > 1 && (
+      {(availableProviders.length > 1 || freeCount > 0) && (
         <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
@@ -117,6 +131,19 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
           >
             All ({chatModels.length})
           </button>
+          {freeCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setProviderFilter("__free__")}
+              className={`fc-focus-ring shrink-0 px-3 py-1.5 rounded-[var(--fc-radius-pill)] text-[12px] font-semibold border transition-colors ${
+                providerFilter === "__free__"
+                  ? "bg-[#39845B]/15 text-[#39845B] border-[#39845B]/45"
+                  : "bg-[var(--fc-bg-elevated)] text-[#39845B] border-[var(--fc-border)]"
+              }`}
+            >
+              Free ({freeCount})
+            </button>
+          )}
           {availableProviders.map((prov) => (
             <button
               key={prov.id}
@@ -150,6 +177,8 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
             const ref = `${m.providerID}/${m.id}`;
             const active = ref === activeModelRef;
             const pName = providerNames.get(m.providerID) || m.providerID;
+            const free = isFreeModel(m);
+            const priceLabel = formatModelPrice(m);
             return (
               <button
                 key={ref}
@@ -167,8 +196,15 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
                 }`}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="text-[14px] font-medium text-[var(--fc-text-primary)] truncate">
-                    {m.name || m.id}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[14px] font-medium text-[var(--fc-text-primary)] truncate">
+                      {m.name || m.id}
+                    </span>
+                    {free && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[#39845B]/15 border border-[#39845B]/35 text-[#39845B] text-[10px] font-semibold leading-none">
+                        Free
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-[var(--fc-text-secondary)] truncate mt-0.5">
                     <span>{pName}</span>
@@ -180,6 +216,12 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
                         <span className="shrink-0">{Math.round(m.limit.context / 1000)}k ctx</span>
                       </>
                     ) : null}
+                    {!free && priceLabel && (
+                      <>
+                        <span>·</span>
+                        <span className="shrink-0 fc-mono">{priceLabel}</span>
+                      </>
+                    )}
                   </div>
                 </div>
                 {active && <Check className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />}

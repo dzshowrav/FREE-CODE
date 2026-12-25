@@ -44,6 +44,7 @@ import type {
 } from "./types/opencode";
 import { BootstrapSplash } from "./components/BootstrapSplash";
 import { CustomClipboardBar } from "./components/ui/CustomClipboardBar";
+import { isFreeModel } from "./utils/modelPricing";
 import { ChatThread } from "./components/ChatThread";
 import { SessionDrawer } from "./components/SessionDrawer";
 import { ArtifactPanel, type LocalPreviewArtifact } from "./components/ArtifactPanel";
@@ -2069,6 +2070,7 @@ export const App: React.FC = () => {
                 loading={loadingMessages}
                 running={isActiveRunning}
                 activeModelLabel={activeModelRef || "Configure in Settings"}
+                activeModelIsFree={Boolean(activeModelObj && isFreeModel(activeModelObj))}
                 activeAgentId={activeAgentId}
                 agents={agents}
                 availableVariants={availableVariants}

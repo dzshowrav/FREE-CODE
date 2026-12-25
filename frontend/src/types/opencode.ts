@@ -314,6 +314,12 @@ export interface ModelInfo {
     promotion?: { factor: number; until: string };
   };
   limit: { context: number; input?: number; output: number };
+  cost?: Array<{
+    tier?: { type: "context"; size: number };
+    input: number;
+    output: number;
+    cache?: { read: number; write: number };
+  }>;
 }
 
 export interface IntegrationInfo {
