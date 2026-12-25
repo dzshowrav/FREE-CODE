@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Bot,
+  ChevronUp,
   CornerDownRight,
   FolderGit2,
   GitBranch,
@@ -75,6 +76,11 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [shutterOpen, setShutterOpen] = useState(false);
+
+  useEffect(() => {
+    if (!openMobile) setShutterOpen(false);
+  }, [openMobile]);
 
   const ordered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -275,148 +281,135 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
         )}
       </div>
 
-      {/* Docked Sidebar Footer Navigation (replaces bottom nav bar on phone) */}
-      <div
-        className="shrink-0 border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-2.5 py-2 space-y-0.5"
-        style={isMobileDrawer ? { paddingBottom: "calc(8px + var(--fc-safe-bottom))" } : undefined}
-      >
-        {onOpenInstructions && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenInstructions();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <ScrollText className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="truncate">System instructions</div>
-              {activeInstructionTitle && (
-                <div className="text-[11px] font-normal text-[var(--fc-text-muted)] truncate">
-                  {activeInstructionTitle}
-                </div>
-              )}
+      {/* Prototype shop-shutter roll-up workspace menu */}
+      <div className="shrink-0 bg-[var(--fc-bg-surface)]">
+        <div
+          id="fc-sidebar-shutter"
+          data-open={shutterOpen ? "true" : "false"}
+          aria-hidden={!shutterOpen}
+          className="fc-shutter"
+          {...(!shutterOpen ? ({ inert: true } as Record<string, boolean>) : {})}
+        >
+          <div className="fc-shutter-inner">
+            <nav
+              aria-label="Workspace tools menu"
+              className="max-h-[58vh] overflow-y-auto fc-scroll border-t border-[var(--fc-border)] py-1 shadow-[0_-6px_16px_rgba(0,0,0,0.06)]"
+            >
+              {[
+                onOpenInstructions && {
+                  label: "System instructions",
+                  sub: activeInstructionTitle,
+                  Icon: ScrollText,
+                  accent: true,
+                  action: onOpenInstructions,
+                },
+                onOpenToolsHub && {
+                  label: "Tools, MCP & Skills",
+                  Icon: Layers,
+                  action: onOpenToolsHub,
+                },
+                onOpenFiles && {
+                  label: "Files & Diffs",
+                  Icon: FolderGit2,
+                  action: onOpenFiles,
+                },
+                onOpenTerminal && {
+                  label: "Terminal, Shells & Jobs",
+                  Icon: Terminal,
+                  action: onOpenTerminal,
+                },
+                onOpenInspector && {
+                  label: "Session Inspector",
+                  Icon: Inbox,
+                  action: onOpenInspector,
+                },
+                onOpenSecurity && {
+                  label: "Credentials & Rules",
+                  Icon: ShieldCheck,
+                  action: onOpenSecurity,
+                },
+                onOpenDevTools && {
+                  label: "DevTools, Git & Config",
+                  Icon: GitBranch,
+                  action: onOpenDevTools,
+                },
+                onOpenStudio && {
+                  label: "Studio, Blobs & Voice",
+                  Icon: Sparkles,
+                  action: onOpenStudio,
+                },
+                onOpenRemote && {
+                  label: "Remote, Pairing & Sync",
+                  Icon: Laptop,
+                  action: onOpenRemote,
+                },
+                onOpenSettings && {
+                  label: "Settings",
+                  Icon: SettingsIcon,
+                  action: onOpenSettings,
+                },
+              ]
+                .filter(Boolean)
+                .map((item) => {
+                  const row = item as {
+                    label: string;
+                    sub?: string;
+                    Icon: React.FC<{ className?: string }>;
+                    accent?: boolean;
+                    action: () => void;
+                  };
+                  return (
+                    <button
+                      key={row.label}
+                      type="button"
+                      onClick={() => {
+                        setShutterOpen(false);
+                        row.action();
+                        if (isMobileDrawer) onCloseMobile();
+                      }}
+                      className="fc-focus-ring w-full h-[40px] flex items-center gap-3 px-4 text-left text-[13px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] active:bg-[var(--fc-bg-elevated)] transition-colors"
+                    >
+                      <row.Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          row.accent ? "text-[var(--fc-accent)]" : "text-[var(--fc-text-secondary)]"
+                        }`}
+                      />
+                      <span className="truncate flex-1">{row.label}</span>
+                      {row.sub && (
+                        <span className="text-[11px] font-normal text-[var(--fc-text-muted)] truncate max-w-[96px]">
+                          {row.sub}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </nav>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          aria-expanded={shutterOpen}
+          aria-controls="fc-sidebar-shutter"
+          onClick={() => setShutterOpen((v) => !v)}
+          className="fc-focus-ring w-full min-h-[56px] border-t border-[var(--fc-border)] flex items-center gap-2.5 px-3.5 text-left hover:bg-[var(--fc-bg-hover)] transition-colors"
+          style={isMobileDrawer ? { paddingBottom: "var(--fc-safe-bottom)" } : undefined}
+        >
+          <BrandMark size={26} />
+          <div className="min-w-0 flex-1">
+            <div className="text-[13.5px] font-semibold text-[var(--fc-text-primary)] truncate">
+              FREE-CODE Workspace
             </div>
-          </button>
-        )}
-        {onOpenToolsHub && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenToolsHub();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <Layers className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Tools, MCP & Skills</span>
-          </button>
-        )}
-        {onOpenFiles && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenFiles();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <FolderGit2 className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Files & Diffs</span>
-          </button>
-        )}
-        {onOpenTerminal && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenTerminal();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <Terminal className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Terminal, Shells & Jobs</span>
-          </button>
-        )}
-        {onOpenInspector && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenInspector();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <Inbox className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Session Inspector</span>
-          </button>
-        )}
-        {onOpenSecurity && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenSecurity();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <ShieldCheck className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Credentials & Rules</span>
-          </button>
-        )}
-        {onOpenDevTools && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenDevTools();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <GitBranch className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>DevTools, Git & Config</span>
-          </button>
-        )}
-        {onOpenStudio && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenStudio();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <Sparkles className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Studio, Blobs & Voice</span>
-          </button>
-        )}
-        {onOpenRemote && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenRemote();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <Laptop className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Remote, Pairing & Sync</span>
-          </button>
-        )}
-        {onOpenSettings && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenSettings();
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
-          >
-            <SettingsIcon className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
-            <span>Settings</span>
-          </button>
-        )}
+            <div className="text-[11px] text-[var(--fc-text-muted)] truncate">
+              Tools, Terminal, Rules & Settings
+            </div>
+          </div>
+          <ChevronUp
+            className={`w-4 h-4 text-[var(--fc-text-secondary)] shrink-0 transition-transform duration-300 ${
+              shutterOpen ? "rotate-180" : ""
+            }`}
+          />
+        </button>
       </div>
     </div>
   );

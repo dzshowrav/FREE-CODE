@@ -6,6 +6,7 @@ import { ToolCallCard } from "../components/ToolCallCard";
 import { SelectCombobox } from "../components/ui/SelectCombobox";
 import { CustomSwitch } from "../components/ui/CustomSwitch";
 import { ConfirmActionModal } from "../components/ui/ConfirmActionModal";
+import { SessionDrawer } from "../components/SessionDrawer";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { ModelPickerSheet } from "../components/ModelPickerSheet";
 import { AttachmentSheet } from "../components/AttachmentSheet";
@@ -1041,5 +1042,49 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe("DELETE");
     fetchSpy.mockRestore();
+  });
+
+  it("supports Phase 3 shop-shutter sidebar toggle & ToolCallCard sticky-track scrolling", () => {
+    const onOpenSettings = vi.fn();
+    const { container } = render(
+      <>
+        <SessionDrawer
+          openMobile={false}
+          onCloseMobile={vi.fn()}
+          collapsedDesktop={false}
+          onToggleCollapseDesktop={vi.fn()}
+          sessions={[]}
+          activeSessionId={null}
+          runningSessions={new Set()}
+          onSelectSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onDeleteSession={vi.fn()}
+          onOpenSettings={onOpenSettings}
+        />
+        <ToolCallCard
+          tool={{
+            type: "tool",
+            id: "tc_sticky",
+            name: "read",
+            state: {
+              status: "completed",
+              input: { path: "README.md" },
+              content: [{ type: "text", text: "Hello sticky card" }],
+            },
+          }}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    const trigger = screen.getByRole("button", { name: /FREE-CODE Workspace/i });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector(".fc-card-track")).not.toBeNull();
+    expect(container.querySelector(".fc-card-view")).not.toBeNull();
+    expect(container.querySelector(".fc-card-body")).not.toBeNull();
   });
 });

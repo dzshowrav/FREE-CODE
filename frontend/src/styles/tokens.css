@@ -246,6 +246,66 @@ button:not(:disabled):active,
   animation: fc-fade-slide-up var(--fc-duration-base) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes fc-slide-over-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.fc-slide-over-enter {
+  animation: fc-slide-over-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Prototype shop-shutter roll-up menu inside sidebar */
+.fc-shutter {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 340ms cubic-bezier(0.3, 0.8, 0.3, 1);
+  flex: none;
+}
+
+.fc-shutter[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.fc-shutter-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Prototype sticky-track conversation card scrolling */
+.fc-card-track {
+  margin: 8px 0;
+}
+
+.fc-card {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.fc-card-view {
+  overflow: clip;
+  max-height: calc(100vh - 190px);
+  max-height: calc(100svh - 190px);
+}
+
+.fc-card-body {
+  display: flow-root;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-shutter,
+  .fc-slide-over-enter {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
 .fc-skeleton {
   background: linear-gradient(
     90deg,

@@ -157,6 +157,23 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     scrollStopTimerRef.current = window.setTimeout(() => {
       setIsUserScrolling(false);
     }, 180);
+
+    // Prototype sticky-track scroll physics for tall open tool/diff cards
+    requestAnimationFrame(() => {
+      const containerTop = el.getBoundingClientRect().top;
+      const tracks = el.querySelectorAll<HTMLElement>(".fc-card-track");
+      tracks.forEach((track) => {
+        const dist = Number(track.dataset.fcDistance || 0);
+        const body = track.querySelector<HTMLElement>(".fc-card-body");
+        if (!body) return;
+        if (dist <= 0) {
+          body.style.transform = "";
+          return;
+        }
+        const moved = Math.min(dist, Math.max(0, containerTop - track.getBoundingClientRect().top));
+        body.style.transform = moved > 0 ? `translateY(${-moved}px)` : "";
+      });
+    });
   };
 
   const handleUserScrollIntent = () => {

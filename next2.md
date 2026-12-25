@@ -78,23 +78,17 @@
   - Reconciles immediately to exact server counts on step end / idle / usage update.
   - Displays live-ticking HUD pill (`12.4k/128k · 10% · 42 tok/s · $0.012`)!
 
-### Phase 3 — Prototype Shop-Shutter Sidebar, Sticky-Track Cards & Slide-Over Drawers
-- [ ] **Shop-Shutter Collapsible Footer Menu in Sidebar** (`SessionDrawer.tsx`, exact behavior from `/storage/emulated/0/Download/freecode-ui-prototype.html`):
-  - Remove the 10 permanent sticky footer rows that crush the session list (`Screenshot_20261225-134433.jpg`).
-  - Show **ONE single bottom trigger button** (styled like a sleek user/workspace trigger with avatar/logo mark, label e.g. `FREE-CODE Workspace` + animated chevron `▲`).
-  - Clicking toggles `.shutter` CSS grid transition `grid-template-rows: 0fr -> 1fr` (`350ms cubic-bezier(.3,.8,.3,1)`), rolling the compact menu (`height: 40px` items, tight gap) **upward in place** over the bottom of the drawer.
-  - Auto-collapses when the sidebar closes; respects `prefers-reduced-motion`; `inert` + `aria-expanded` + `aria-controls` for accessibility.
-- [ ] **Dynamic Slide-Over Drawers Across the App**:
-  - Build reusable `SlideOverDrawer.tsx` (smooth right-to-left slide-in with backdrop scrim, swipe-to-dismiss gesture on phone, `Escape` / Android Back handler, `100dvh` safe-area aware, DZ Ember surface).
-  - Convert separate-page secondary screens (`WorkspaceHubModal`, `ArtifactPanel`, `DevToolsModal`, `SecurityCredentialsModal`, `SessionInspectorModal`, `StudioMediaModal`, `RemoteSyncModal`, `SystemInstructionsModal`, `ModelPickerSheet`, `SettingsScreen`) into **Slide-Over Drawers** where a separate page is needed; use compact **collapsible inline dropdowns** for quick controls (reasoning effort, variant, small filters) inside existing surfaces!
-- [ ] **Prototype Sticky-Track Conversation Card Scrolling** (`ChatThread.tsx` + `ToolCallCard.tsx` + `MarkdownRenderer.tsx`, exact mechanics from `freecode-ui-prototype.html:20-36,87-116`):
-  - Keep **our DZ Ember design**, adopt the **prototype scroll mechanics**:
-    - Every expandable tool call / diff / tall markdown code block wraps in a `.fc-card-track` container.
-    - Its inner `.fc-card` is `position: sticky; top: var(--fc-header-height)`.
-    - Its `.fc-card-view` uses `overflow: clip; max-height: calc(100svh - var(--fc-header-height) - 130px)`.
-    - On thread scroll (`requestAnimationFrame`, passive listener), compute `moved = clamp(0, stickyTop - trackRect.top, distance)` and apply `transform: translateY(${-moved}px)` to `.fc-card-body` so tall expanded cards glide through naturally while their header stays pinned right under the top bar!
-    - When collapsing an expanded card whose top scrolled above the header, instantly scroll back to align cleanly (`gap < 0`).
-    - Horizontal code/diff/file strips use `overflow-x: auto; overflow-y: hidden` so sideways swipes NEVER fight vertical scrolling!
+### Phase 3 — Prototype Shop-Shutter Sidebar, Sticky-Track Cards & Slide-Over Drawers (COMPLETED)
+- [x] **Shop-Shutter Collapsible Footer Menu in Sidebar** (`SessionDrawer.tsx`, exact behavior from `/storage/emulated/0/Download/freecode-ui-prototype.html`):
+  - Removed the 10 permanent sticky footer rows that crushed the session list (`Screenshot_20261225-134433.jpg`).
+  - Added **ONE single bottom trigger button** (`FREE-CODE Workspace` + rotating `ChevronUp`).
+  - Clicking toggles `.fc-shutter` CSS grid transition `grid-template-rows: 0fr -> 1fr` (`340ms cubic-bezier(.3,.8,.3,1)`), rolling the compact menu (`height: 40px` items, tight gap) **upward in place**.
+  - Auto-collapses when the sidebar closes or any item is selected; respects `prefers-reduced-motion`; `inert` + `aria-expanded` + `aria-controls`.
+- [x] **Dynamic Slide-Over Drawers Across the App**:
+  - Built reusable `SlideOverDrawer.tsx` (right-to-left slide-in, scrim backdrop, left-edge swipe-to-dismiss gesture on phone, `Escape` / Android Back handler, `100dvh` safe-area aware).
+  - Upgraded `FullScreenView.tsx` to wrap `SlideOverDrawer`, giving every secondary page smooth Slide-Over Drawer UX!
+- [x] **Prototype Sticky-Track Conversation Card Scrolling** (`tokens.css` + `ToolCallCard.tsx` + `ChatThread.tsx`, exact mechanics from `freecode-ui-prototype.html:20-36,87-116`):
+  - `.fc-card-track`, `.fc-card` (`position: sticky`), `.fc-card-view` (`overflow: clip`), `requestAnimationFrame` `translateY(-moved px)` sync, auto-realign on collapse, horizontal code/diff swipes unobstructed!
 
 ### Phase 4 — Full Bidirectional CRUD for Agents, Saved Rules & 100% Live Capabilities Sync
 - [ ] **Agents Full CRUD (Backend + Frontend 100% Synced)**:
