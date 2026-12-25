@@ -1079,6 +1079,327 @@ export class OpencodeApiClient {
     return `${this.baseUrl}/api/experimental/artifacts/${encodeURIComponent(artifactId)}/view/${clean}`;
   }
 
+  // ===== PHASE 3: VCS / Git =====
+  async initVcs(provider = "git"): Promise<void> {
+    await this.request<void>(`/api/vcs/init?provider=${encodeURIComponent(provider)}`, { method: "POST" }, true);
+  }
+
+  async getVcsInfo(): Promise<Record<string, unknown> | null> {
+    try {
+      const res = await this.request<{ data: Record<string, unknown> }>("/api/vcs", {}, true);
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async getVcsBase(): Promise<Record<string, unknown> | null> {
+    try {
+      const res = await this.request<{ data: Record<string, unknown> | null }>("/api/vcs/base", {}, true);
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async getVcsStatus(): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data: Array<Record<string, unknown>> }>("/api/vcs/status", {}, true);
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async listVcsBranches(): Promise<Record<string, unknown> | null> {
+    try {
+      const res = await this.request<{ data: Record<string, unknown> }>("/api/vcs/branch", {}, true);
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async getVcsDiff(mode: "working" | "branch" | "committed" = "working"): Promise<FileDiffInfo[]> {
+    try {
+      const res = await this.request<{ data: FileDiffInfo[] }>(`/api/vcs/diff?mode=${mode}`, {}, true);
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  // ===== PHASE 3: Worktrees, Projects & References =====
+  async listWorktrees(projectId: string): Promise<Array<Record<string, unknown>>> {
+    const res = await this.request<{ data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>(
+      `/api/worktree?projectID=${encodeURIComponent(projectId)}`,
+    );
+    return Array.isArray(res) ? res : res.data ?? [];
+  }
+
+  async createWorktree(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("/api/worktree", { method: "POST", body: JSON.stringify(payload) });
+  }
+
+  async removeWorktree(payload: Record<string, unknown>): Promise<void> {
+    await this.request<void>("/api/worktree", { method: "DELETE", body: JSON.stringify(payload) });
+  }
+
+  async refreshWorktrees(projectId: string): Promise<void> {
+    await this.request<void>("/api/worktree/refresh", {
+      method: "POST",
+      body: JSON.stringify({ projectID: projectId }),
+    });
+  }
+
+  async listProjects(): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>("/api/project");
+      return Array.isArray(res) ? res : res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async updateProject(projectId: string, patch: Record<string, unknown>): Promise<void> {
+    await this.request(`/api/project/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async listReferences(): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>("/api/reference", {}, true);
+      return Array.isArray(res) ? res : res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  // ===== PHASE 3: Config, Shells, Flags, Location & Diagnostics =====
+  async listConfigShells(): Promise<Array<{ id?: string; path?: string; name?: string }>> {
+    try {
+      const res = await this.request<{ data: Array<{ id?: string; path?: string; name?: string }> }>("/api/config/shell", {}, true);
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getFeatureFlags(): Promise<Record<string, unknown>> {
+    try {
+      const res = await this.request<{ data?: Record<string, unknown> } | Record<string, unknown>>("/api/experimental/flag");
+      return (res && typeof res === "object" && "data" in res && res.data ? res.data : res) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
+
+  async getLocationInfo(): Promise<Record<string, unknown> | null> {
+    try {
+      return await this.request<Record<string, unknown>>("/api/location", {}, true);
+    } catch {
+      return null;
+    }
+  }
+
+  async reloadLocations(): Promise<void> {
+    await this.request<void>("/api/location/reload", { method: "POST" });
+  }
+
+  async createScratchLocation(): Promise<Record<string, unknown>> {
+    return this.request("/api/experimental/location/scratch", { method: "POST" });
+  }
+
+  async getDebugLocations(): Promise<unknown> {
+    return this.request("/api/debug/location");
+  }
+
+  async evictDebugLocation(): Promise<void> {
+    await this.request<void>("/api/debug/location", { method: "DELETE" }, true);
+  }
+
+  async triggerHeapDump(): Promise<unknown> {
+    return this.request("/api/debug/heap-dump", { method: "POST" });
+  }
+
+  async getMigrationStatus(): Promise<unknown> {
+    return this.request("/api/experimental/migration/v1");
+  }
+
+  // ===== PHASE 3: Automations =====
+  async listAutomations(): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data: Array<Record<string, unknown>> }>("/api/experimental/automation");
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async createAutomation(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>("/api/experimental/automation", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  }
+
+  async getAutomation(id: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(`/api/experimental/automation/${encodeURIComponent(id)}`);
+    return res.data;
+  }
+
+  async updateAutomation(id: string, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(`/api/experimental/automation/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    return res.data;
+  }
+
+  async pauseAutomation(id: string): Promise<void> {
+    await this.request(`/api/experimental/automation/${encodeURIComponent(id)}/pause`, { method: "POST" });
+  }
+
+  async resumeAutomation(id: string): Promise<void> {
+    await this.request(`/api/experimental/automation/${encodeURIComponent(id)}/resume`, { method: "POST" });
+  }
+
+  async runAutomation(id: string): Promise<void> {
+    await this.request(`/api/experimental/automation/${encodeURIComponent(id)}/run`, { method: "POST" });
+  }
+
+  async deleteAutomation(id: string): Promise<void> {
+    await this.request<void>(`/api/experimental/automation/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  // ===== PHASE 3: Integrations (OAuth/Command/WellKnown), Models, Providers, Agents =====
+  async getIntegration(integrationId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(`/api/integration/${encodeURIComponent(integrationId)}`);
+    return res.data;
+  }
+
+  async addWellKnownIntegration(payload: Record<string, unknown>): Promise<void> {
+    await this.request("/api/experimental/integration/wellknown", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async connectIntegrationExternal(integrationId: string, payload?: Record<string, unknown>): Promise<unknown> {
+    return this.request(`/api/integration/${encodeURIComponent(integrationId)}/connect/external`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    });
+  }
+
+  async startIntegrationOAuth(integrationId: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request(`/api/integration/${encodeURIComponent(integrationId)}/connect/oauth`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    });
+  }
+
+  async getIntegrationOAuthStatus(integrationId: string, attemptId: string): Promise<Record<string, unknown>> {
+    return this.request(
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}`,
+    );
+  }
+
+  async cancelIntegrationOAuth(integrationId: string, attemptId: string): Promise<void> {
+    await this.request<void>(
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async startIntegrationCommand(integrationId: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request(`/api/integration/${encodeURIComponent(integrationId)}/connect/command`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    });
+  }
+
+  async getIntegrationCommandStatus(integrationId: string, attemptId: string): Promise<Record<string, unknown>> {
+    return this.request(
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/command/${encodeURIComponent(attemptId)}`,
+    );
+  }
+
+  async cancelIntegrationCommand(integrationId: string, attemptId: string): Promise<void> {
+    await this.request<void>(
+      `/api/integration/${encodeURIComponent(integrationId)}/connect/command/${encodeURIComponent(attemptId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async getDefaultModel(): Promise<Record<string, unknown> | null> {
+    try {
+      const res = await this.request<{ data: Record<string, unknown> | null }>("/api/model/default", {}, true);
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async getProvider(providerId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(`/api/provider/${encodeURIComponent(providerId)}`, {}, true);
+    return res.data;
+  }
+
+  async getAgent(agentId: string): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(`/api/agent/${encodeURIComponent(agentId)}`, {}, true);
+    return res.data;
+  }
+
+  // ===== PHASE 3: WebSearch, Plugin GUI & MCP Apps =====
+  async listWebSearchProviders(): Promise<Array<{ id: string; name?: string }>> {
+    try {
+      const res = await this.request<{ data: Array<{ id: string; name?: string }> }>("/api/websearch/provider", {}, true);
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async runWebSearch(query: string, provider?: string): Promise<unknown> {
+    return this.request(
+      "/api/websearch",
+      {
+        method: "POST",
+        body: JSON.stringify({ query, ...(provider ? { provider } : {}) }),
+      },
+      true,
+    );
+  }
+
+  async listPluginGui(): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.request<{ data: Array<Record<string, unknown>> }>("/api/plugin/gui", {}, true);
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async readMcpAppResource(server: string, uri: string): Promise<unknown> {
+    return this.request(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/app/resource`,
+      { method: "POST", body: JSON.stringify({ uri }) },
+      true,
+    );
+  }
+
+  async callMcpAppTool(server: string, tool: string, args?: Record<string, unknown>): Promise<unknown> {
+    return this.request(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/app/call`,
+      { method: "POST", body: JSON.stringify({ tool, arguments: args ?? {} }) },
+      true,
+    );
+  }
+
   subscribeEvents(
     onEvent: (event: OpencodeEvent) => void,
     onStatusChange: (connected: boolean) => void,

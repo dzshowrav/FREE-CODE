@@ -15,6 +15,7 @@ import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { SessionInspectorModal } from "../components/SessionInspectorModal";
 import { SecurityCredentialsModal } from "../components/SecurityCredentialsModal";
+import { DevToolsModal } from "../components/DevToolsModal";
 import { ArtifactPanel } from "../components/ArtifactPanel";
 import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
@@ -756,6 +757,21 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("Terminal, Shells & Jobs")).toBeInTheDocument();
     expect(screen.getByText("Session Inspector")).toBeInTheDocument();
     expect(screen.getByText("Credentials & Permissions")).toBeInTheDocument();
+  });
+
+  it("renders Phase 3 DevToolsModal (Git, Config, Automations, Runtime) with zero native chrome", () => {
+    render(
+      <DevToolsModal
+        open
+        initialTab="vcs"
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("DevTools, Git & Config")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
+    expect(screen.getByText("Termux Sandbox Runtime Inspector")).toBeInTheDocument();
   });
 
   it("queries session messages with limit <= 200 matching opencode schema", async () => {

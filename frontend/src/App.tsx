@@ -59,6 +59,7 @@ import {
 import { RuntimeControlModal } from "./components/RuntimeControlModal";
 import { SessionInspectorModal } from "./components/SessionInspectorModal";
 import { SecurityCredentialsModal } from "./components/SecurityCredentialsModal";
+import { DevToolsModal } from "./components/DevToolsModal";
 import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
@@ -111,6 +112,7 @@ export const App: React.FC = () => {
   const [runtimeOpen, setRuntimeOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [instructionPresets, setInstructionPresets] = useState<SystemInstructionPreset[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_INSTR_PRESETS);
@@ -260,6 +262,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     window.__freeCodeHandleBack = () => {
+      if (devToolsOpen) {
+        setDevToolsOpen(false);
+        return true;
+      }
       if (securityOpen) {
         setSecurityOpen(false);
         return true;
@@ -311,6 +317,7 @@ export const App: React.FC = () => {
       return false;
     };
   }, [
+    devToolsOpen,
     securityOpen,
     inspectorOpen,
     runtimeOpen,
@@ -1796,6 +1803,7 @@ export const App: React.FC = () => {
         onOpenTerminal={() => setRuntimeOpen(true)}
         onOpenInspector={() => setInspectorOpen(true)}
         onOpenSecurity={() => setSecurityOpen(true)}
+        onOpenDevTools={() => setDevToolsOpen(true)}
         onOpenSettings={() => {
           setArtifactOpen(false);
           setActiveTab("settings");
@@ -2339,6 +2347,12 @@ export const App: React.FC = () => {
         onClose={() => setSecurityOpen(false)}
         onToast={pushToast}
         onMetadataChanged={() => void refreshMetadata(false)}
+      />
+
+      <DevToolsModal
+        open={devToolsOpen}
+        onClose={() => setDevToolsOpen(false)}
+        onToast={pushToast}
       />
 
       {/* Command Palette */}

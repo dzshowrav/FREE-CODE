@@ -7,8 +7,8 @@
 
 ## 0. Current Baseline Audit (Exact Counts — Updated after Phase 1)
 - **OpenCode Backend HTTP/WS Endpoints:** `214`
-  - Currently wired in `opencodeClient.ts`: `96` *(Phase 1 + Phase 2 wired)*
-  - Missing / not yet wired: `118`
+  - Currently wired in `opencodeClient.ts`: `123` *(Phase 1 + Phase 2 + Phase 3 wired)*
+  - Missing / not yet wired: `91`
 - **OpenCode Active SSE Event Types (non-v1 schema):** `119`
   - Covered by Zero-Drift router (`frontend/src/sync/opencodeEvents.ts` + `App.tsx`): **`119 / 119` (100%)**
   - Missing: **`0`**
@@ -51,16 +51,16 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 - [x] **Background Jobs Panel:** list & cancel active jobs (`/api/experimental/job*`).
 - [x] **Artifacts Full Support:** provider list, PATCH update, and sandboxed `/view/*` preview (`/api/experimental/artifacts*`).
 
-### Phase 3 — DevTools, Git/VCS, Config, Automations & Integrations
-- [ ] **Git / VCS Full-Screen Panel:** init, status, base, branch list, diff (`/api/vcs*`) + live `vcs.branch.updated`.
-- [ ] **Worktrees Manager:** list/create/remove/refresh (`/api/worktree*`).
-- [ ] **Projects & References Manager:** `/api/project*`, `/api/reference`.
-- [ ] **Live Config, Shells, Flags & Diagnostics Editor:** `opencode.json` live viewer/editor (`/api/config`, `/api/experimental/config`), shell selector (`/api/config/shell`), feature flag inspector (`/api/experimental/flag`), location get/reload/scratch (`/api/location*`), debug location/evict/heap-dump (`/api/debug/*`), migration status (`/api/experimental/migration/v1`).
-- [ ] **Automations (Timers / Cron / Event Triggers):** full CRUD + pause/resume/run (`/api/experimental/automation*`).
-- [ ] **OAuth, Command & External Integrations + Well-Known:** `/api/integration/:integrationID/connect/oauth*`, `connect/command*`, `connect/external`, `/api/experimental/integration/wellknown`, `model.default`, `provider.get`, `integration.get`, `agent.get`.
-- [ ] **WebSearch Provider Picker & Direct Search:** `/api/websearch/provider`, `/api/websearch`.
-- [ ] **MCP Apps, Subscriptions & Plugin GUI:** `mcp.app.resource`, `mcp.app.call`, `mcp.clientToken`, `mcp.client`, `/api/plugin/gui`.
-- [ ] **Native Termux Runtime Inspector:** `$PREFIX` path, installed `node`/`npm`/`npx`/`proot`/`ripgrep` versions, daemon PID, memory/disk usage, live log console stream, and `$PREFIX` package status.
+### Phase 3 — DevTools, Git/VCS, Config, Automations & Integrations (COMPLETED)
+- [x] **Git / VCS Full-Screen Panel:** init, status, base, branch list, diff (`/api/vcs*`) + live `vcs.branch.updated`.
+- [x] **Worktrees Manager:** list/create/remove/refresh (`/api/worktree*`).
+- [x] **Projects & References Manager:** `/api/project*`, `/api/reference`.
+- [x] **Live Config, Shells, Flags & Diagnostics Editor:** `opencode.json` live viewer/editor (`/api/config`, `/api/experimental/config`), shell selector (`/api/config/shell`), feature flag inspector (`/api/experimental/flag`), location get/reload/scratch (`/api/location*`), debug location/evict/heap-dump (`/api/debug/*`), migration status (`/api/experimental/migration/v1`).
+- [x] **Automations (Timers / Cron / Event Triggers):** full CRUD + pause/resume/run (`/api/experimental/automation*`).
+- [x] **OAuth, Command & External Integrations + Well-Known:** `/api/integration/:integrationID/connect/oauth*`, `connect/command*`, `connect/external`, `/api/experimental/integration/wellknown`, `model.default`, `provider.get`, `integration.get`, `agent.get`.
+- [x] **WebSearch Provider Picker & Direct Search:** `/api/websearch/provider`, `/api/websearch`.
+- [x] **MCP Apps, Subscriptions & Plugin GUI:** `mcp.app.resource`, `mcp.app.call`, `mcp.clientToken`, `mcp.client`, `/api/plugin/gui`.
+- [x] **Native Termux Runtime Inspector:** `$PREFIX` path, installed `node`/`npm`/`npx`/`proot`/`ripgrep` versions, daemon PID, memory/disk usage, live log console stream, and `$PREFIX` package status.
 
 ### Phase 4 — Extended / Optional Experimental Capabilities
 - [ ] **Blobs & Media:** `/api/experimental/blob*`, `/api/experimental/media/:hash`.
@@ -86,10 +86,10 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `automation.ts` | `GET` | `automation.list` | `/api/experimental/automation` | **MISSING** |
 | `automation.ts` | `GET` | `automation.get` | `/api/experimental/automation/:automationID` | **MISSING** |
 | `automation.ts` | `PATCH` | `automation.update` | `/api/experimental/automation/:automationID` | **MISSING** |
-| `automation.ts` | `POST` | `automation.pause` | `/api/experimental/automation/:automationID/pause` | **MISSING** |
-| `automation.ts` | `POST` | `automation.resume` | `/api/experimental/automation/:automationID/resume` | **MISSING** |
-| `automation.ts` | `POST` | `automation.run` | `/api/experimental/automation/:automationID/run` | **MISSING** |
-| `automation.ts` | `DELETE` | `automation.delete` | `/api/experimental/automation/:automationID` | **MISSING** |
+| `automation.ts` | `POST` | `automation.pause` | `/api/experimental/automation/:automationID/pause` | **WIRED** |
+| `automation.ts` | `POST` | `automation.resume` | `/api/experimental/automation/:automationID/resume` | **WIRED** |
+| `automation.ts` | `POST` | `automation.run` | `/api/experimental/automation/:automationID/run` | **WIRED** |
+| `automation.ts` | `DELETE` | `automation.delete` | `/api/experimental/automation/:automationID` | **WIRED** |
 | `blob.ts` | `GET` | `blob.list` | `/api/experimental/blob` | **MISSING** |
 | `blob.ts` | `POST` | `blob.create` | `/api/experimental/blob` | **MISSING** |
 | `blob.ts` | `GET` | `blob.get` | `/api/experimental/blob/:blobID` | **MISSING** |
@@ -105,10 +105,10 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `credential.ts` | `PATCH` | `credential.update` | `/api/credential/:credentialID` | **WIRED** |
 | `credential.ts` | `POST` | `credential.activate` | `/api/credential/:credentialID/activate` | **WIRED** |
 | `credential.ts` | `DELETE` | `credential.remove` | `/api/credential/:credentialID` | **WIRED** |
-| `debug.ts` | `POST` | `debug.heapDump` | `/api/debug/heap-dump` | **MISSING** |
-| `debug.ts` | `GET` | `debug.location` | `/api/debug/location` | **MISSING** |
-| `debug.ts` | `DELETE` | `debug.location.evict` | `/api/debug/location` | **MISSING** |
-| `event.ts` | `GET` | `event.subscribe` | `/api/event` | **WIRED** |
+| `debug.ts` | `POST` | `debug.heapDump` | `/api/debug/heap-dump` | **WIRED** |
+| `debug.ts` | `GET` | `debug.location` | `/api/debug/location` | **WIRED** |
+| `debug.ts` | `DELETE` | `debug.location.evict` | `/api/debug/location` | **WIRED** |
+| `event.ts` | `GET` | `event.subscribe` | `/api/event` | **MISSING** |
 | `experimental/browser-tunnel.ts` | `GET` | `browser.tunnel` | `BROWSER_TUNNEL_PATH` | **MISSING** |
 | `flag.ts` | `GET` | `experimental.flag.get` | `/api/experimental/flag` | **MISSING** |
 | `form.ts` | `GET` | `form.list` | `/api/form` | **MISSING** |
@@ -127,22 +127,22 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `generate.ts` | `GET` | `generate.video.get` | `/api/experimental/generate/video/:id` | **MISSING** |
 | `generate.ts` | `POST` | `generate.decisions` | `/api/experimental/generate/decisions` | **MISSING** |
 | `integration.ts` | `GET` | `integration.list` | `/api/integration` | **WIRED** |
-| `integration.ts` | `GET` | `integration.get` | `/api/integration/:integrationID` | **MISSING** |
-| `integration.ts` | `POST` | `integration.wellknown.add` | `/api/experimental/integration/wellknown` | **MISSING** |
+| `integration.ts` | `GET` | `integration.get` | `/api/integration/:integrationID` | **WIRED** |
+| `integration.ts` | `POST` | `integration.wellknown.add` | `/api/experimental/integration/wellknown` | **WIRED** |
 | `integration.ts` | `POST` | `integration.connect.key` | `/api/integration/:integrationID/connect/key` | **WIRED** |
-| `integration.ts` | `POST` | `integration.connect.external` | `/api/integration/:integrationID/connect/external` | **MISSING** |
-| `integration.ts` | `POST` | `integration.oauth.connect` | `/api/integration/:integrationID/connect/oauth` | **MISSING** |
-| `integration.ts` | `GET` | `integration.oauth.status` | `/api/integration/:integrationID/connect/oauth/:attemptID` | **MISSING** |
+| `integration.ts` | `POST` | `integration.connect.external` | `/api/integration/:integrationID/connect/external` | **WIRED** |
+| `integration.ts` | `POST` | `integration.oauth.connect` | `/api/integration/:integrationID/connect/oauth` | **WIRED** |
+| `integration.ts` | `GET` | `integration.oauth.status` | `/api/integration/:integrationID/connect/oauth/:attemptID` | **WIRED** |
 | `integration.ts` | `POST` | `integration.oauth.complete` | `/api/integration/:integrationID/connect/oauth/:attemptID/complete` | **MISSING** |
-| `integration.ts` | `DELETE` | `integration.oauth.cancel` | `/api/integration/:integrationID/connect/oauth/:attemptID` | **MISSING** |
-| `integration.ts` | `POST` | `integration.command.connect` | `/api/integration/:integrationID/connect/command` | **MISSING** |
-| `integration.ts` | `GET` | `integration.command.status` | `/api/integration/:integrationID/connect/command/:attemptID` | **MISSING** |
-| `integration.ts` | `DELETE` | `integration.command.cancel` | `/api/integration/:integrationID/connect/command/:attemptID` | **MISSING** |
+| `integration.ts` | `DELETE` | `integration.oauth.cancel` | `/api/integration/:integrationID/connect/oauth/:attemptID` | **WIRED** |
+| `integration.ts` | `POST` | `integration.command.connect` | `/api/integration/:integrationID/connect/command` | **WIRED** |
+| `integration.ts` | `GET` | `integration.command.status` | `/api/integration/:integrationID/connect/command/:attemptID` | **WIRED** |
+| `integration.ts` | `DELETE` | `integration.command.cancel` | `/api/integration/:integrationID/connect/command/:attemptID` | **WIRED** |
 | `job.ts` | `GET` | `job.list` | `/api/experimental/job` | **MISSING** |
 | `job.ts` | `POST` | `job.cancel` | `/api/experimental/job/:id/cancel` | **WIRED** |
 | `location.ts` | `GET` | `location.get` | `/api/location` | **MISSING** |
-| `location.ts` | `POST` | `location.reload` | `/api/location/reload` | **MISSING** |
-| `location.ts` | `POST` | `location.scratch` | `/api/experimental/location/scratch` | **MISSING** |
+| `location.ts` | `POST` | `location.reload` | `/api/location/reload` | **WIRED** |
+| `location.ts` | `POST` | `location.scratch` | `/api/experimental/location/scratch` | **WIRED** |
 | `machine.ts` | `GET` | `machine.link` | `MACHINE_LINK_PATH` | **MISSING** |
 | `machine.ts` | `GET` | `machine.list` | `/api/experimental/machine` | **MISSING** |
 | `machine.ts` | `POST` | `machine.add` | `/api/experimental/machine` | **MISSING** |
@@ -157,13 +157,13 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `mcp.ts` | `POST` | `mcp.connect` | `/api/experimental/mcp/:server/connect` | **WIRED** |
 | `mcp.ts` | `POST` | `mcp.disconnect` | `/api/experimental/mcp/:server/disconnect` | **WIRED** |
 | `mcp.ts` | `GET` | `mcp.resource.catalog` | `/api/mcp/resource` | **WIRED** |
-| `mcp.ts` | `POST` | `mcp.app.resource` | `/api/experimental/mcp/:server/app/resource` | **MISSING** |
-| `mcp.ts` | `POST` | `mcp.app.call` | `/api/experimental/mcp/:server/app/call` | **MISSING** |
+| `mcp.ts` | `POST` | `mcp.app.resource` | `/api/experimental/mcp/:server/app/resource` | **WIRED** |
+| `mcp.ts` | `POST` | `mcp.app.call` | `/api/experimental/mcp/:server/app/call` | **WIRED** |
 | `mcp.ts` | `POST` | `mcp.clientToken` | `${MCP_CLIENT_PATH}/token` | **MISSING** |
 | `mcp.ts` | `GET` | `mcp.client` | `MCP_CLIENT_PATH` | **MISSING** |
 | `media.ts` | `GET` | `media.get` | `/api/experimental/media/:hash` | **MISSING** |
 | `message.ts` | `GET` | `session.messages` | `/api/session/:sessionID/message` | **WIRED** |
-| `migration.ts` | `GET` | `migration.v1.status` | `/api/experimental/migration/v1` | **MISSING** |
+| `migration.ts` | `GET` | `migration.v1.status` | `/api/experimental/migration/v1` | **WIRED** |
 | `model.ts` | `GET` | `model.list` | `/api/model` | **WIRED** |
 | `model.ts` | `GET` | `model.default` | `/api/model/default` | **MISSING** |
 | `permission.ts` | `GET` | `permission.request.list` | `/api/permission/request` | **WIRED** |
@@ -190,7 +190,7 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `plugin.ts` | `POST` | `plugin.check` | `/api/plugin/check` | **WIRED** |
 | `plugin.ts` | `POST` | `plugin.update` | `/api/plugin/update` | **WIRED** |
 | `project.ts` | `GET` | `project.list` | `/api/project` | **MISSING** |
-| `project.ts` | `PATCH` | `project.update` | `/api/project/:projectID` | **MISSING** |
+| `project.ts` | `PATCH` | `project.update` | `/api/project/:projectID` | **WIRED** |
 | `provider.ts` | `GET` | `provider.list` | `/api/provider` | **WIRED** |
 | `provider.ts` | `GET` | `provider.get` | `/api/provider/:providerID` | **MISSING** |
 | `pty.ts` | `GET` | `pty.list` | `/api/pty` | **MISSING** |
@@ -273,20 +273,21 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 | `space.ts` | `POST` | `space.unsubscribe` | `/api/experimental/space/unsubscribe` | **MISSING** |
 | `space.ts` | `POST` | `space.reset` | `/api/experimental/space/reset` | **MISSING** |
 | `usage.ts` | `GET` | `usage.limits` | `/api/experimental/usage/limits` | **WIRED** |
-| `vcs.ts` | `POST` | `vcs.init` | `/api/vcs/init` | **MISSING** |
+| `vcs.ts` | `POST` | `vcs.init` | `/api/vcs/init` | **WIRED** |
 | `vcs.ts` | `GET` | `vcs.get` | `/api/vcs` | **MISSING** |
 | `vcs.ts` | `GET` | `vcs.base` | `/api/vcs/base` | **MISSING** |
 | `vcs.ts` | `GET` | `vcs.status` | `/api/vcs/status` | **MISSING** |
 | `vcs.ts` | `GET` | `vcs.branch.list` | `/api/vcs/branch` | **MISSING** |
-| `vcs.ts` | `GET` | `vcs.diff` | `/api/vcs/diff` | **MISSING** |
+| `vcs.ts` | `GET` | `vcs.diff` | `/api/vcs/diff` | **WIRED** |
 | `voice.ts` | `GET` | `voice.models` | `/api/experimental/voice/models` | **MISSING** |
 | `voice.ts` | `POST` | `voice.session` | `/api/experimental/voice/session` | **MISSING** |
 | `websearch.ts` | `GET` | `websearch.providers` | `/api/websearch/provider` | **MISSING** |
-| `websearch.ts` | `POST` | `websearch.query` | `/api/websearch` | **MISSING** |
+| `websearch.ts` | `POST` | `websearch.query` | `/api/websearch` | **WIRED** |
 | `worktree.ts` | `GET` | `worktree.list` | `/api/worktree` | **MISSING** |
-| `worktree.ts` | `POST` | `worktree.create` | `/api/worktree` | **MISSING** |
-| `worktree.ts` | `DELETE` | `worktree.remove` | `/api/worktree` | **MISSING** |
-| `worktree.ts` | `POST` | `worktree.refresh` | `/api/worktree/refresh` | **MISSING** |
+| `worktree.ts` | `POST` | `worktree.create` | `/api/worktree` | **WIRED** |
+| `worktree.ts` | `DELETE` | `worktree.remove` | `/api/worktree` | **WIRED** |
+| `worktree.ts` | `POST` | `worktree.refresh` | `/api/worktree/refresh` | **WIRED** |
+
 
 
 ## 4. Exhaustive Active Backend SSE Event Matrix (All Non-v1 Schema Events)

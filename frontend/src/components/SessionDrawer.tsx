@@ -3,6 +3,7 @@ import {
   Bot,
   CornerDownRight,
   FolderGit2,
+  GitBranch,
   Layers,
   MessageSquare,
   PanelLeftClose,
@@ -39,6 +40,7 @@ interface SessionDrawerProps {
   onOpenTerminal?: () => void;
   onOpenInspector?: () => void;
   onOpenSecurity?: () => void;
+  onOpenDevTools?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -61,6 +63,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onOpenTerminal,
   onOpenInspector,
   onOpenSecurity,
+  onOpenDevTools,
   onOpenSettings,
 }) => {
   const [search, setSearch] = useState("");
@@ -354,6 +357,19 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           >
             <ShieldCheck className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
             <span>Credentials & Rules</span>
+          </button>
+        )}
+        {onOpenDevTools && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenDevTools();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-tap-target fc-focus-ring w-full flex items-center gap-2.5 px-3 py-2 rounded-[var(--fc-radius-md)] text-left text-[13.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <GitBranch className="w-4 h-4 text-[var(--fc-text-secondary)] shrink-0" />
+            <span>DevTools, Git & Config</span>
           </button>
         )}
         {onOpenSettings && (
