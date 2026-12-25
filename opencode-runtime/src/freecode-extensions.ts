@@ -19,6 +19,169 @@ const AGENT_ITEM_RE = /^\/api\/experimental\/agent\/([^/]+)\/?$/
 const AGENT_CREATE_RE = /^\/api\/experimental\/agent\/?$/
 const SAVED_PERM_CREATE_RE = /^\/api\/permission\/saved\/?$/
 const TOOLS_FALLBACK_RE = /^\/api\/experimental\/tools\/?$/
+const CUSTOM_PROVIDER_LIST_RE = /^\/api\/experimental\/provider\/custom\/?$/
+const CUSTOM_PROVIDER_DISCOVER_RE = /^\/api\/experimental\/provider\/custom\/discover\/?$/
+const CUSTOM_PROVIDER_TEST_RE = /^\/api\/experimental\/provider\/custom\/test\/?$/
+const CUSTOM_PROVIDER_ITEM_RE = /^\/api\/experimental\/provider\/custom\/([^/]+)\/?$/
+const NARAROUTER_SETUP_RE = /^\/api\/experimental\/nararouter\/setup\/?$/
+
+type CustomProtocol = "openai-chat" | "openai-responses" | "anthropic-messages"
+
+const PROTOCOL_PACKAGE_MAP: Record<CustomProtocol, string> = {
+  "openai-chat": "@opencode/ai/providers/openai-compatible",
+  "openai-responses": "@opencode/ai/providers/openai-compatible-responses",
+  "anthropic-messages": "@opencode/ai/providers/anthropic",
+}
+
+const PACKAGE_PROTOCOL_MAP: Record<string, CustomProtocol> = {
+  "@opencode/ai/providers/openai-compatible": "openai-chat",
+  "@opencode/ai/providers/openai-compatible-responses": "openai-responses",
+  "@opencode/ai/providers/anthropic": "anthropic-messages",
+}
+
+const NARAROUTER_ID = "nararouter"
+const NARAROUTER_BASE_URL = "https://router.bynara.id/v1"
+const NARAROUTER_MCP_URL = "https://router.bynara.id/mcp"
+const NARAROUTER_DEFAULT_MODEL = "auto/bynara"
+const NARAROUTER_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+function normalizeProviderId(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-")
+}
+
+function providerEnvName(id: string): string {
+  return `${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`
+}
+
+function sanitizeBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, "")
+}
+
+function isSecretHeaderKey(key: string): boolean {
+  const lower = key.toLowerCase()
+  return lower.includes("auth") || lower.includes("key") || lower.includes("token") || lower.includes("secret")
+}
+
+function buildModelsUrl(baseURL: string): string {
+  const clean = sanitizeBaseUrl(baseURL)
+  if (/\/models$/i.test(clean)) return clean
+  if (/\/v1$/i.test(clean)) return `${clean}/models`
+  return `${clean}/v1/models`
+}
+
+async function fetchGatewayModels(input: {
+  baseURL: string
+  protocol: CustomProtocol
+  apiKey?: string
+  headers?: Record<string, string>
+}): Promise<{ ok: boolean; status: number; url: string; latencyMs: number; models: Array<{ id: string; name?: string }>; error?: string }> {
+  const url = buildModelsUrl(input.baseURL)
+  const started = Date.now()
+  try {
+    const hdrs: Record<string, string> = {
+      Accept: "application/json",
+      ...(input.headers ?? {}),
+    }
+    const key = input.apiKey?.trim()
+    if (key) {
+      if (input.protocol === "anthropic-messages") {
+        if (!hdrs["x-api-key"] && !hdrs["X-API-Key"]) hdrs["x-api-key"] = key
+        if (!hdrs["anthropic-version"]) hdrs["anthropic-version"] = "2023-06-01"
+      } else if (!hdrs.Authorization && !hdrs.authorization) {
+        hdrs.Authorization = `Bearer ${key}`
+      }
+    }
+    const resp = await fetch(url, {
+      method: "GET",
+      headers: hdrs,
+      signal: AbortSignal.timeout(12000),
+    })
+    const latencyMs = Date.now() - started
+    const text = await resp.text()
+    if (!resp.ok) {
+      return {
+        ok: false,
+        status: resp.status,
+        url,
+        latencyMs,
+        models: [],
+        error: `HTTP ${resp.status}: ${text.slice(0, 180)}`,
+      }
+    }
+    let parsed: unknown = null
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      return { ok: false, status: resp.status, url, latencyMs, models: [], error: "Response is not valid JSON" }
+    }
+    const rawList = Array.isArray((parsed as { data?: unknown })?.data)
+      ? ((parsed as { data: unknown[] }).data)
+      : Array.isArray((parsed as { models?: unknown })?.models)
+        ? ((parsed as { models: unknown[] }).models)
+        : Array.isArray(parsed)
+          ? parsed
+          : []
+    const seen = new Set<string>()
+    const models: Array<{ id: string; name?: string }> = []
+    for (const item of rawList) {
+      if (typeof item === "string" && item.trim()) {
+        if (!seen.has(item.trim())) {
+          seen.add(item.trim())
+          models.push({ id: item.trim() })
+        }
+      } else if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>
+        const id = typeof obj.id === "string" ? obj.id.trim() : typeof obj.name === "string" ? obj.name.trim() : ""
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        const name = typeof obj.display_name === "string"
+          ? obj.display_name.trim()
+          : typeof obj.name === "string" && obj.name.trim() !== id
+            ? obj.name.trim()
+            : undefined
+        models.push(name ? { id, name } : { id })
+      }
+    }
+    return { ok: true, status: resp.status, url, latencyMs, models }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      url,
+      latencyMs: Date.now() - started,
+      models: [],
+      error: (err as Error).message || "Network request failed",
+    }
+  }
+}
+
+function serializeCustomProvider(id: string, raw: Record<string, unknown>, mcpServers: Record<string, unknown>) {
+  const pkg = typeof raw.package === "string" ? raw.package : "@opencode/ai/providers/openai-compatible"
+  const protocol: CustomProtocol = PACKAGE_PROTOCOL_MAP[pkg] ?? "openai-chat"
+  const settings = (typeof raw.settings === "object" && raw.settings !== null ? raw.settings : {}) as Record<string, unknown>
+  const baseURL = typeof settings.baseURL === "string" ? settings.baseURL : ""
+  const rawHeaders = (typeof raw.headers === "object" && raw.headers !== null ? raw.headers : {}) as Record<string, string>
+  const headers: Record<string, string> = {}
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    headers[k] = isSecretHeaderKey(k) ? "••••••••" : String(v)
+  }
+  const modelsMap = (typeof raw.models === "object" && raw.models !== null ? raw.models : {}) as Record<string, unknown>
+  const envArr = Array.isArray(raw.env) ? raw.env.filter((x): x is string => typeof x === "string") : [providerEnvName(id)]
+  const mcpEntry = id === NARAROUTER_ID ? (mcpServers[NARAROUTER_ID] as { url?: string; enabled?: boolean } | undefined) : undefined
+  return {
+    id,
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : id,
+    protocol,
+    baseURL,
+    env: envArr,
+    headers,
+    headerKeys: Object.keys(rawHeaders),
+    modelIds: Object.keys(modelsMap),
+    isPreset: id === NARAROUTER_ID,
+    mcpEnabled: Boolean(mcpEntry && mcpEntry.enabled !== false),
+    mcpUrl: id === NARAROUTER_ID ? NARAROUTER_MCP_URL : undefined,
+  }
+}
 
 const BUILTIN_TOOLS_CATALOG = [
   { name: "read", description: "Read a file or directory from the workspace or device storage." },
@@ -229,6 +392,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       method === "OPTIONS" &&
       (urlPath.startsWith("/api/experimental/session/") ||
         urlPath.startsWith("/api/experimental/agent") ||
+        urlPath.startsWith("/api/experimental/provider/custom") ||
+        urlPath === "/api/experimental/nararouter/setup" ||
         urlPath === "/api/experimental/tools" ||
         urlPath === "/api/permission/saved")
     ) {
@@ -345,6 +510,289 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         description: `Configured MCP server (${srv}). Tools appear automatically once connected.`,
       }))
       return sendJson(res, 200, { data: [...BUILTIN_TOOLS_CATALOG, ...mcpTools] })
+    }
+
+    // 6. GET /api/experimental/provider/custom
+    if (method === "GET" && CUSTOM_PROVIDER_LIST_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const { data } = readGlobalConfig()
+      const providersMap = (typeof data.providers === "object" && data.providers !== null
+        ? data.providers
+        : {}) as Record<string, Record<string, unknown>>
+      const mcpServers = ((data.mcp as { servers?: Record<string, unknown> } | undefined)?.servers ?? {}) as Record<string, unknown>
+      const items = Object.entries(providersMap).map(([id, cfg]) => serializeCustomProvider(id, cfg, mcpServers))
+      return sendJson(res, 200, { data: items })
+    }
+
+    // 7. POST /api/experimental/provider/custom/discover
+    if (method === "POST" && CUSTOM_PROVIDER_DISCOVER_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const baseURL = typeof body.baseURL === "string" ? body.baseURL.trim() : ""
+        if (!baseURL || !/^https?:\/\//i.test(baseURL)) {
+          return sendJson(res, 400, { ok: false, error: "Valid http(s) baseURL is required" })
+        }
+        const protocol: CustomProtocol =
+          body.protocol === "openai-responses" || body.protocol === "anthropic-messages"
+            ? body.protocol
+            : "openai-chat"
+        const apiKey = typeof body.apiKey === "string" && body.apiKey.trim()
+          ? body.apiKey.trim()
+          : typeof body.id === "string" && body.id.trim()
+            ? process.env[providerEnvName(normalizeProviderId(body.id))]
+            : undefined
+        const headers = typeof body.headers === "object" && body.headers !== null
+          ? Object.fromEntries(
+              Object.entries(body.headers as Record<string, unknown>)
+                .filter(([k, v]) => k.trim() && typeof v === "string" && v !== "••••••••")
+                .map(([k, v]) => [k.trim(), String(v)]),
+            )
+          : undefined
+        const result = await fetchGatewayModels({ baseURL, protocol, apiKey, headers })
+        return sendJson(res, result.ok ? 200 : 502, result)
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message || "Discovery failed" })
+      }
+    }
+
+    // 8. POST /api/experimental/provider/custom/test
+    if (method === "POST" && CUSTOM_PROVIDER_TEST_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        let baseURL = typeof body.baseURL === "string" ? body.baseURL.trim() : ""
+        let protocol: CustomProtocol =
+          body.protocol === "openai-responses" || body.protocol === "anthropic-messages"
+            ? body.protocol
+            : "openai-chat"
+        const providerId = typeof body.id === "string" ? normalizeProviderId(body.id) : ""
+        if (!baseURL && providerId) {
+          const { data } = readGlobalConfig()
+          const entry = ((data.providers as Record<string, Record<string, unknown>> | undefined) ?? {})[providerId]
+          if (entry) {
+            baseURL = String((entry.settings as Record<string, unknown> | undefined)?.baseURL ?? "")
+            protocol = PACKAGE_PROTOCOL_MAP[String(entry.package ?? "")] ?? protocol
+          }
+        }
+        if (!baseURL || !/^https?:\/\//i.test(baseURL)) {
+          return sendJson(res, 400, { ok: false, error: "Valid http(s) baseURL is required" })
+        }
+        const apiKey = typeof body.apiKey === "string" && body.apiKey.trim()
+          ? body.apiKey.trim()
+          : providerId
+            ? process.env[providerEnvName(providerId)]
+            : undefined
+        const result = await fetchGatewayModels({ baseURL, protocol, apiKey })
+        return sendJson(res, 200, {
+          ok: result.ok,
+          status: result.status,
+          latencyMs: result.latencyMs,
+          modelCount: result.models.length,
+          url: result.url,
+          error: result.error,
+        })
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message || "Connection test failed" })
+      }
+    }
+
+    // 9. POST /api/experimental/provider/custom (create / upsert custom provider)
+    if (method === "POST" && CUSTOM_PROVIDER_LIST_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const id = typeof body.id === "string" ? normalizeProviderId(body.id) : ""
+        const baseURL = typeof body.baseURL === "string" ? sanitizeBaseUrl(body.baseURL) : ""
+        if (!id) return sendJson(res, 400, { error: "Valid provider id is required" })
+        if (!baseURL || !/^https?:\/\//i.test(baseURL)) {
+          return sendJson(res, 400, { error: "Valid http(s) baseURL is required" })
+        }
+        const protocol: CustomProtocol =
+          body.protocol === "openai-responses" || body.protocol === "anthropic-messages"
+            ? body.protocol
+            : "openai-chat"
+        const { path: cfgPath, data } = readGlobalConfig()
+        const providersMap = (typeof data.providers === "object" && data.providers !== null
+          ? { ...(data.providers as Record<string, Record<string, unknown>>) }
+          : {}) as Record<string, Record<string, unknown>>
+        const existing = providersMap[id] ?? {}
+        const prevHeaders = (typeof existing.headers === "object" && existing.headers !== null
+          ? { ...(existing.headers as Record<string, string>) }
+          : {}) as Record<string, string>
+        const nextHeaders: Record<string, string> = {}
+        if (typeof body.headers === "object" && body.headers !== null) {
+          for (const [k, v] of Object.entries(body.headers as Record<string, unknown>)) {
+            const key = k.trim()
+            if (!key || typeof v !== "string") continue
+            nextHeaders[key] = v === "••••••••" && prevHeaders[key] ? prevHeaders[key] : v
+          }
+        }
+        const modelIds = Array.isArray(body.modelIds)
+          ? body.modelIds.filter((m): m is string => typeof m === "string" && Boolean(m.trim())).map((m) => m.trim())
+          : []
+        const modelsRecord: Record<string, Record<string, unknown>> = {}
+        for (const mid of modelIds) {
+          modelsRecord[mid] = id === NARAROUTER_ID && mid === NARAROUTER_DEFAULT_MODEL
+            ? {
+                name: "Auto (NaraRouter)",
+                capabilities: {
+                  tools: true,
+                  reasoning: { supported: true, effort: NARAROUTER_EFFORTS },
+                },
+              }
+            : { name: mid }
+        }
+        const entry: Record<string, unknown> = {
+          name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : id,
+          env: [providerEnvName(id)],
+          package: PROTOCOL_PACKAGE_MAP[protocol],
+          settings: { baseURL },
+          discovery: { format: "openai" },
+        }
+        if (Object.keys(nextHeaders).length > 0) entry.headers = nextHeaders
+        if (Object.keys(modelsRecord).length > 0) entry.models = modelsRecord
+        providersMap[id] = entry
+        writeGlobalConfig(cfgPath, { ...data, providers: providersMap })
+        await triggerUpstreamReload(opts)
+        const mcpServers = ((data.mcp as { servers?: Record<string, unknown> } | undefined)?.servers ?? {}) as Record<string, unknown>
+        return sendJson(res, 201, { data: serializeCustomProvider(id, entry, mcpServers) })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to save custom provider" })
+      }
+    }
+
+    // 10. PATCH / DELETE /api/experimental/provider/custom/:id
+    const customItemMatch = (method === "PATCH" || method === "DELETE") ? CUSTOM_PROVIDER_ITEM_RE.exec(urlPath) : null
+    if (customItemMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const id = normalizeProviderId(decodeURIComponent(customItemMatch[1]))
+        const { path: cfgPath, data } = readGlobalConfig()
+        const providersMap = (typeof data.providers === "object" && data.providers !== null
+          ? { ...(data.providers as Record<string, Record<string, unknown>>) }
+          : {}) as Record<string, Record<string, unknown>>
+        if (method === "DELETE") {
+          if (!providersMap[id]) return sendJson(res, 404, { error: "Custom provider not found" })
+          delete providersMap[id]
+          const nextData: Record<string, unknown> = { ...data, providers: providersMap }
+          if (id === NARAROUTER_ID && nextData.mcp && typeof nextData.mcp === "object") {
+            const mcpObj = { ...(nextData.mcp as { servers?: Record<string, unknown> }) }
+            if (mcpObj.servers && typeof mcpObj.servers === "object") {
+              const serversCopy = { ...mcpObj.servers }
+              delete serversCopy[NARAROUTER_ID]
+              mcpObj.servers = serversCopy
+              nextData.mcp = mcpObj
+            }
+          }
+          writeGlobalConfig(cfgPath, nextData)
+          await triggerUpstreamReload(opts)
+          return sendJson(res, 200, { deleted: true, id })
+        }
+        const current = providersMap[id]
+        if (!current) return sendJson(res, 404, { error: "Custom provider not found" })
+        const body = await readJsonBody(req)
+        const next: Record<string, unknown> = { ...current }
+        if (typeof body.name === "string" && body.name.trim()) next.name = body.name.trim()
+        if (body.protocol === "openai-chat" || body.protocol === "openai-responses" || body.protocol === "anthropic-messages") {
+          next.package = PROTOCOL_PACKAGE_MAP[body.protocol]
+        }
+        if (typeof body.baseURL === "string" && /^https?:\/\//i.test(body.baseURL.trim())) {
+          next.settings = {
+            ...((current.settings as Record<string, unknown> | undefined) ?? {}),
+            baseURL: sanitizeBaseUrl(body.baseURL),
+          }
+        }
+        if (typeof body.headers === "object" && body.headers !== null) {
+          const prevHeaders = (typeof current.headers === "object" && current.headers !== null
+            ? (current.headers as Record<string, string>)
+            : {}) as Record<string, string>
+          const merged: Record<string, string> = {}
+          for (const [k, v] of Object.entries(body.headers as Record<string, unknown>)) {
+            const key = k.trim()
+            if (!key || typeof v !== "string") continue
+            merged[key] = v === "••••••••" && prevHeaders[key] ? prevHeaders[key] : v
+          }
+          if (Object.keys(merged).length > 0) next.headers = merged
+          else delete next.headers
+        }
+        if (Array.isArray(body.modelIds)) {
+          const modelsRecord: Record<string, Record<string, unknown>> = {}
+          for (const m of body.modelIds) {
+            if (typeof m === "string" && m.trim()) modelsRecord[m.trim()] = { name: m.trim() }
+          }
+          if (Object.keys(modelsRecord).length > 0) next.models = modelsRecord
+          else delete next.models
+        }
+        providersMap[id] = next
+        writeGlobalConfig(cfgPath, { ...data, providers: providersMap })
+        await triggerUpstreamReload(opts)
+        const mcpServers = ((data.mcp as { servers?: Record<string, unknown> } | undefined)?.servers ?? {}) as Record<string, unknown>
+        return sendJson(res, 200, { data: serializeCustomProvider(id, next, mcpServers) })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to update custom provider" })
+      }
+    }
+
+    // 11. POST /api/experimental/nararouter/setup (1-tap preset + optional MCP server toggle)
+    if (method === "POST" && NARAROUTER_SETUP_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const { path: cfgPath, data } = readGlobalConfig()
+        const providersMap = (typeof data.providers === "object" && data.providers !== null
+          ? { ...(data.providers as Record<string, Record<string, unknown>>) }
+          : {}) as Record<string, Record<string, unknown>>
+        const existingNara = providersMap[NARAROUTER_ID]
+        const existingModels = (typeof existingNara?.models === "object" && existingNara.models !== null
+          ? { ...(existingNara.models as Record<string, Record<string, unknown>>) }
+          : {}) as Record<string, Record<string, unknown>>
+        if (!existingModels[NARAROUTER_DEFAULT_MODEL]) {
+          existingModels[NARAROUTER_DEFAULT_MODEL] = {
+            name: "Auto (NaraRouter)",
+            capabilities: {
+              tools: true,
+              reasoning: { supported: true, effort: NARAROUTER_EFFORTS },
+            },
+          }
+        }
+        const entry: Record<string, unknown> = {
+          name: "NaraRouter",
+          env: ["NARAROUTER_API_KEY"],
+          package: PROTOCOL_PACKAGE_MAP["openai-chat"],
+          settings: { baseURL: NARAROUTER_BASE_URL },
+          discovery: { format: "openai" },
+          models: existingModels,
+        }
+        providersMap[NARAROUTER_ID] = entry
+
+        const mcpObj = (typeof data.mcp === "object" && data.mcp !== null ? { ...(data.mcp as Record<string, unknown>) } : {}) as Record<string, unknown>
+        const mcpServers = (typeof mcpObj.servers === "object" && mcpObj.servers !== null
+          ? { ...(mcpObj.servers as Record<string, unknown>) }
+          : {}) as Record<string, unknown>
+        let mcpEnabled = Boolean(mcpServers[NARAROUTER_ID])
+        if (typeof body.enableMcp === "boolean") {
+          mcpEnabled = body.enableMcp
+          if (body.enableMcp) {
+            mcpServers[NARAROUTER_ID] = {
+              type: "remote",
+              url: NARAROUTER_MCP_URL,
+              enabled: true,
+            }
+          } else {
+            delete mcpServers[NARAROUTER_ID]
+          }
+          mcpObj.servers = mcpServers
+        }
+        writeGlobalConfig(cfgPath, { ...data, providers: providersMap, mcp: mcpObj })
+        await triggerUpstreamReload(opts)
+        return sendJson(res, 200, {
+          data: serializeCustomProvider(NARAROUTER_ID, entry, mcpServers),
+          mcpEnabled,
+        })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to configure NaraRouter" })
+      }
     }
 
     // Transparent zero-buffering proxy for all HTTP & SSE requests to internal server

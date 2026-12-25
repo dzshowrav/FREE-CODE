@@ -1153,4 +1153,133 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(tools).toEqual([{ name: "read" }]);
     fetchSpy.mockRestore();
   });
+
+  it("supports Phase 5 NaraRouter preset, CustomProviderDrawer CRUD, :online toggle & zero native chrome", async () => {
+    const onToggleWebSearch = vi.fn();
+    render(
+      <>
+        <SettingsScreen
+          theme="dark"
+          onChangeTheme={vi.fn()}
+          motionPref="full"
+          onChangeMotionPref={vi.fn()}
+          serviceStatus={{ status: "running", label: "Running", detail: "OK", port: 4096, wakeLockHeld: false }}
+          storageStatus={{
+            granted: true,
+            sharedPath: "/storage/emulated/0",
+            homeStoragePath: "~/storage",
+            homeDir: "/home",
+            workspaceDir: "/home/workspace",
+            apiLevel: 33,
+          }}
+          syncing={false}
+          onRestartServer={vi.fn()}
+          onRebootstrap={vi.fn()}
+          onRequestStorageAccess={vi.fn()}
+          onToggleWakeLock={vi.fn()}
+          providers={[]}
+          models={[]}
+          integrations={[]}
+          activeModelRef="nararouter/auto/bynara"
+          onSelectModel={vi.fn()}
+          savedProviders={[{ providerId: "nararouter", maskedHint: "sk-n••••abcd" }]}
+          onSaveProviderKey={vi.fn(async () => {})}
+          onDeleteProviderKey={vi.fn()}
+          logs={[]}
+          onRefreshData={vi.fn()}
+          customProviders={[
+            {
+              id: "nararouter",
+              name: "NaraRouter",
+              protocol: "openai-chat",
+              baseURL: "https://router.bynara.id/v1",
+              env: ["NARAROUTER_API_KEY"],
+              headers: {},
+              headerKeys: [],
+              modelIds: ["auto/bynara"],
+              isPreset: true,
+              mcpEnabled: true,
+              mcpUrl: "https://router.bynara.id/mcp",
+            },
+          ]}
+        />
+        <ChatThread
+          messages={[]}
+          loading={false}
+          running={false}
+          activeModelLabel="nararouter/auto/bynara"
+          activeAgentId="build"
+          agents={[]}
+          availableVariants={["none", "minimal", "low", "medium", "high", "xhigh", "max"]}
+          activeVariant="medium"
+          onSelectVariant={vi.fn()}
+          webSearchEnabled={false}
+          onToggleWebSearch={onToggleWebSearch}
+          onCycleAgent={vi.fn()}
+          contextUsed={0}
+          contextLimit={128000}
+          sessionTokens={{ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+          sessionCost={0}
+          activeSubagents={[]}
+          serverCommands={[]}
+          skills={[]}
+          attachments={[]}
+          onRemoveAttachment={vi.fn()}
+          onAttachFile={vi.fn()}
+          onSend={vi.fn()}
+          onRunSlashCommand={vi.fn()}
+          onInterrupt={vi.fn()}
+          onOpenDiffPanel={vi.fn()}
+          onOpenModelPicker={vi.fn()}
+          onOpenContextModal={vi.fn()}
+          onOpenHub={vi.fn()}
+          onOpenSubagent={vi.fn()}
+          onOpenCodeAsArtifact={vi.fn()}
+          onForkAtMessage={vi.fn()}
+          onRevertToMessage={vi.fn()}
+        />
+      </>,
+    );
+
+    expect(screen.getByText("NaraRouter (router.bynara.id)")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /NaraRouter MCP Server/i })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    const onlineBtn = screen.getByRole("button", { name: /Toggle NaraRouter web search/i });
+    fireEvent.click(onlineBtn);
+    expect(onToggleWebSearch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Gateway/i }));
+    expect(screen.getByText("Add Custom Provider / Gateway")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Load NaraRouter Preset/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /OpenAI Responses/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Anthropic Messages/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Fetch Live Models/i })).toBeInTheDocument();
+    assertZeroNativeStockChrome(document.body);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { id: "nararouter" }, mcpEnabled: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, status: 200, url: "https://router.bynara.id/v1/models", latencyMs: 42, models: [{ id: "auto/bynara" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    await opencodeClient.setupNaraRouter({ enableMcp: true });
+    const disc = await opencodeClient.discoverCustomProviderModels({
+      baseURL: "https://router.bynara.id/v1",
+      protocol: "openai-chat",
+    });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/api/experimental/nararouter/setup");
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("/api/experimental/provider/custom/discover");
+    expect(disc.models[0]?.id).toBe("auto/bynara");
+    fetchSpy.mockRestore();
+  });
 });

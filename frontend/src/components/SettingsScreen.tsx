@@ -1,6 +1,29 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { KeyRound, RefreshCw, Server, Sun, Moon, Trash2, Activity, RotateCcw, AlertTriangle, HardDrive, ShieldCheck, Layers, BookOpen, Plug, Bot, ScrollText, ChevronRight } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  BookOpen,
+  Bot,
+  ChevronRight,
+  Globe,
+  HardDrive,
+  KeyRound,
+  Layers,
+  Moon,
+  Pencil,
+  Plug,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ScrollText,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Trash2,
+} from "lucide-react";
 import type {
+  CustomProviderConfig,
   IntegrationInfo,
   ModelInfo,
   ProviderInfo,
@@ -11,6 +34,8 @@ import type {
 import { SelectCombobox } from "./ui/SelectCombobox";
 import { CustomSwitch } from "./ui/CustomSwitch";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { CustomProviderDrawer } from "./CustomProviderDrawer";
+import { opencodeClient } from "../api/opencodeClient";
 
 interface SettingsScreenProps {
   theme: "dark" | "light";
@@ -41,6 +66,9 @@ interface SettingsScreenProps {
   skillCount?: number;
   pluginCount?: number;
   agentCount?: number;
+  customProviders?: CustomProviderConfig[];
+  onCustomProvidersChanged?: () => void;
+  onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
@@ -72,11 +100,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   skillCount = 0,
   pluginCount = 0,
   agentCount = 0,
+  customProviders = [],
+  onCustomProvidersChanged,
+  onToast,
 }) => {
   const [selectedProviderId, setSelectedProviderId] = useState("anthropic");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [logsOpen, setLogsOpen] = useState(serviceStatus.status === "error");
+  const [naraKeyInput, setNaraKeyInput] = useState("");
+  const [naraBusy, setNaraBusy] = useState(false);
+  const [gatewayDrawerOpen, setGatewayDrawerOpen] = useState(false);
+  const [editingGateway, setEditingGateway] = useState<CustomProviderConfig | null>(null);
+  const [testingGatewayId, setTestingGatewayId] = useState<string | null>(null);
+
+  const naraConfig = useMemo(
+    () => customProviders.find((p) => p.id === "nararouter") ?? null,
+    [customProviders],
+  );
+  const naraSavedKey = useMemo(
+    () => savedProviders.find((p) => p.providerId === "nararouter") ?? null,
+    [savedProviders],
+  );
+  const notify = (msg: string, tone: "info" | "success" | "caution" | "danger" = "info") => {
+    onToast?.(msg, tone);
+  };
 
   useEffect(() => {
     if (serviceStatus.status === "error") {
@@ -98,6 +146,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const providerOptions = useMemo(() => {
     const popularOrder = [
+      "nararouter",
       "anthropic",
       "openai",
       "google",
@@ -316,6 +365,199 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           )}
         </section>
 
+        {/* NaraRouter (router.bynara.id) Preset */}
+        <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)] truncate">
+                  NaraRouter (router.bynara.id)
+                </h2>
+                <div className="text-[11px] fc-mono text-[var(--fc-text-muted)] truncate">
+                  https://router.bynara.id/v1 · auto/bynara
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[11px] font-semibold border shrink-0 ${
+                naraConfig || naraSavedKey
+                  ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/35"
+                  : "bg-[var(--fc-bg-elevated)] text-[var(--fc-text-muted)] border-[var(--fc-border)]"
+              }`}
+            >
+              {naraConfig ? "Enabled" : naraSavedKey ? "Key Saved" : "Preset"}
+            </span>
+          </div>
+
+          <p className="text-[12px] text-[var(--fc-text-secondary)]">
+            Supports OpenAI Chat (<code className="fc-mono">/v1/chat/completions</code>), Responses (
+            <code className="fc-mono">/v1/responses</code>), Anthropic (<code className="fc-mono">/v1/messages</code>),
+            Embeddings, Audio models, <code className="fc-mono">:online</code> web search &amp; 7 reasoning efforts.
+          </p>
+
+          <form
+            noValidate
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setNaraBusy(true);
+              try {
+                await opencodeClient.setupNaraRouter({ enableMcp: Boolean(naraConfig?.mcpEnabled) });
+                if (naraKeyInput.trim()) {
+                  await onSaveProviderKey("nararouter", naraKeyInput.trim());
+                  setNaraKeyInput("");
+                }
+                onCustomProvidersChanged?.();
+                notify("NaraRouter enabled & synced", "success");
+              } catch (err) {
+                notify((err as Error).message || "NaraRouter setup failed", "danger");
+              } finally {
+                setNaraBusy(false);
+              }
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="password"
+              value={naraKeyInput}
+              onChange={(e) => setNaraKeyInput(e.target.value)}
+              placeholder={naraSavedKey ? `Saved (${naraSavedKey.maskedHint})` : "sk-nry-..."}
+              aria-label="NaraRouter API key"
+              autoComplete="off"
+              className="fc-focus-ring flex-1 min-h-[44px] px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono placeholder:text-[var(--fc-text-muted)]"
+            />
+            <button
+              type="submit"
+              disabled={naraBusy}
+              className="fc-tap-target fc-focus-ring px-3.5 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold disabled:opacity-50 shrink-0"
+            >
+              {naraBusy ? "Syncing..." : naraConfig ? "Sync" : "Enable"}
+            </button>
+          </form>
+
+          <CustomSwitch
+            label="NaraRouter MCP Server"
+            description="Connect https://router.bynara.id/mcp directly in the MCP Hub"
+            checked={Boolean(naraConfig?.mcpEnabled)}
+            onChange={async (checked) => {
+              setNaraBusy(true);
+              try {
+                await opencodeClient.setupNaraRouter({ enableMcp: checked });
+                onCustomProvidersChanged?.();
+                notify(checked ? "NaraRouter MCP enabled" : "NaraRouter MCP disabled", "success");
+              } catch (err) {
+                notify((err as Error).message || "Failed to toggle NaraRouter MCP", "danger");
+              } finally {
+                setNaraBusy(false);
+              }
+            }}
+          />
+        </section>
+
+        {/* Custom Provider Gateways */}
+        <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[var(--fc-accent)]" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
+                Custom Providers &amp; Gateways ({customProviders.length})
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingGateway(null);
+                setGatewayDrawerOpen(true);
+              }}
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)] text-[12px] font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Gateway</span>
+            </button>
+          </div>
+
+          {customProviders.length === 0 ? (
+            <p className="text-[12px] text-[var(--fc-text-muted)]">
+              Add Ollama, LiteLLM, vLLM, OpenRouter, NaraRouter, or any OpenAI / Anthropic-compatible endpoint.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {customProviders.map((gw) => (
+                <div
+                  key={gw.id}
+                  className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] p-3 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[13px] font-semibold text-[var(--fc-text-primary)] truncate">
+                        {gw.name}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[10px] fc-mono text-[var(--fc-text-muted)] shrink-0">
+                        {gw.protocol}
+                      </span>
+                    </div>
+                    <div className="text-[11px] fc-mono text-[var(--fc-text-muted)] truncate">
+                      {gw.baseURL} · {gw.modelIds.length} pinned model(s)
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`Test gateway ${gw.name}`}
+                      disabled={testingGatewayId === gw.id}
+                      onClick={async () => {
+                        setTestingGatewayId(gw.id);
+                        try {
+                          const res = await opencodeClient.testCustomProvider({ id: gw.id });
+                          if (res.ok) {
+                            notify(`${gw.name}: OK (${res.latencyMs}ms, ${res.modelCount} models)`, "success");
+                          } else {
+                            notify(`${gw.name}: ${res.error || `HTTP ${res.status}`}`, "danger");
+                          }
+                        } catch (err) {
+                          notify((err as Error).message || "Test failed", "danger");
+                        } finally {
+                          setTestingGatewayId(null);
+                        }
+                      }}
+                      className="fc-focus-ring p-1.5 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
+                    >
+                      <Activity className={`w-3.5 h-3.5 ${testingGatewayId === gw.id ? "animate-pulse text-[var(--fc-accent)]" : ""}`} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Edit gateway ${gw.name}`}
+                      onClick={() => {
+                        setEditingGateway(gw);
+                        setGatewayDrawerOpen(true);
+                      }}
+                      className="fc-focus-ring p-1.5 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete gateway ${gw.name}`}
+                      onClick={async () => {
+                        try {
+                          await opencodeClient.deleteCustomProvider(gw.id);
+                          onCustomProvidersChanged?.();
+                          notify(`Deleted gateway "${gw.name}"`, "caution");
+                        } catch (err) {
+                          notify((err as Error).message || "Delete failed", "danger");
+                        }
+                      }}
+                      className="fc-focus-ring p-1.5 rounded-[var(--fc-radius-sm)] text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Agent Process Supervision */}
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3.5">
           <div className="flex items-center justify-between">
@@ -475,6 +717,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </section>
       </div>
+
+      <CustomProviderDrawer
+        open={gatewayDrawerOpen}
+        editing={editingGateway}
+        onClose={() => {
+          setGatewayDrawerOpen(false);
+          setEditingGateway(null);
+        }}
+        onSaveKey={onSaveProviderKey}
+        onSaved={() => {
+          onCustomProvidersChanged?.();
+        }}
+        onToast={notify}
+      />
     </div>
   );
 };

@@ -29,6 +29,22 @@ export interface SavedProviderSummary {
   maskedHint: string;
 }
 
+export type CustomProviderProtocol = "openai-chat" | "openai-responses" | "anthropic-messages";
+
+export interface CustomProviderConfig {
+  id: string;
+  name: string;
+  protocol: CustomProviderProtocol;
+  baseURL: string;
+  env: string[];
+  headers: Record<string, string>;
+  headerKeys: string[];
+  modelIds: string[];
+  isPreset?: boolean;
+  mcpEnabled?: boolean;
+  mcpUrl?: string;
+}
+
 export interface PickedAttachment {
   name: string;
   mime: string;

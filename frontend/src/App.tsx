@@ -17,6 +17,7 @@ import type {
   BootstrapState,
   CommandInfo,
   ContextUsageInfo,
+  CustomProviderConfig,
   FileDiffInfo,
   FsEntry,
   IntegrationInfo,
@@ -83,6 +84,8 @@ const STORAGE_MOTION = "freecode:motion";
 const STORAGE_ACTIVE_MODEL = "freecode:activeModelRef";
 const STORAGE_INSTR_PRESETS = "freecode:instructionPresets";
 const STORAGE_INSTR_ACTIVE = "freecode:activeInstructionId";
+const STORAGE_NARA_WEB_SEARCH = "freecode:naraWebSearch";
+const NARAROUTER_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapState>(() => nativeBridge.getBootstrapState());
@@ -180,6 +183,10 @@ export const App: React.FC = () => {
 
   const [savedProviders, setSavedProviders] = useState<SavedProviderSummary[]>(() =>
     nativeBridge.listSavedProviders(),
+  );
+  const [customProviders, setCustomProviders] = useState<CustomProviderConfig[]>([]);
+  const [naraWebSearch, setNaraWebSearch] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_NARA_WEB_SEARCH) === "true",
   );
   const [activeModelRef, setActiveModelRef] = useState<string>(
     () => localStorage.getItem(STORAGE_ACTIVE_MODEL) ?? "",
@@ -695,16 +702,18 @@ export const App: React.FC = () => {
 
         await opencodeClient.getInfo();
 
-        const [provList, modelList, integList, sessList] = await Promise.all([
+        const [provList, modelList, integList, sessList, customList] = await Promise.all([
           opencodeClient.listProviders(),
           opencodeClient.listModels(),
           opencodeClient.listIntegrations(),
           opencodeClient.listSessions(),
+          opencodeClient.listCustomProviders().catch(() => []),
         ]);
         setProviders(provList);
         setModels(modelList);
         setIntegrations(integList);
         setSessions(sessList);
+        setCustomProviders(customList);
         void loadCapabilities();
 
         const chatModels = modelList.filter((m) => m.enabled && (!m.type || m.type === "chat"));
@@ -1672,10 +1681,19 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectModel = async (ref: string, variantOverride?: string) => {
+  const handleSelectModel = async (
+    ref: string,
+    variantOverride?: string,
+    webSearchOverride?: boolean,
+  ) => {
     setActiveModelRef(ref);
     localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
     const parsed = parseModelRef(ref, variantOverride ?? activeVariant);
+    if (parsed && parsed.providerID === "nararouter") {
+      const wsEnabled = webSearchOverride ?? naraWebSearch;
+      const baseId = parsed.id.replace(/:online$/, "");
+      parsed.id = wsEnabled ? `${baseId}:online` : baseId;
+    }
     if (parsed && activeSessionId) {
       try {
         await opencodeClient.switchSessionModel(activeSessionId, parsed);
@@ -1784,10 +1802,12 @@ export const App: React.FC = () => {
     () => models.find((m) => `${m.providerID}/${m.id}` === activeModelRef),
     [models, activeModelRef],
   );
-  const availableVariants = useMemo(
-    () => (activeModelObj?.variants ?? []).map((v) => v.id),
-    [activeModelObj],
-  );
+  const availableVariants = useMemo(() => {
+    const upstream = (activeModelObj?.variants ?? []).map((v) => v.id);
+    if (upstream.length > 0) return upstream;
+    if (activeModelRef.toLowerCase().startsWith("nararouter/")) return NARAROUTER_EFFORTS;
+    return [];
+  }, [activeModelObj, activeModelRef]);
 
   // Real token & context calculation from live session/assistant messages + ContextUsage API
   const { sessionTokens, sessionCost, contextUsed, contextLimit } = useMemo(() => {
@@ -2033,6 +2053,19 @@ export const App: React.FC = () => {
                   setActiveVariant(v);
                   if (activeModelRef) void handleSelectModel(activeModelRef, v);
                 }}
+                webSearchEnabled={naraWebSearch}
+                onToggleWebSearch={() => {
+                  const next = !naraWebSearch;
+                  setNaraWebSearch(next);
+                  localStorage.setItem(STORAGE_NARA_WEB_SEARCH, String(next));
+                  if (activeModelRef.toLowerCase().startsWith("nararouter/")) {
+                    void handleSelectModel(activeModelRef, activeVariant, next);
+                  }
+                  pushToast(
+                    next ? "NaraRouter web search (:online) enabled" : "NaraRouter web search disabled",
+                    "info",
+                  );
+                }}
                 onCycleAgent={handleCycleAgent}
                 contextUsed={contextUsed}
                 contextLimit={contextLimit}
@@ -2162,6 +2195,11 @@ export const App: React.FC = () => {
                 skillCount={skills.length}
                 pluginCount={plugins.length}
                 agentCount={agents.length}
+                customProviders={customProviders}
+                onCustomProvidersChanged={() => {
+                  void refreshMetadata(false);
+                }}
+                onToast={pushToast}
               />
             )}
           </main>

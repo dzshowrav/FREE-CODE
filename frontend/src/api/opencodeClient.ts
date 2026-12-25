@@ -4,6 +4,8 @@ import type {
   ArtifactInfo,
   CommandInfo,
   ContextUsageInfo,
+  CustomProviderConfig,
+  CustomProviderProtocol,
   FileDiffInfo,
   FsEntry,
   IntegrationInfo,
@@ -499,6 +501,129 @@ export class OpencodeApiClient {
     } catch {
       return [];
     }
+  }
+
+  // Custom Provider Gateways & NaraRouter
+  async listCustomProviders(): Promise<CustomProviderConfig[]> {
+    try {
+      const res = await this.request<{ data: CustomProviderConfig[] }>(
+        "/api/experimental/provider/custom",
+        {},
+        true,
+      );
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async saveCustomProvider(input: {
+    id: string;
+    name?: string;
+    protocol: CustomProviderProtocol;
+    baseURL: string;
+    headers?: Record<string, string>;
+    modelIds?: string[];
+  }): Promise<CustomProviderConfig> {
+    const res = await this.request<{ data: CustomProviderConfig }>(
+      "/api/experimental/provider/custom",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      true,
+    );
+    return res.data;
+  }
+
+  async updateCustomProvider(
+    id: string,
+    input: {
+      name?: string;
+      protocol?: CustomProviderProtocol;
+      baseURL?: string;
+      headers?: Record<string, string>;
+      modelIds?: string[];
+    },
+  ): Promise<CustomProviderConfig> {
+    const res = await this.request<{ data: CustomProviderConfig }>(
+      `/api/experimental/provider/custom/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+      true,
+    );
+    return res.data;
+  }
+
+  async deleteCustomProvider(id: string): Promise<void> {
+    await this.request(
+      `/api/experimental/provider/custom/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async discoverCustomProviderModels(input: {
+    id?: string;
+    baseURL: string;
+    protocol: CustomProviderProtocol;
+    apiKey?: string;
+    headers?: Record<string, string>;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    url: string;
+    latencyMs: number;
+    models: Array<{ id: string; name?: string }>;
+    error?: string;
+  }> {
+    return this.request(
+      "/api/experimental/provider/custom/discover",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      true,
+    );
+  }
+
+  async testCustomProvider(input: {
+    id?: string;
+    baseURL?: string;
+    protocol?: CustomProviderProtocol;
+    apiKey?: string;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    latencyMs: number;
+    modelCount: number;
+    url?: string;
+    error?: string;
+  }> {
+    return this.request(
+      "/api/experimental/provider/custom/test",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      true,
+    );
+  }
+
+  async setupNaraRouter(options?: { enableMcp?: boolean }): Promise<{
+    data: CustomProviderConfig;
+    mcpEnabled: boolean;
+  }> {
+    return this.request(
+      "/api/experimental/nararouter/setup",
+      {
+        method: "POST",
+        body: JSON.stringify(options ?? {}),
+      },
+      true,
+    );
   }
 
   // Commands

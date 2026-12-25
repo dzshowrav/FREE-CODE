@@ -102,7 +102,7 @@
   - Rebranded Hub title to **`FREE-CODE Capabilities Hub`**.
 
 ### Phase 5 — NaraRouter (`router.bynara.id`) & Custom Provider Gateway System
-- [ ] **NaraRouter First-Class Provider Preset** (Verified from search + `Screenshot_20261225-190328.jpg`):
+- [x] **NaraRouter First-Class Provider Preset** (Verified from search + `Screenshot_20261225-190328.jpg`):
   - **Base URL:** `https://router.bynara.id/v1`
   - **API Key format:** `sk-nry-...` (stored securely in Android Keystore `ApiKeyVault` + synced to backend credentials).
   - **Supported Protocols:**
@@ -117,7 +117,7 @@
     - Web search toggle: appends `:online` suffix to selected model ID when enabled.
     - Reasoning effort selector (custom collapsible pill dropdown): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
   - **Backend wiring:** Auto-register `nararouter` provider entry in `~/.config/opencode/opencode.json` + `freecode-entry.ts` when key is saved in `ApiKeyVault` (`NARAROUTER_API_KEY`), trigger `/api/location/reload`, emit `provider.updated` & `model.updated`.
-- [ ] **Custom Provider Gateway System (Backend + Frontend 100% Synced)**:
+- [x] **Custom Provider Gateway System (Backend + Frontend 100% Synced)**:
   - **Backend:** Add `POST /api/experimental/provider/custom`, `PATCH /api/experimental/provider/custom/:id`, `DELETE /api/experimental/provider/custom/:id`, and `POST /api/experimental/provider/custom/discover` (fetches `{baseUrl}/models` server-side with Bearer key to avoid WebView CORS and returns live model IDs!). Persists cleanly to `~/.config/opencode/opencode.json` (`providers` map) while storing secrets in Android Keystore `ApiKeyVault` (never plain-logged!).
   - **Frontend (`SettingsScreen.tsx` & `SecurityCredentialsModal.tsx`):** Sleek **"Add Custom Provider / Gateway"** Slide-Over form:
     - Provider ID / Display Name

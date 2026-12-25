@@ -8,6 +8,7 @@ import {
   Folder,
   Gauge,
   GitFork,
+  Globe,
   Layers,
   Paperclip,
   Pencil,
@@ -47,6 +48,8 @@ interface ChatThreadProps {
   availableVariants: string[];
   activeVariant?: string;
   onSelectVariant: (variant: string | undefined) => void;
+  webSearchEnabled?: boolean;
+  onToggleWebSearch?: () => void;
   onCycleAgent: () => void;
   contextUsed: number;
   contextLimit: number;
@@ -88,6 +91,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   availableVariants,
   activeVariant,
   onSelectVariant,
+  webSearchEnabled = false,
+  onToggleWebSearch,
   onCycleAgent,
   contextUsed,
   contextLimit,
@@ -909,6 +914,23 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     className="fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] shrink-0"
                   >
                     {activeVariant ? `effort: ${activeVariant}` : "effort: auto"}
+                  </button>
+                )}
+
+                {onToggleWebSearch && activeModelLabel.toLowerCase().startsWith("nararouter/") && (
+                  <button
+                    type="button"
+                    aria-label="Toggle NaraRouter web search (:online)"
+                    aria-pressed={webSearchEnabled}
+                    onClick={onToggleWebSearch}
+                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] border shrink-0 transition-colors ${
+                      webSearchEnabled
+                        ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/50 text-[var(--fc-accent)] font-semibold"
+                        : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                    }`}
+                  >
+                    <Globe className="w-3 h-3" />
+                    <span>:online</span>
                   </button>
                 )}
 

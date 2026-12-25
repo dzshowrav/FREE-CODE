@@ -159,8 +159,12 @@ class ApiKeyVault(context: Context) {
             if (!key.startsWith(KEY_PREFIX_PROVIDER)) continue
             if (value.isBlank()) continue
             val providerId = key.removePrefix(KEY_PREFIX_PROVIDER)
-            PROVIDER_ENV_MAP[providerId]?.forEach { envName ->
-                env[envName] = value
+            val mapped = PROVIDER_ENV_MAP[providerId]
+            if (mapped != null) {
+                mapped.forEach { envName -> env[envName] = value }
+            } else {
+                val dynamicEnv = "${providerId.uppercase().replace(Regex("[^A-Z0-9]"), "_")}_API_KEY"
+                env[dynamicEnv] = value
             }
         }
         return env
@@ -209,6 +213,7 @@ class ApiKeyVault(context: Context) {
             "togetherai" to listOf("TOGETHER_API_KEY"),
             "fireworks" to listOf("FIREWORKS_API_KEY"),
             "perplexity" to listOf("PERPLEXITY_API_KEY"),
+            "nararouter" to listOf("NARAROUTER_API_KEY"),
             "opencode" to listOf("OPENCODE_API_KEY")
         )
     }
