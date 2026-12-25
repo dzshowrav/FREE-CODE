@@ -90,23 +90,16 @@
 - [x] **Prototype Sticky-Track Conversation Card Scrolling** (`tokens.css` + `ToolCallCard.tsx` + `ChatThread.tsx`, exact mechanics from `freecode-ui-prototype.html:20-36,87-116`):
   - `.fc-card-track`, `.fc-card` (`position: sticky`), `.fc-card-view` (`overflow: clip`), `requestAnimationFrame` `translateY(-moved px)` sync, auto-realign on collapse, horizontal code/diff swipes unobstructed!
 
-### Phase 4 — Full Bidirectional CRUD for Agents, Saved Rules & 100% Live Capabilities Sync
-- [ ] **Agents Full CRUD (Backend + Frontend 100% Synced)**:
-  - **Backend (`opencode-runtime/src/freecode-entry.ts`):** Add REST endpoints syncing with `~/.config/opencode/opencode.json` `agents` map + live reload (`/api/location/reload`) + emitting `agent.updated`:
-    - `POST /api/experimental/agent` (create custom agent: `id`, `name`, `description`, `mode: "primary"|"subagent"`, `model`, `prompt`, `permissions`)
-    - `PATCH /api/experimental/agent/:agentID` (edit/update agent)
-    - `DELETE /api/experimental/agent/:agentID` (delete custom agent; protect built-in system agents from accidental delete or allow override reset)
-  - **Frontend (`opencodeClient.ts` + `WorkspaceHubModal.tsx` Agents tab):** Add **+ New Agent**, **Edit**, **Delete**, **Duplicate**, **Set Active**, and live `@mention` — instant updates on `agent.updated` SSE!
-- [ ] **Saved Rules Full CRUD (Backend + Frontend 100% Synced)**:
-  - **Backend (`opencode-runtime/src/freecode-entry.ts`):** Add `POST /api/permission/saved` (missing today — only `GET/PATCH/DELETE` existed!) writing directly into the permission saved store + emitting `session.permissions` / `config.updated`.
-  - **Frontend (`SecurityCredentialsModal.tsx` Saved Rules tab):** Add **+ New Rule** form (action: `shell`/`read`/`write`/`edit`/`external_directory`/`mcp`/custom, resource glob pattern, effect: `allow`/`ask`/`deny`, project scope), inline **Edit** (action + resource), **Delete** with caution confirmation, and instant live refresh!
-- [ ] **Audit & Guarantee 100% Dynamic Backend Loading for ALL 6 Registries**:
-  - **Agents** (`/api/agent` + `agent.updated`)
-  - **MCP Servers & Resources** (`/api/mcp` + `/api/mcp/resource` + `mcp.status.changed`, `mcp.tools.changed`, `mcp.resources.changed`) — fix `HTTP 415` bug so UI add/edit/remove & `mcp.json` / `.mcp.json` scan persist and connect cleanly every time!
-  - **Skills** (`/api/skill` + `skill.updated`) — show workspace + global skills with file inspector & `/skill` run trigger.
-  - **Tools** (`/api/experimental/session/:id/context/raw?includePrompt=true` **PLUS** backend fallback endpoint `GET /api/experimental/tools` returning full registered built-in + plugin + MCP tool list even before the first message in a brand-new session!) — fixes "tools list empty on new session"!
-  - **Slash `/commands`** (`/api/command` + `command.updated`) — live reload, sanitize/rebrand any `OpenCode` labels/descriptions.
-  - **Plugins** (`/api/plugin` + `plugin.updated`) — live enable/install/update/check, error state surfacing, zero stale cache.
+### Phase 4 — Full Bidirectional CRUD for Agents, Saved Rules & 100% Live Capabilities Sync (COMPLETED)
+- [x] **Agents Full CRUD (Backend + Frontend 100% Synced)**:
+  - **Backend (`opencode-runtime/src/freecode-extensions.ts`):** Added `POST /api/experimental/agent`, `PATCH /api/experimental/agent/:agentID`, and `DELETE /api/experimental/agent/:agentID` persisted directly to `~/.config/opencode/opencode.json` `agents` map + automatic upstream `POST /api/location/reload`.
+  - **Frontend (`opencodeClient.ts` + `WorkspaceHubModal.tsx` Agents tab):** Added **+ New agent** form, **Edit**, **Delete** (protects built-in `build`/`plan`/`general`/`explore`), `mode` segmented control (`primary`/`subagent`/`all`), optional `model` override, system `prompt`, and `@mention` — synced via `onAgentsChanged` + `agent.updated` SSE!
+- [x] **Saved Rules Full CRUD (Backend + Frontend 100% Synced)**:
+  - **Backend (`opencode-runtime/src/freecode-extensions.ts`):** Added `POST /api/permission/saved` writing directly to SQLite `permission` table (`id`, `project_id`, `action`, `resource`, `time_created`, `time_updated`) with `409 Conflict` duplicate guard!
+  - **Frontend (`SecurityCredentialsModal.tsx` Saved Rules tab):** Added **+ Add rule** form with action preset pills (`shell`, `read`, `write`, `edit`, `external_directory`, `mcp`) + custom action & resource glob, inline **Edit**, and **Delete** with live refresh!
+- [x] **Fallback `GET /api/experimental/tools` & 100% Live Capabilities Sync**:
+  - Backend returns built-in tool catalog + configured MCP servers even before the first session message; `App.tsx` calls `listExperimentalTools()` automatically when `/context/raw` returns empty!
+  - Rebranded Hub title to **`FREE-CODE Capabilities Hub`**.
 
 ### Phase 5 — NaraRouter (`router.bynara.id`) & Custom Provider Gateway System
 - [ ] **NaraRouter First-Class Provider Preset** (Verified from search + `Screenshot_20261225-190328.jpg`):

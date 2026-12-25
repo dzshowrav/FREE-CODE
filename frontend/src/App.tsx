@@ -636,7 +636,12 @@ export const App: React.FC = () => {
     setMcpResources(mcpRes);
     setPlugins(plList);
     if (limits) setUsageLimits(limits);
-    if (toolList.length > 0) setRegisteredTools(toolList);
+    if (toolList.length > 0) {
+      setRegisteredTools(toolList);
+    } else {
+      const fallbackTools = await opencodeClient.listExperimentalTools();
+      if (fallbackTools.length > 0) setRegisteredTools(fallbackTools);
+    }
     void syncMcpJsonConfigs(mcpList, false);
   }, [syncMcpJsonConfigs]);
 
@@ -2384,6 +2389,7 @@ export const App: React.FC = () => {
           setActiveTab("chat");
           setExternalDraftInsert(`@${name}`);
         }}
+        onAgentsChanged={() => void loadCapabilities()}
       />
 
       {/* Global System Instructions Modal */}

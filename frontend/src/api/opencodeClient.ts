@@ -446,6 +446,61 @@ export class OpencodeApiClient {
     return res.data ?? [];
   }
 
+  async createAgent(input: {
+    id: string;
+    name?: string;
+    description?: string;
+    mode?: "primary" | "subagent" | "all";
+    model?: string;
+    prompt?: string;
+  }): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      "/api/experimental/agent",
+      { method: "POST", body: JSON.stringify(input) },
+      true,
+    );
+    return res.data;
+  }
+
+  async updateAgent(
+    agentId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      mode?: "primary" | "subagent" | "all";
+      model?: string;
+      prompt?: string;
+    },
+  ): Promise<Record<string, unknown>> {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/agent/${encodeURIComponent(agentId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+      true,
+    );
+    return res.data;
+  }
+
+  async deleteAgent(agentId: string): Promise<void> {
+    await this.request<void>(
+      `/api/experimental/agent/${encodeURIComponent(agentId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async listExperimentalTools(): Promise<Array<{ name: string; description?: string }>> {
+    try {
+      const res = await this.request<{ data: Array<{ name: string; description?: string }> }>(
+        "/api/experimental/tools",
+        {},
+        true,
+      );
+      return res.data ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   // Commands
   async listCommands(): Promise<CommandInfo[]> {
     const res = await this.request<{ data: CommandInfo[] }>("/api/command", {}, true);
@@ -810,6 +865,20 @@ export class OpencodeApiClient {
       data: Array<{ id: string; action: string; resource: string; projectID?: string }>;
     }>("/api/permission/saved", {}, true);
     return res.data ?? [];
+  }
+
+  async createSavedPermission(input: {
+    action: string;
+    resource: string;
+    projectID?: string;
+  }): Promise<{ id: string; action: string; resource: string; projectID?: string }> {
+    const res = await this.request<{
+      data: { id: string; action: string; resource: string; projectID?: string };
+    }>("/api/permission/saved", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
   }
 
   async updateSavedPermission(id: string, patch: { action?: string; resource?: string }): Promise<void> {

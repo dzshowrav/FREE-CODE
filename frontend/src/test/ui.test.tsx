@@ -1087,4 +1087,70 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(container.querySelector(".fc-card-view")).not.toBeNull();
     expect(container.querySelector(".fc-card-body")).not.toBeNull();
   });
+
+  it("supports Phase 4 Agents CRUD UI, Saved Rules Add/Edit/Delete UI, and fallback tools endpoint", async () => {
+    render(
+      <>
+        <WorkspaceHubModal
+          open
+          initialTab="agents"
+          onClose={vi.fn()}
+          mcpServers={[]}
+          mcpResources={{ resources: [], templates: [] }}
+          skills={[]}
+          plugins={[]}
+          agents={[
+            { id: "build", name: "Build", mode: "primary", description: "Default", hidden: false },
+            { id: "reviewer", name: "Reviewer", mode: "subagent", description: "Reviews code", hidden: false },
+          ]}
+          activeAgentId="build"
+          onRefresh={vi.fn()}
+          onAddMcp={vi.fn().mockResolvedValue(undefined)}
+          onToggleMcp={vi.fn().mockResolvedValue(undefined)}
+          onRemoveMcp={vi.fn().mockResolvedValue(undefined)}
+          onRunSkill={vi.fn().mockResolvedValue(undefined)}
+          onCheckPluginUpdates={vi.fn().mockResolvedValue(undefined)}
+          onUpdatePlugins={vi.fn().mockResolvedValue(undefined)}
+          onAddPluginPackage={vi.fn().mockResolvedValue(undefined)}
+          onSelectAgent={vi.fn().mockResolvedValue(undefined)}
+          onMentionAgent={vi.fn()}
+        />
+        <SecurityCredentialsModal
+          open
+          initialTab="permissions"
+          onClose={vi.fn()}
+          onToast={vi.fn()}
+        />
+      </>,
+    );
+    assertZeroNativeStockChrome(document.body);
+    expect(screen.getByText("FREE-CODE Capabilities Hub")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete agent reviewer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete agent build" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /New agent/i }));
+    expect(screen.getByLabelText("Agent ID")).toBeInTheDocument();
+    expect(screen.getByLabelText("Rule action")).toBeInTheDocument();
+    expect(screen.getByLabelText("Rule resource pattern")).toBeInTheDocument();
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { id: "perm_1", action: "shell", resource: "git *" } }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: [{ name: "read" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    await opencodeClient.createSavedPermission({ action: "shell", resource: "git *" });
+    const tools = await opencodeClient.listExperimentalTools();
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/api/permission/saved");
+    expect(tools).toEqual([{ name: "read" }]);
+    fetchSpy.mockRestore();
+  });
 });

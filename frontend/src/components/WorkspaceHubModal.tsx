@@ -6,6 +6,7 @@ import {
   Cpu,
   Download,
   FileJson,
+  Pencil,
   Plug,
   Plus,
   Power,
@@ -25,6 +26,7 @@ import type {
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { opencodeClient } from "../api/opencodeClient";
 
 export type HubTab = "tools" | "mcp" | "skills" | "plugins" | "agents";
 
@@ -56,6 +58,7 @@ interface WorkspaceHubModalProps {
   onAddPluginPackage: (pkg: string) => Promise<void>;
   onSelectAgent: (agentId: string) => Promise<void>;
   onMentionAgent: (agentName: string) => void;
+  onAgentsChanged?: () => void;
 }
 
 export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
@@ -80,8 +83,19 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   onAddPluginPackage,
   onSelectAgent,
   onMentionAgent,
+  onAgentsChanged,
 }) => {
   const [tab, setTab] = useState<HubTab>(initialTab);
+  const [agentFormOpen, setAgentFormOpen] = useState(false);
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
+  const [agentIdInput, setAgentIdInput] = useState("");
+  const [agentNameInput, setAgentNameInput] = useState("");
+  const [agentDescInput, setAgentDescInput] = useState("");
+  const [agentModeInput, setAgentModeInput] = useState<"primary" | "subagent" | "all">("primary");
+  const [agentModelInput, setAgentModelInput] = useState("");
+  const [agentPromptInput, setAgentPromptInput] = useState("");
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [isMobile, setIsMobile] = useState(() =>
@@ -661,7 +675,161 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
 
       {/* AGENTS & SUBAGENTS TAB */}
       {tab === "agents" && (
-        <div className="space-y-2">
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-[var(--fc-text-secondary)]">
+              Create, edit, or delete custom agents synced with backend config.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingAgentId(null);
+                setAgentIdInput("");
+                setAgentNameInput("");
+                setAgentDescInput("");
+                setAgentModeInput("primary");
+                setAgentModelInput("");
+                setAgentPromptInput("");
+                setAgentError(null);
+                setAgentFormOpen((v) => !v);
+              }}
+              className="fc-tap-target fc-focus-ring shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{agentFormOpen && !editingAgentId ? "Close" : "New agent"}</span>
+            </button>
+          </div>
+
+          {agentFormOpen && (
+            <form
+              noValidate
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setAgentError(null);
+                const rawId = (editingAgentId || agentIdInput)
+                  .trim()
+                  .toLowerCase()
+                  .replace(/[^a-z0-9_-]/g, "-");
+                if (!rawId) {
+                  setAgentError("Enter a valid agent ID (e.g. reviewer, architect).");
+                  return;
+                }
+                setAgentBusy(true);
+                try {
+                  if (editingAgentId) {
+                    await opencodeClient.updateAgent(editingAgentId, {
+                      name: agentNameInput.trim() || undefined,
+                      description: agentDescInput.trim(),
+                      mode: agentModeInput,
+                      model: agentModelInput.trim(),
+                      prompt: agentPromptInput,
+                    });
+                  } else {
+                    await opencodeClient.createAgent({
+                      id: rawId,
+                      name: agentNameInput.trim() || undefined,
+                      description: agentDescInput.trim(),
+                      mode: agentModeInput,
+                      model: agentModelInput.trim() || undefined,
+                      prompt: agentPromptInput.trim() || undefined,
+                    });
+                  }
+                  setAgentFormOpen(false);
+                  setEditingAgentId(null);
+                  onAgentsChanged?.();
+                  onRefresh();
+                } catch (err) {
+                  setAgentError((err as Error).message || "Failed to save agent");
+                } finally {
+                  setAgentBusy(false);
+                }
+              }}
+              className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-2.5"
+            >
+              <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">
+                {editingAgentId ? `Edit agent: ${editingAgentId}` : "Create custom agent"}
+              </div>
+              {!editingAgentId && (
+                <input
+                  type="text"
+                  value={agentIdInput}
+                  onChange={(e) => setAgentIdInput(e.target.value)}
+                  placeholder="Agent ID (e.g. code-reviewer)"
+                  aria-label="Agent ID"
+                  className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono"
+                />
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={agentNameInput}
+                  onChange={(e) => setAgentNameInput(e.target.value)}
+                  placeholder="Display name (optional)"
+                  aria-label="Agent name"
+                  className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)]"
+                />
+                <input
+                  type="text"
+                  value={agentModelInput}
+                  onChange={(e) => setAgentModelInput(e.target.value)}
+                  placeholder="provider/model (optional)"
+                  aria-label="Agent model"
+                  className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono"
+                />
+              </div>
+              <input
+                type="text"
+                value={agentDescInput}
+                onChange={(e) => setAgentDescInput(e.target.value)}
+                placeholder="Short description..."
+                aria-label="Agent description"
+                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)]"
+              />
+              <SegmentedControl
+                value={agentModeInput}
+                onChange={(v) => setAgentModeInput(v as "primary" | "subagent" | "all")}
+                ariaLabel="Agent mode"
+                options={[
+                  { value: "primary", label: "Primary" },
+                  { value: "subagent", label: "Subagent" },
+                  { value: "all", label: "All" },
+                ]}
+              />
+              <textarea
+                rows={3}
+                value={agentPromptInput}
+                onChange={(e) => setAgentPromptInput(e.target.value)}
+                placeholder="System prompt / instructions for this agent..."
+                aria-label="Agent system prompt"
+                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)]"
+              />
+              {agentError && (
+                <div className="p-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-danger-soft)] text-[12px] text-[var(--fc-danger)]">
+                  {agentError}
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentFormOpen(false);
+                    setEditingAgentId(null);
+                  }}
+                  className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[12px] text-[var(--fc-text-secondary)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={agentBusy}
+                  className="fc-focus-ring px-3.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold disabled:opacity-50"
+                >
+                  {agentBusy ? "Saving..." : editingAgentId ? "Update agent" : "Create agent"}
+                </button>
+              </div>
+            </form>
+          )}
+
           {agents.length === 0 ? (
             <div className="py-8 text-center text-[13px] text-[var(--fc-text-muted)]">
               No agents discovered yet.
@@ -672,10 +840,11 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
               .map((ag) => {
                 const isActive = ag.id === activeAgentId;
                 const canBePrimary = ag.mode === "primary" || ag.mode === "all";
+                const isBuiltin = ["build", "plan", "general", "explore"].includes(ag.id);
                 return (
                   <div
                     key={ag.id}
-                    className={`rounded-[var(--fc-radius-md)] border px-3.5 py-3 flex items-center justify-between gap-2 ${
+                    className={`rounded-[var(--fc-radius-md)] border px-3.5 py-3 flex flex-col gap-2 ${
                       isActive
                         ? "bg-[var(--fc-accent-soft)]/50 border-[var(--fc-accent)]/45"
                         : "bg-[var(--fc-bg-surface)] border-[var(--fc-border)]"
@@ -696,14 +865,54 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                         </div>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`Edit agent ${ag.id}`}
+                        onClick={() => {
+                          setEditingAgentId(ag.id);
+                          setAgentIdInput(ag.id);
+                          setAgentNameInput(ag.name || "");
+                          setAgentDescInput(ag.description || "");
+                          setAgentModeInput(
+                            ag.mode === "subagent" || ag.mode === "all" ? ag.mode : "primary",
+                          );
+                          setAgentModelInput("");
+                          setAgentPromptInput("");
+                          setAgentError(null);
+                          setAgentFormOpen(true);
+                        }}
+                        className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)]"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                      {!isBuiltin && (
+                        <button
+                          type="button"
+                          aria-label={`Delete agent ${ag.id}`}
+                          onClick={async () => {
+                            try {
+                              await opencodeClient.deleteAgent(ag.id);
+                              onAgentsChanged?.();
+                              onRefresh();
+                            } catch (err) {
+                              setAgentError((err as Error).message || "Could not delete agent");
+                            }
+                          }}
+                          className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-danger)]/35 text-[12px] text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
                           onMentionAgent(ag.name || ag.id);
                           onClose();
                         }}
-                        className="fc-tap-target fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
+                        className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
                       >
                         @{ag.id}
                       </button>
@@ -714,7 +923,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                             await onSelectAgent(ag.id);
                             onClose();
                           }}
-                          className={`fc-tap-target fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] font-semibold ${
+                          className={`fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] font-semibold ${
                             isActive
                               ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border border-[var(--fc-accent)]/40"
                               : "bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)]"
@@ -738,8 +947,8 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
       <FullScreenView
         open={open}
         onClose={onClose}
-        title="OpenCode Capabilities Hub"
-        subtitle="MCP servers, Skills, Plugins & Agents"
+        title="FREE-CODE Capabilities Hub"
+        subtitle="Tools, MCP servers, Skills, Plugins & Agents"
         headerActions={headerActions}
       >
         {body}
@@ -751,8 +960,8 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      title="OpenCode Capabilities Hub"
-      subtitle="MCP servers, Skills, Plugins & Agents"
+      title="FREE-CODE Capabilities Hub"
+      subtitle="Tools, MCP servers, Skills, Plugins & Agents"
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
