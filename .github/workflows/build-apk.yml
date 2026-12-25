@@ -130,6 +130,8 @@ jobs:
 
       - name: Build frontend assets
         working-directory: frontend
+        env:
+          FREECODE_VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
           npm install
           npm run build
@@ -145,6 +147,8 @@ jobs:
         run: chmod +x gradlew scripts/verify-apk.sh
 
       - name: Assemble Debug APK
+        env:
+          FREECODE_VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Verify Debug APK signature and side-by-side isolation
@@ -153,6 +157,7 @@ jobs:
       - name: Assemble Release APK (on main or version tag)
         if: github.event_name == 'push'
         env:
+          FREECODE_VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}

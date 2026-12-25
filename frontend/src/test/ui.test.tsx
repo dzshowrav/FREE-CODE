@@ -869,4 +869,48 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(requestedUrl).toContain("limit=200");
     fetchSpy.mockRestore();
   });
+
+  it("sends schema-exact sessionID/name payloads for MCP App endpoints and renders version badge", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: {} }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: {} }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    await opencodeClient.readMcpAppResource("srv", "ses_1", "ui://view");
+    await opencodeClient.callMcpAppTool("srv", "ses_1", "ping", { ok: true });
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+      sessionID: "ses_1",
+      uri: "ui://view",
+    });
+    expect(JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body))).toEqual({
+      sessionID: "ses_1",
+      name: "ping",
+      arguments: { ok: true },
+    });
+    fetchSpy.mockRestore();
+
+    render(
+      <BootstrapSplash
+        state={{
+          step: "check",
+          stepLabel: "Check",
+          message: "Checking",
+          progress: 10,
+          ready: false,
+          error: null,
+        }}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/^v\d+\.\d+\.\d+$/)).toBeInTheDocument();
+  });
 });

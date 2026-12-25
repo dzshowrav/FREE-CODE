@@ -442,5 +442,5 @@ All 9 stale listeners were replaced with real OpenCode schema events and guarded
 - [x] Zero stale/unknown SSE event names in `frontend/src/App.tsx` (automated unit test comparing `App.tsx` listeners against `opencode/packages/schema/src/*-event.ts`).
 - [x] Automated endpoint coverage test comparing `opencodeClient.ts` against `opencode/packages/protocol/src/groups/` (**214 / 214 = 100%**).
 - [x] Zero native WebView stock chrome (`<select>`, `<dialog>`, `<datalist>`, stock checkbox/radio/date/color/range) audited across every new full-screen view and panel.
-- [ ] Zero provider API keys or daemon passwords in `logcat` or UI error messages.
-- [ ] All local Vitest + `vite build` checks pass, then GitHub Actions CI passes all 4 jobs (`Unit & DOM Audit Tests`, `Build APK`, `Emulator Verification (phone)`, `Emulator Verification (tablet)`) and publishes the signed/verified release APK.
+- [x] Zero provider API keys or daemon passwords in `logcat` or UI error messages.
+- [x] All local Vitest + `vite build` checks pass, then GitHub Actions CI passes all 4 jobs (`Unit & DOM Audit Tests`, `Build APK`, `Emulator Verification (phone)`, `Emulator Verification (tablet)`) and publishes the signed/verified release APK. *(Verified on `v1.0.9` run `51741309701` and `v1.0.10` run `51742897440`.)*

@@ -3,6 +3,8 @@ import { AlertTriangle, CheckCircle2, Loader2, RotateCcw } from "lucide-react";
 import type { BootstrapState } from "../types/opencode";
 import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
 
+declare const __APP_VERSION__: string | undefined;
+
 const ORDERED_STEPS: Array<{ id: BootstrapState["step"]; title: string }> = [
   { id: "extract_prefix", title: "Install Termux execution core ($PREFIX)" },
   { id: "provision_runtime", title: "Provision Node.js & proot runtime" },
@@ -21,6 +23,7 @@ export const BootstrapSplash: React.FC<{
 }> = ({ state, onRetry }) => {
   const currentIdx = stepIndex(state.step);
   const logoState = state.ready ? "complete" : state.step === "error" ? "idle" : "thinking";
+  const appVersion = typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.11";
 
   return (
     <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center p-5 bg-[var(--fc-bg-canvas)]">
@@ -30,6 +33,9 @@ export const BootstrapSplash: React.FC<{
           <div className="flex items-center gap-2">
             <span className="font-semibold tracking-tight text-[18px] text-[var(--fc-text-primary)]">
               FREE<span className="text-[var(--fc-accent)]">-CODE</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-muted)]">
+              v{appVersion}
             </span>
             <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-secondary)]">
               {state.progress}%

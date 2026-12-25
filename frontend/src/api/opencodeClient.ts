@@ -1384,18 +1384,23 @@ export class OpencodeApiClient {
     }
   }
 
-  async readMcpAppResource(server: string, uri: string): Promise<unknown> {
+  async readMcpAppResource(server: string, sessionId: string, uri: string): Promise<unknown> {
     return this.request(
       `/api/experimental/mcp/${encodeURIComponent(server)}/app/resource`,
-      { method: "POST", body: JSON.stringify({ uri }) },
+      { method: "POST", body: JSON.stringify({ sessionID: sessionId, uri }) },
       true,
     );
   }
 
-  async callMcpAppTool(server: string, tool: string, args?: Record<string, unknown>): Promise<unknown> {
+  async callMcpAppTool(
+    server: string,
+    sessionId: string,
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<unknown> {
     return this.request(
       `/api/experimental/mcp/${encodeURIComponent(server)}/app/call`,
-      { method: "POST", body: JSON.stringify({ tool, arguments: args ?? {} }) },
+      { method: "POST", body: JSON.stringify({ sessionID: sessionId, name, arguments: args ?? {} }) },
       true,
     );
   }

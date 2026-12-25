@@ -5,7 +5,13 @@ plugins {
 
 ext {
     packageVariant = System.getenv("TERMUX_PACKAGE_VARIANT") ?: "apt-android-7"
-    versionTag = System.getenv("FREECODE_VERSION_NAME") ?: "1.0.0"
+    def rawVersion = (System.getenv("FREECODE_VERSION_NAME") ?: "1.0.11").trim().replaceFirst(/^v/, "")
+    versionTag = rawVersion ?: "1.0.11"
+    def parts = versionTag.split(/\./)
+    def maj = parts.length > 0 && parts[0].isInteger() ? parts[0].toInteger() : 1
+    def min = parts.length > 1 && parts[1].isInteger() ? parts[1].toInteger() : 0
+    def pat = parts.length > 2 && parts[2].replaceAll(/[^0-9].*$/, "").isInteger() ? parts[2].replaceAll(/[^0-9].*$/, "").toInteger() : 0
+    computedVersionCode = Math.max(1, maj * 10000 + min * 100 + pat)
 }
 
 android {
@@ -17,12 +23,13 @@ android {
         applicationId 'dev.freecode.app'
         minSdk project.properties.minSdkVersion.toInteger()
         targetSdk project.properties.targetSdkVersion.toInteger()
-        versionCode 1
+        versionCode project.ext.computedVersionCode
         versionName project.ext.versionTag
 
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
 
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"${project.ext.packageVariant}\""
+        buildConfigField "String", "FREECODE_VERSION_NAME", "\"${project.ext.versionTag}\""
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "dev.freecode.app"
         manifestPlaceholders.TERMUX_APP_NAME = "FREE-CODE"
