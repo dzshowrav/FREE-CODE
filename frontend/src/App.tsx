@@ -60,6 +60,12 @@ import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { Tooltip } from "./components/ui/Tooltip";
+import {
+  ACTIVE_EVENT_SET,
+  EVENT_INVALIDATION_MAP,
+  createKeyedDebouncer,
+  type OpencodeEventName,
+} from "./sync/opencodeEvents";
 
 type ActiveTab = "chat" | "settings";
 
@@ -162,6 +168,7 @@ export const App: React.FC = () => {
   const [submittingForm, setSubmittingForm] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const [compactionDelta, setCompactionDelta] = useState("");
   const [compactionError, setCompactionError] = useState<string | null>(null);
   const [sseReconnectTick, setSseReconnectTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -169,6 +176,8 @@ export const App: React.FC = () => {
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const importedMcpSignaturesRef = useRef<Map<string, string>>(new Map());
+  const syncDebouncerRef = useRef(createKeyedDebouncer(200));
+  const wasSseConnectedRef = useRef(false);
 
   const syncConnectionFromNative = useCallback(() => {
     const conn = nativeBridge.getServerConnectionInfo();
@@ -187,6 +196,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem(STORAGE_THEME, theme);
+    nativeBridge.setSystemBarTheme(theme);
   }, [theme]);
 
   useEffect(() => {
@@ -338,17 +348,49 @@ export const App: React.FC = () => {
       const detail = (e as CustomEvent<{ error?: string }>).detail;
       if (detail?.error) pushToast(detail.error, "danger");
     };
+    const onAgentLog = (e: Event) => {
+      const detail = (e as CustomEvent<{ line?: string }>).detail;
+      if (detail?.line) {
+        setLogs((prev) => [...prev.slice(-149), detail.line!]);
+      }
+    };
+    const onNativeConfigChanged = () => {
+      syncDebouncerRef.current.schedule("native-config", () => {
+        void loadCapabilities();
+        void refreshMetadata(false);
+      });
+    };
+    const onNativeKeystoreChanged = () => {
+      setSavedProviders(nativeBridge.listSavedProviders());
+      syncDebouncerRef.current.schedule("native-keystore", () => {
+        void refreshMetadata(false);
+      });
+    };
+    const onNativeWorkspaceChanged = () => {
+      syncDebouncerRef.current.schedule("native-workspace", () => {
+        void loadWorkspaceArtifacts(activeSessionRef.current);
+        void loadCapabilities();
+      });
+    };
     window.addEventListener("freecode:bootstrap", onBoot);
     window.addEventListener("freecode:service-status", onSvc);
     window.addEventListener("freecode:storage-status", onStorage);
     window.addEventListener("freecode:file-picked", onPicked);
     window.addEventListener("freecode:attachment-error", onAttachError);
+    window.addEventListener("freecode:agent-log", onAgentLog);
+    window.addEventListener("freecode:config-file-changed", onNativeConfigChanged);
+    window.addEventListener("freecode:keystore-changed", onNativeKeystoreChanged);
+    window.addEventListener("freecode:workspace-changed", onNativeWorkspaceChanged);
     return () => {
       window.removeEventListener("freecode:bootstrap", onBoot);
       window.removeEventListener("freecode:service-status", onSvc);
       window.removeEventListener("freecode:storage-status", onStorage);
       window.removeEventListener("freecode:file-picked", onPicked);
       window.removeEventListener("freecode:attachment-error", onAttachError);
+      window.removeEventListener("freecode:agent-log", onAgentLog);
+      window.removeEventListener("freecode:config-file-changed", onNativeConfigChanged);
+      window.removeEventListener("freecode:keystore-changed", onNativeKeystoreChanged);
+      window.removeEventListener("freecode:workspace-changed", onNativeWorkspaceChanged);
     };
   }, [pushToast, syncConnectionFromNative]);
 
@@ -695,9 +737,27 @@ export const App: React.FC = () => {
         }
 
         if (!cancelled) {
+          // Best-effort workspace config watches so external edits emit filesystem.changed immediately
+          void Promise.allSettled([
+            opencodeClient.watchFile("mcp.json"),
+            opencodeClient.watchFile(".mcp.json"),
+            opencodeClient.watchFile("opencode.json"),
+          ]);
           unsubscribeSse = opencodeClient.subscribeEvents(
             (ev: OpencodeEvent) => handleOpencodeEvent(ev),
-            (connected) => setSseConnected(connected),
+            (connected) => {
+              setSseConnected(connected);
+              if (connected && wasSseConnectedRef.current === false) {
+                syncDebouncerRef.current.schedule("reconnect-sync", () => {
+                  void refreshMetadata(false);
+                  if (activeSessionRef.current) {
+                    void loadSessionMessages(activeSessionRef.current);
+                    void loadWorkspaceArtifacts(activeSessionRef.current);
+                  }
+                });
+              }
+              wasSseConnectedRef.current = connected;
+            },
           );
         }
       } catch (err) {
@@ -706,8 +766,10 @@ export const App: React.FC = () => {
     };
 
     void init();
+    const debouncer = syncDebouncerRef.current;
     return () => {
       cancelled = true;
+      debouncer.clear();
       unsubscribeSse?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -716,48 +778,56 @@ export const App: React.FC = () => {
   const handleOpencodeEvent = useCallback(
     (ev: OpencodeEvent) => {
       const sid = ev.data?.sessionID as string | undefined;
+      const evType = ev.type;
+      const debouncer = syncDebouncerRef.current;
 
-      if (
-        ev.type === "session.created" ||
-        ev.type === "session.renamed" ||
-        ev.type === "session.revert.staged" ||
-        ev.type === "session.revert.cleared" ||
-        ev.type === "session.revert.committed"
-      ) {
-        void opencodeClient.listSessions().then(setSessions).catch(() => {});
-        if (sid && sid === activeSessionRef.current) {
-          void loadSessionMessages(sid);
+      // Dispatch central debounced invalidations for every active backend event
+      if (ACTIVE_EVENT_SET.has(evType)) {
+        const slices = EVENT_INVALIDATION_MAP[evType as OpencodeEventName];
+        for (const slice of slices) {
+          if (slice === "noop_acknowledged") continue;
+          if (slice === "full_resync") {
+            debouncer.schedule("full_resync", () => {
+              void refreshMetadata(false);
+              if (activeSessionRef.current) {
+                void loadSessionMessages(activeSessionRef.current);
+                void loadWorkspaceArtifacts(activeSessionRef.current);
+              }
+            });
+          } else if (slice === "sessions") {
+            debouncer.schedule("sessions", () => {
+              void opencodeClient.listSessions().then(setSessions).catch(() => {});
+            });
+          } else if (slice === "capabilities") {
+            debouncer.schedule("capabilities", () => {
+              void loadCapabilities();
+            });
+          } else if (slice === "providers") {
+            debouncer.schedule("providers", () => {
+              void refreshMetadata(false);
+            });
+          } else if (slice === "artifacts") {
+            debouncer.schedule("artifacts", () => {
+              void loadWorkspaceArtifacts(activeSessionRef.current);
+            });
+          } else if (slice === "messages" && sid && sid === activeSessionRef.current) {
+            debouncer.schedule(`messages:${sid}`, () => {
+              void loadSessionMessages(sid);
+            });
+          } else if (slice === "context" && sid && sid === activeSessionRef.current) {
+            debouncer.schedule(`context:${sid}`, () => {
+              void opencodeClient
+                .getSessionContextUsage(sid)
+                .then((u) => {
+                  if (u) setContextUsage(u);
+                })
+                .catch(() => {});
+            });
+          }
         }
-        return;
       }
 
-      if (
-        ev.type === "mcp.updated" ||
-        ev.type === "mcp.status.changed" ||
-        ev.type === "mcp.tools.changed" ||
-        ev.type === "mcp.resources.changed" ||
-        ev.type === "mcp.prompts.changed" ||
-        ev.type === "mcp.skills.changed" ||
-        ev.type === "config.updated" ||
-        ev.type === "plugin.updated" ||
-        ev.type === "skill.updated" ||
-        ev.type === "agent.updated" ||
-        ev.type === "command.updated"
-      ) {
-        void loadCapabilities();
-        return;
-      }
-
-      if (
-        ev.type === "artifact.created" ||
-        ev.type === "artifact.updated" ||
-        ev.type === "artifact.deleted"
-      ) {
-        void loadWorkspaceArtifacts(activeSessionRef.current);
-        return;
-      }
-
-      if (ev.type === "permission.asked") {
+      if (evType === "permission.asked") {
         const req: PermissionRequest = {
           id: ev.data.id,
           sessionID: ev.data.sessionID,
@@ -774,13 +844,13 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (ev.type === "permission.replied") {
+      if (evType === "permission.replied") {
         const reqId = ev.data?.requestID;
         setPendingPermissions((prev) => prev.filter((p) => p.id !== reqId));
         return;
       }
 
-      if (ev.type === "form.created") {
+      if (evType === "form.created") {
         const f = ev.data?.form as PendingFormInfo | undefined;
         if (f && f.id) {
           setPendingForms((prev) => (prev.some((x) => x.id === f.id) ? prev : [...prev, f]));
@@ -788,45 +858,58 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (ev.type === "form.replied" || ev.type === "form.cancelled") {
+      if (evType === "form.replied" || evType === "form.cancelled") {
         const fid = ev.data?.id as string | undefined;
         if (fid) setPendingForms((prev) => prev.filter((f) => f.id !== fid));
         return;
       }
 
-      if (
-        ev.type === "provider.updated" ||
-        ev.type === "model.updated" ||
-        ev.type === "credential.created" ||
-        ev.type === "credential.removed"
-      ) {
-        void refreshMetadata();
+      if (evType === "tui.toast.show" && ev.data?.message) {
+        const variant = ev.data?.variant === "error" ? "danger" : ev.data?.variant === "warning" ? "caution" : ev.data?.variant === "success" ? "success" : "info";
+        pushToast(String(ev.data.message), variant);
+        return;
+      }
+
+      if (evType === "tui.session.select" && ev.data?.sessionID) {
+        setActiveSessionId(String(ev.data.sessionID));
+        void loadSessionMessages(String(ev.data.sessionID));
+        return;
+      }
+
+      if (evType === "tui.prompt.append" && typeof ev.data?.text === "string") {
+        setExternalDraftInsert(ev.data.text);
+        return;
+      }
+
+      if (evType === "installation.update-available" && ev.data?.version) {
+        pushToast(`OpenCode update available: ${String(ev.data.version)}`, "info");
         return;
       }
 
       if (!sid) return;
 
-      if (ev.type === "session.compaction.started" && sid === activeSessionRef.current) {
+      if (evType === "session.compaction.started" && sid === activeSessionRef.current) {
         setCompacting(true);
+        setCompactionDelta("");
         setCompactionError(null);
         return;
       }
 
-      if (ev.type === "session.compaction.ended" && sid === activeSessionRef.current) {
+      if (evType === "session.compaction.delta" && sid === activeSessionRef.current) {
+        const text = typeof ev.data?.text === "string" ? ev.data.text : "";
+        if (text) setCompactionDelta((prev) => prev + text);
+        return;
+      }
+
+      if (evType === "session.compaction.ended" && sid === activeSessionRef.current) {
         setCompacting(false);
+        setCompactionDelta("");
         setCompactionError(null);
-        void loadSessionMessages(sid);
-        void opencodeClient
-          .getSessionContextUsage(sid)
-          .then((u) => {
-            if (u) setContextUsage(u);
-          })
-          .catch(() => {});
         pushToast("Context compacted", "success");
         return;
       }
 
-      if (ev.type === "session.compaction.failed" && sid === activeSessionRef.current) {
+      if (evType === "session.compaction.failed" && sid === activeSessionRef.current) {
         setCompacting(false);
         const errMsg =
           (ev.data?.error?.message as string | undefined) ||
@@ -837,12 +920,19 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (ev.type === "session.agent.selected" && sid === activeSessionRef.current) {
+      if (evType === "session.retry.scheduled" && sid === activeSessionRef.current) {
+        const attempt = ev.data?.attempt;
+        const msg = ev.data?.message || (attempt ? `Retrying request (attempt ${attempt})...` : "Retrying request...");
+        pushToast(String(msg), "caution");
+        return;
+      }
+
+      if (evType === "session.agent.selected" && sid === activeSessionRef.current) {
         if (ev.data?.agent) setActiveAgentId(String(ev.data.agent));
         return;
       }
 
-      if (ev.type === "session.model.selected" && sid === activeSessionRef.current) {
+      if (evType === "session.model.selected" && sid === activeSessionRef.current) {
         const m = ev.data?.model as { providerID?: string; id?: string; variant?: string } | undefined;
         if (m?.providerID && m?.id) {
           const ref = `${m.providerID}/${m.id}`;
@@ -853,19 +943,23 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (ev.type === "session.execution.started") {
+      if (evType === "session.execution.started") {
         setRunningSessions((prev) => new Set(prev).add(sid));
-      } else if (
-        ev.type === "session.execution.succeeded" ||
-        ev.type === "session.execution.failed" ||
-        ev.type === "session.execution.interrupted"
+        return;
+      }
+
+      if (
+        evType === "session.execution.succeeded" ||
+        evType === "session.execution.failed" ||
+        evType === "session.execution.interrupted" ||
+        evType === "session.idle"
       ) {
         setRunningSessions((prev) => {
           const next = new Set(prev);
           next.delete(sid);
           return next;
         });
-        if (ev.type === "session.execution.failed") {
+        if (evType === "session.execution.failed") {
           const errMsg =
             (ev.data?.error?.message as string | undefined) ||
             (ev.data?.error?.type as string | undefined) ||
@@ -873,24 +967,25 @@ export const App: React.FC = () => {
             "Agent execution failed — check model/API key in Settings";
           pushToast(errMsg, "danger");
         }
-        if (sid === activeSessionRef.current) {
-          void loadSessionMessages(sid);
-          void loadWorkspaceArtifacts(sid);
-          void opencodeClient.listSessions().then(setSessions).catch(() => {});
-        }
         return;
       }
 
-      if (ev.type === "shell.started" || ev.type === "shell.ended") {
-        if (sid === activeSessionRef.current) {
-          void loadSessionMessages(sid);
+      if (evType === "session.status" && ev.data?.status?.type) {
+        if (ev.data.status.type === "busy") {
+          setRunningSessions((prev) => new Set(prev).add(sid));
+        } else if (ev.data.status.type === "idle") {
+          setRunningSessions((prev) => {
+            const next = new Set(prev);
+            next.delete(sid);
+            return next;
+          });
         }
         return;
       }
 
       if (sid !== activeSessionRef.current) return;
 
-      if (ev.type === "session.step.started") {
+      if (evType === "session.step.started") {
         const msgId = ev.data.assistantMessageID as string;
         const model = ev.data.model ?? { id: "agent", providerID: "opencode" };
         setMessages((prev) => {
@@ -905,7 +1000,10 @@ export const App: React.FC = () => {
           };
           return [...prev, placeholder];
         });
-      } else if (ev.type === "session.text.delta") {
+      } else if (evType === "session.step.failed") {
+        const errMsg = (ev.data?.error?.message as string | undefined) || "Step failed";
+        pushToast(errMsg, "danger");
+      } else if (evType === "session.text.delta") {
         const msgId = ev.data.assistantMessageID as string;
         const delta = (ev.data.delta as string) ?? "";
         setMessages((prev) =>
@@ -921,7 +1019,7 @@ export const App: React.FC = () => {
             return { ...m, content: parts };
           }),
         );
-      } else if (ev.type === "session.reasoning.delta") {
+      } else if (evType === "session.reasoning.delta") {
         const msgId = ev.data.assistantMessageID as string;
         const delta = (ev.data.delta as string) ?? "";
         setMessages((prev) =>
@@ -937,7 +1035,7 @@ export const App: React.FC = () => {
             return { ...m, content: parts };
           }),
         );
-      } else if (ev.type === "session.tool.input.started") {
+      } else if (evType === "session.tool.input.started") {
         const msgId = ev.data.assistantMessageID as string;
         const callId = ev.data.id as string;
         const name = ev.data.name as string;
@@ -954,7 +1052,31 @@ export const App: React.FC = () => {
             return { ...m, content: [...m.content, toolPart] };
           }),
         );
-      } else if (ev.type === "session.tool.called") {
+      } else if (evType === "session.tool.input.delta") {
+        const msgId = ev.data.assistantMessageID as string;
+        const callId = ev.data.id as string;
+        const delta = (ev.data.delta as string) ?? "";
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || m.type !== "assistant") return m;
+            return {
+              ...m,
+              content: m.content.map((p) =>
+                p.type === "tool" && p.id === callId && p.state.status === "streaming"
+                  ? {
+                      ...p,
+                      state: {
+                        ...p.state,
+                        input:
+                          (typeof p.state.input === "string" ? p.state.input : "") + delta,
+                      },
+                    }
+                  : p,
+              ),
+            };
+          }),
+        );
+      } else if (evType === "session.tool.called") {
         const msgId = ev.data.assistantMessageID as string;
         const callId = ev.data.id as string;
         setMessages((prev) =>
@@ -970,7 +1092,32 @@ export const App: React.FC = () => {
             };
           }),
         );
-      } else if (ev.type === "session.tool.success") {
+      } else if (evType === "session.tool.progress") {
+        const msgId = ev.data.assistantMessageID as string;
+        const callId = ev.data.id as string;
+        const progressMeta = ev.data.metadata;
+        if (progressMeta && typeof progressMeta === "object") {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== msgId || m.type !== "assistant") return m;
+              return {
+                ...m,
+                content: m.content.map((p) =>
+                  p.type === "tool" && p.id === callId
+                    ? {
+                        ...p,
+                        state: {
+                          ...p.state,
+                          metadata: { ...(p.state.metadata ?? {}), ...progressMeta },
+                        },
+                      }
+                    : p,
+                ),
+              };
+            }),
+          );
+        }
+      } else if (evType === "session.tool.success") {
         const msgId = ev.data.assistantMessageID as string;
         const callId = ev.data.id as string;
         setMessages((prev) =>
@@ -997,7 +1144,7 @@ export const App: React.FC = () => {
         if (Array.isArray(ev.data.metadata?.files)) {
           setDiffs((prev) => [...prev, ...ev.data.metadata.files]);
         }
-      } else if (ev.type === "session.tool.failed") {
+      } else if (evType === "session.tool.failed") {
         const msgId = ev.data.assistantMessageID as string;
         const callId = ev.data.id as string;
         setMessages((prev) =>
@@ -2018,6 +2165,7 @@ export const App: React.FC = () => {
         usageLimits={usageLimits}
         running={isActiveRunning}
         compacting={compacting}
+        compactionDelta={compactionDelta}
         compactionError={compactionError}
         onCompact={() => {
           if (!activeSessionId) return;

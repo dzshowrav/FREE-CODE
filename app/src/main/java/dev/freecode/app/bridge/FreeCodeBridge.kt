@@ -32,7 +32,9 @@ class FreeCodeBridge(
     private val onStartService: () -> Unit,
     private val onOpenFilePicker: () -> Unit,
     private val onOpenFolderPicker: () -> Unit,
-    private val onRequestStorageAccess: () -> Unit
+    private val onRequestStorageAccess: () -> Unit,
+    private val onSetSystemBarTheme: (String) -> Unit = {},
+    private val onEmitWebEvent: (String, JSONObject) -> Unit = { _, _ -> }
 ) {
 
     @Volatile
@@ -138,6 +140,14 @@ class FreeCodeBridge(
         return runCatching {
             vault.saveProviderKey(providerId, apiKey)
             val synced = syncKeyToLoopbackOpencode(providerId, apiKey)
+            onEmitWebEvent(
+                "freecode:keystore-changed",
+                JSONObject().apply {
+                    put("action", "saved")
+                    put("providerId", providerId.trim().lowercase())
+                    put("syncedLive", synced)
+                }
+            )
             JSONObject().apply {
                 put("ok", true)
                 put("syncedLive", synced)
@@ -157,6 +167,14 @@ class FreeCodeBridge(
         return runCatching {
             vault.deleteProviderKey(providerId)
             val disconnected = removeCredentialsFromLoopbackOpencode(providerId)
+            onEmitWebEvent(
+                "freecode:keystore-changed",
+                JSONObject().apply {
+                    put("action", "removed")
+                    put("providerId", providerId.trim().lowercase())
+                    put("disconnectedLive", disconnected)
+                }
+            )
             JSONObject().apply {
                 put("ok", true)
                 put("disconnectedLive", disconnected)
@@ -353,6 +371,15 @@ class FreeCodeBridge(
                     put("size", if (isDir) (dest.listFiles()?.size?.toLong() ?: 0L) else dest.length())
                     put("sourceMode", "staged")
                 })
+            }.also {
+                onEmitWebEvent(
+                    "freecode:workspace-changed",
+                    JSONObject().apply {
+                        put("action", "copied")
+                        put("path", dest.absolutePath)
+                        put("name", dest.name)
+                    }
+                )
             }.toString()
         }.getOrElse { err ->
             JSONObject().apply {
@@ -392,6 +419,13 @@ class FreeCodeBridge(
             }
             root.put("instructions", nextArr)
             cfgFile.writeText(root.toString(2) + "\n")
+            onEmitWebEvent(
+                "freecode:config-file-changed",
+                JSONObject().apply {
+                    put("file", "FREECODE_INSTRUCTIONS.md")
+                    put("active", trimmed.isNotEmpty())
+                }
+            )
             JSONObject().apply {
                 put("ok", true)
                 put("path", targetPath)
@@ -403,6 +437,37 @@ class FreeCodeBridge(
                 put("error", err.message ?: "Failed to save global instructions")
             }.toString()
         }
+    }
+
+    @JavascriptInterface
+    fun setSystemBarTheme(theme: String) {
+        onSetSystemBarTheme(theme)
+    }
+
+    @JavascriptInterface
+    fun getRuntimeDiagnostics(): String {
+        return runCatching {
+            val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
+            val home = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
+            val rt = Runtime.getRuntime()
+            val svc = serviceProvider()
+            val snap = svc?.state?.value
+            JSONObject().apply {
+                put("prefix", prefix.absolutePath)
+                put("home", home.absolutePath)
+                put("workspace", bootstrapManager.workspaceDir.absolutePath)
+                put("freeDiskBytes", home.freeSpace)
+                put("jvmUsedBytes", rt.totalMemory() - rt.freeMemory())
+                put("jvmMaxBytes", rt.maxMemory())
+                put("status", snap?.status?.name?.lowercase() ?: "stopped")
+                put("port", snap?.port ?: 0)
+                put("hasNode", File(prefix, "bin/node").exists())
+                put("hasNpm", File(prefix, "bin/npm").exists())
+                put("hasNpx", File(prefix, "bin/npx").exists())
+                put("hasProot", File(prefix, "bin/proot").exists())
+                put("hasRipgrep", File(prefix, "bin/rg").exists())
+            }.toString()
+        }.getOrElse { "{}" }
     }
 
     @JavascriptInterface

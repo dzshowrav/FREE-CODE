@@ -625,6 +625,28 @@ export class OpencodeApiClient {
     );
   }
 
+  async watchFile(relativePath: string): Promise<void> {
+    await this.request<void>(
+      "/api/experimental/fs/watch",
+      {
+        method: "POST",
+        body: JSON.stringify({ path: relativePath }),
+      },
+      true,
+    );
+  }
+
+  async unwatchFile(relativePath: string): Promise<void> {
+    await this.request<void>(
+      "/api/experimental/fs/watch",
+      {
+        method: "DELETE",
+        body: JSON.stringify({ path: relativePath }),
+      },
+      true,
+    );
+  }
+
   subscribeEvents(
     onEvent: (event: OpencodeEvent) => void,
     onStatusChange: (connected: boolean) => void,

@@ -84,6 +84,13 @@ class OpencodeAgentService : Service() {
     private val recentLogs = CopyOnWriteArrayList<String>()
 
     @Volatile
+    private var logListener: ((String) -> Unit)? = null
+
+    fun setLogListener(listener: ((String) -> Unit)?) {
+        logListener = listener
+    }
+
+    @Volatile
     private var wantsStop = false
 
     @Volatile
@@ -509,6 +516,7 @@ class OpencodeAgentService : Service() {
         while (recentLogs.size > 150) {
             recentLogs.removeAt(0)
         }
+        logListener?.invoke(safe)
     }
 
     @Suppress("DEPRECATION")

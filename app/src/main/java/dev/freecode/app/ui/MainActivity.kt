@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.FileObserver
 import android.os.IBinder
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -29,6 +30,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.termux.shared.termux.TermuxConstants
@@ -56,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var agentService: OpencodeAgentService? = null
     private var serviceBound = false
     private var observerJobStarted = false
+    private val fileObservers = mutableListOf<FileObserver>()
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -63,6 +66,16 @@ class MainActivity : AppCompatActivity() {
             val svc = binder.getService()
             agentService = svc
             serviceBound = true
+            svc.setLogListener { line ->
+                runOnUiThread {
+                    if (this@MainActivity::webView.isInitialized) {
+                        dispatchWebEvent(
+                            "freecode:agent-log",
+                            JSONObject().apply { put("line", line) }
+                        )
+                    }
+                }
+            }
             if (bootstrapManager.isBootstrapped()) {
                 svc.ensureAgentStarted()
             }
@@ -84,6 +97,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            agentService?.setLogListener(null)
             agentService = null
             serviceBound = false
         }
@@ -211,10 +225,19 @@ class MainActivity : AppCompatActivity() {
             onStartService = { startAndBindAgentService() },
             onOpenFilePicker = { runOnUiThread { filePickerLauncher.launch(arrayOf("*/*")) } },
             onOpenFolderPicker = { runOnUiThread { folderPickerLauncher.launch(null) } },
-            onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } }
+            onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } },
+            onSetSystemBarTheme = { theme -> runOnUiThread { applySystemBarTheme(theme) } },
+            onEmitWebEvent = { name, detail ->
+                runOnUiThread {
+                    if (this@MainActivity::webView.isInitialized) {
+                        dispatchWebEvent(name, detail)
+                    }
+                }
+            }
         )
 
         configureWebView(webView)
+        startConfigFileObservers()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -244,12 +267,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        fileObservers.forEach { runCatching { it.stopWatching() } }
+        fileObservers.clear()
+        agentService?.setLogListener(null)
         if (serviceBound) {
             unbindService(serviceConnection)
             serviceBound = false
         }
         webView.destroy()
         super.onDestroy()
+    }
+
+    private fun applySystemBarTheme(theme: String) {
+        val isLight = theme == "light"
+        val bg = Color.parseColor(if (isLight) "#F6F7F9" else "#0E1116")
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        webView.setBackgroundColor(bg)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = isLight
+        controller.isAppearanceLightNavigationBars = isLight
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startConfigFileObservers() {
+        fileObservers.forEach { runCatching { it.stopWatching() } }
+        fileObservers.clear()
+        val watchDirs = listOf(
+            File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".config/opencode").apply { mkdirs() },
+            bootstrapManager.workspaceDir.apply { mkdirs() }
+        )
+        val watchedNames = setOf("opencode.json", "FREECODE_INSTRUCTIONS.md", "mcp.json", ".mcp.json")
+        val mask = FileObserver.CLOSE_WRITE or FileObserver.CREATE or FileObserver.DELETE or FileObserver.MOVED_TO
+        for (dir in watchDirs) {
+            runCatching {
+                val obs = object : FileObserver(dir.absolutePath, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (path == null) return
+                        if (watchedNames.contains(path) || dir == bootstrapManager.workspaceDir) {
+                            runOnUiThread {
+                                if (this@MainActivity::webView.isInitialized) {
+                                    val evName = if (watchedNames.contains(path)) "freecode:config-file-changed" else "freecode:workspace-changed"
+                                    dispatchWebEvent(
+                                        evName,
+                                        JSONObject().apply {
+                                            put("dir", dir.absolutePath)
+                                            put("file", path)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                obs.startWatching()
+                fileObservers.add(obs)
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

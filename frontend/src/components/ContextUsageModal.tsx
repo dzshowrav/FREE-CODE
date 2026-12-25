@@ -14,6 +14,7 @@ interface ContextUsageModalProps {
   usageLimits: UsageLimitsInfo | null;
   running: boolean;
   compacting: boolean;
+  compactionDelta?: string;
   compactionError: string | null;
   onCompact: () => void;
   onRefresh: () => void;
@@ -36,6 +37,7 @@ export const ContextUsageModal: React.FC<ContextUsageModalProps> = ({
   usageLimits,
   running,
   compacting,
+  compactionDelta,
   compactionError,
   onCompact,
   onRefresh,
@@ -113,6 +115,12 @@ export const ContextUsageModal: React.FC<ContextUsageModalProps> = ({
             </button>
           </div>
         </div>
+
+        {compacting && compactionDelta && (
+          <pre className="fc-selectable fc-mono max-h-32 overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[11px] text-[var(--fc-text-secondary)]">
+            {compactionDelta}
+          </pre>
+        )}
 
         {compactionError && (
           <div className="flex items-start gap-2 px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/35 text-[12px] text-[var(--fc-danger)]">

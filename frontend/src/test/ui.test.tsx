@@ -17,7 +17,10 @@ import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
 import { BootstrapSplash } from "../components/BootstrapSplash";
 import { opencodeClient } from "../api/opencodeClient";
+import { ACTIVE_EVENT_SET, ACTIVE_OPENCODE_EVENTS, EVENT_INVALIDATION_MAP } from "../sync/opencodeEvents";
 import { App } from "../App";
+import fs from "node:fs";
+import path from "node:path";
 
 function assertZeroNativeStockChrome(container: HTMLElement) {
   expect(container.querySelectorAll("select")).toHaveLength(0);
@@ -575,6 +578,55 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       />,
     );
     expect(screen.getByText("Provider key required for compaction")).toBeInTheDocument();
+  });
+
+  it("displays live streaming compactionDelta inside ContextUsageModal", () => {
+    render(
+      <ContextUsageModal
+        open
+        onClose={vi.fn()}
+        contextLimit={128000}
+        sessionTokens={{ input: 5000, output: 1000, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0.01}
+        contextUsage={null}
+        usageLimits={null}
+        running={false}
+        compacting={true}
+        compactionDelta="Summarizing earlier tool outputs..."
+        compactionError={null}
+        onCompact={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Summarizing earlier tool outputs...")).toBeInTheDocument();
+  });
+
+  it("covers all 119 active backend SSE events with zero stale event names in App.tsx", () => {
+    const schemaDir = path.resolve(process.cwd(), "../opencode/packages/schema/src");
+    const appPath = path.resolve(process.cwd(), "src/App.tsx");
+    const schemaFiles = fs.readdirSync(schemaDir).filter((f) => f.endsWith(".ts"));
+    const backendEvents = new Set<string>();
+    const re = /(?:Event\.)?(?:durable|ephemeral)\(\s*\{[^}]*type:\s*"([^"]+)"/gs;
+    for (const file of schemaFiles) {
+      const text = fs.readFileSync(path.join(schemaDir, file), "utf8");
+      for (const m of text.matchAll(re)) {
+        if (m[1]) backendEvents.add(m[1]);
+      }
+    }
+    const missingFromRegistry = [...backendEvents].filter((e) => !ACTIVE_EVENT_SET.has(e));
+    const extraInRegistry = ACTIVE_OPENCODE_EVENTS.filter((e) => !backendEvents.has(e));
+    expect(missingFromRegistry).toEqual([]);
+    expect(extraInRegistry).toEqual([]);
+    for (const ev of ACTIVE_OPENCODE_EVENTS) {
+      expect(Array.isArray(EVENT_INVALIDATION_MAP[ev])).toBe(true);
+    }
+
+    const appText = fs.readFileSync(appPath, "utf8");
+    const appEventMatches = [...appText.matchAll(/evType\s*===\s*"([^"]+)"|ev\.type\s*===\s*"([^"]+)"/g)].map(
+      (m) => m[1] || m[2],
+    );
+    const staleInApp = appEventMatches.filter((e) => !backendEvents.has(e));
+    expect(staleInApp).toEqual([]);
   });
 
   it("renders WorkspaceHubModal Tools tab with full live registered tools list", () => {

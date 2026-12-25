@@ -30,6 +30,8 @@ interface NativeInterface {
   readLocalFileText?(filePath: string): string;
   copyIntoWorkspace?(sourcePath: string): string;
   saveGlobalInstructions?(content: string): string;
+  setSystemBarTheme?(theme: string): void;
+  getRuntimeDiagnostics?(): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -229,6 +231,20 @@ export const nativeBridge = {
       return JSON.parse(raw) as { ok: boolean; path?: string; active?: boolean; error?: string };
     } catch {
       return { ok: false, error: "Invalid bridge response" };
+    }
+  },
+
+  setSystemBarTheme(theme: "dark" | "light"): void {
+    getNative()?.setSystemBarTheme?.(theme);
+  },
+
+  getRuntimeDiagnostics(): Record<string, unknown> | null {
+    const raw = getNative()?.getRuntimeDiagnostics?.();
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return null;
     }
   },
 };
