@@ -469,6 +469,27 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
+    fun saveTerminalPreferences(json: String): Boolean {
+        return runCatching {
+            val prefs = context.getSharedPreferences(TERMINAL_PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.edit().putString(KEY_TERMINAL_PREFS_JSON, json).commit()
+            if (saved) {
+                val detail = runCatching { JSONObject(json) }.getOrElse { JSONObject() }
+                onEmitWebEvent("freecode:terminal-prefs-changed", detail)
+            }
+            saved
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun getTerminalPreferences(): String {
+        return runCatching {
+            val prefs = context.getSharedPreferences(TERMINAL_PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.getString(KEY_TERMINAL_PREFS_JSON, null) ?: DEFAULT_TERMINAL_PREFS_JSON
+        }.getOrDefault(DEFAULT_TERMINAL_PREFS_JSON)
+    }
+
+    @JavascriptInterface
     fun getRuntimeDiagnostics(): String {
         return runCatching {
             val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
@@ -588,5 +609,12 @@ class FreeCodeBridge(
         } catch (_: Throwable) {
             false
         }
+    }
+
+    companion object {
+        private const val TERMINAL_PREFS_NAME = "freecode_terminal_prefs"
+        private const val KEY_TERMINAL_PREFS_JSON = "prefs_json"
+        private const val DEFAULT_TERMINAL_PREFS_JSON =
+            """{"logLevel":"normal","keyLogging":false,"pluginErrorNotifications":true,"crashReportNotifications":true,"softKeyboardEnabled":true,"softKeyboardOnlyIfNoHardware":false,"marginAdjustment":true}"""
     }
 }

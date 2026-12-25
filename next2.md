@@ -161,7 +161,7 @@
   - Keep internal license attribution strictly in `LICENSE` & `THIRD_PARTY_LICENSES.md` (GPLv3 compliance) and internal package/API paths untouched.
 
 ### Phase 7 — Full-Screen Interactive FREE-CODE Terminal (Termux-Class Engine, 100% Custom UI)
-- [ ] **Full-Page VT100/ANSI Interactive Terminal** (`TerminalDrawer.tsx` replacing cramped card inside `RuntimeControlModal.tsx`, reference `Screenshot_20261225-215957`–`220249`):
+- [x] **Full-Page VT100/ANSI Interactive Terminal** (`TerminalDrawer.tsx` replacing cramped card inside `RuntimeControlModal.tsx`, reference `Screenshot_20261225-215957`–`220249`):
   - Add **`@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-web-links`** (bundled cleanly in `frontend/package.json`) connected directly to `/api/pty/:ptyID` WebSocket (and persistent session terminals `/api/experimental/persistent-pty/:ptyID`).
   - Full-viewport height (`100dvh`, IME keyboard-aware dynamic resize calling `fitAddon.fit()` + PTY resize WS frame `cols x rows`).
   - **Custom Extra-Keys Row** (DZ Ember themed, customizable, `44dp` tap height, zero stock chrome): `ESC`, `/`, `-`, `HOME`, `↑`, `END`, `PGUP`, `TAB`, `CTRL` (sticky toggle), `ALT` (sticky toggle), `←`, `↓`, `→`, `PGDN`.

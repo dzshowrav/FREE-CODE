@@ -16,6 +16,7 @@ import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
 import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
+import { TerminalDrawer } from "../components/TerminalDrawer";
 import { SessionInspectorModal } from "../components/SessionInspectorModal";
 import { SecurityCredentialsModal } from "../components/SecurityCredentialsModal";
 import { DevToolsModal } from "../components/DevToolsModal";
@@ -1319,5 +1320,41 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("/freecode")).toBeInTheDocument();
     expect(screen.getByText("Report FREE-CODE bug")).toBeInTheDocument();
     assertZeroNativeStockChrome(container);
+  });
+
+  it("supports Phase 7 full-screen TerminalDrawer extra keys, switcher, custom settings & zero native chrome", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const { container } = render(
+      <TerminalDrawer open={true} onClose={vi.fn()} onToast={vi.fn()} />,
+    );
+    expect(screen.getByRole("dialog", { name: "FREE-CODE Terminal" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Terminal key ESC" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Terminal key CTRL" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Terminal key PGDN" })).toBeInTheDocument();
+
+    const ctrlBtn = screen.getByRole("button", { name: "Terminal key CTRL" });
+    fireEvent.pointerDown(ctrlBtn);
+    expect(ctrlBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal settings" }));
+    expect(screen.getByText("FREE-CODE Terminal Settings")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Terminal Key Logging/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Plugin Error Notifications/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Crash Report Notifications/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Soft Keyboard Enabled/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Soft Keyboard Only If No Hardware/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Terminal Margin Adjustment/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Debug" }));
+    expect(screen.getByRole("button", { name: "Debug" })).toHaveAttribute("aria-pressed", "true");
+    assertZeroNativeStockChrome(container);
+
+    const saved = JSON.parse(localStorage.getItem("freecode:terminalPrefs") || "{}");
+    expect(saved.logLevel).toBe("debug");
+    fetchSpy.mockRestore();
   });
 });

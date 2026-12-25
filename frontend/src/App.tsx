@@ -59,6 +59,7 @@ import {
   type SystemInstructionPreset,
 } from "./components/SystemInstructionsModal";
 import { RuntimeControlModal } from "./components/RuntimeControlModal";
+import { TerminalDrawer } from "./components/TerminalDrawer";
 import { SessionInspectorModal } from "./components/SessionInspectorModal";
 import { SecurityCredentialsModal } from "./components/SecurityCredentialsModal";
 import { DevToolsModal } from "./components/DevToolsModal";
@@ -117,6 +118,7 @@ export const App: React.FC = () => {
   const [hubTab, setHubTab] = useState<HubTab>("tools");
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [runtimeOpen, setRuntimeOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
@@ -314,6 +316,7 @@ export const App: React.FC = () => {
       }
       if (runtimeOpen) {
         setRuntimeOpen(false);
+        setTerminalOpen(false);
         return true;
       }
       if (instructionsOpen) {
@@ -1926,7 +1929,7 @@ export const App: React.FC = () => {
           setArtifactOpen(true);
           void loadWorkspaceArtifacts(activeSessionId);
         }}
-        onOpenTerminal={() => setRuntimeOpen(true)}
+        onOpenTerminal={() => setTerminalOpen(true)}
         onOpenInspector={() => setInspectorOpen(true)}
         onOpenSecurity={() => setSecurityOpen(true)}
         onOpenDevTools={() => setDevToolsOpen(true)}
@@ -2476,6 +2479,16 @@ export const App: React.FC = () => {
         open={runtimeOpen}
         activeSessionId={activeSessionId}
         onClose={() => setRuntimeOpen(false)}
+        onOpenFullTerminal={() => {
+          setRuntimeOpen(false);
+          setTerminalOpen(true);
+        }}
+        onToast={pushToast}
+      />
+
+      <TerminalDrawer
+        open={terminalOpen}
+        onClose={() => setTerminalOpen(false)}
         onToast={pushToast}
       />
 

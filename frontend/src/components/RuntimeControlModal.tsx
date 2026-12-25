@@ -11,6 +11,7 @@ interface RuntimeControlModalProps {
   initialTab?: RuntimeTab;
   activeSessionId: string | null;
   onClose: () => void;
+  onOpenFullTerminal?: () => void;
   onToast: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
@@ -19,6 +20,7 @@ export const RuntimeControlModal: React.FC<RuntimeControlModalProps> = ({
   initialTab = "terminal",
   activeSessionId,
   onClose,
+  onOpenFullTerminal,
   onToast,
 }) => {
   const [isMobile, setIsMobile] = useState(() =>
@@ -180,6 +182,16 @@ export const RuntimeControlModal: React.FC<RuntimeControlModalProps> = ({
       {/* PTY TERMINAL */}
       {tab === "terminal" && (
         <div className="space-y-3">
+          {onOpenFullTerminal && (
+            <button
+              type="button"
+              onClick={onOpenFullTerminal}
+              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)] text-[13px] font-semibold"
+            >
+              <Terminal className="w-4 h-4" />
+              <span>Open Full-Screen Interactive Terminal</span>
+            </button>
+          )}
           <div className="flex items-center gap-2">
             <button
               type="button"

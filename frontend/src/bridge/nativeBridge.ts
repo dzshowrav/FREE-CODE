@@ -33,6 +33,8 @@ interface NativeInterface {
   setSystemBarTheme?(theme: string): void;
   readClipboard?(): string;
   writeClipboard?(text: string): boolean;
+  saveTerminalPreferences?(json: string): boolean;
+  getTerminalPreferences?(): string;
   getRuntimeDiagnostics?(): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
@@ -159,6 +161,62 @@ export const nativeBridge = {
       return true;
     } catch {
       return false;
+    }
+  },
+
+  saveTerminalPreferences(prefs: {
+    logLevel: "off" | "normal" | "debug" | "verbose";
+    keyLogging: boolean;
+    pluginErrorNotifications: boolean;
+    crashReportNotifications: boolean;
+    softKeyboardEnabled: boolean;
+    softKeyboardOnlyIfNoHardware: boolean;
+    marginAdjustment: boolean;
+  }): boolean {
+    const json = JSON.stringify(prefs);
+    try {
+      localStorage.setItem("freecode:terminalPrefs", json);
+    } catch {
+      // ignore storage errors
+    }
+    const native = getNative();
+    if (native?.saveTerminalPreferences) {
+      return native.saveTerminalPreferences(json);
+    }
+    return true;
+  },
+
+  getTerminalPreferences(): {
+    logLevel: "off" | "normal" | "debug" | "verbose";
+    keyLogging: boolean;
+    pluginErrorNotifications: boolean;
+    crashReportNotifications: boolean;
+    softKeyboardEnabled: boolean;
+    softKeyboardOnlyIfNoHardware: boolean;
+    marginAdjustment: boolean;
+  } {
+    const fallback = {
+      logLevel: "normal" as const,
+      keyLogging: false,
+      pluginErrorNotifications: true,
+      crashReportNotifications: true,
+      softKeyboardEnabled: true,
+      softKeyboardOnlyIfNoHardware: false,
+      marginAdjustment: true,
+    };
+    const native = getNative();
+    const raw = native?.getTerminalPreferences?.() ?? (() => {
+      try {
+        return localStorage.getItem("freecode:terminalPrefs");
+      } catch {
+        return null;
+      }
+    })();
+    if (!raw) return fallback;
+    try {
+      return { ...fallback, ...(JSON.parse(raw) as Partial<typeof fallback>) };
+    } catch {
+      return fallback;
     }
   },
 
