@@ -110,6 +110,57 @@ class BootstrapManager(private val context: Context) {
     fun ensureRuntimeEnvironmentGuide(): File =
         ensureRuntimeEnvironmentGuide(prefixDir, homeDir, workspaceDir)
 
+    /**
+     * Installs optional C/C++ build toolchain (`clang`, `make`, and `pkg-config`)
+     * on demand so default first-run bootstrap stays lightweight (~300 MB smaller).
+     */
+    fun installOptionalCppToolchain(onProgress: (String, Int) -> Unit): Result<Unit> {
+        return try {
+            onProgress("Checking Termux package index for clang & make...", 5)
+            val arch = detectTermuxArch()
+            val mirrorBase = TERMUX_MIRRORS.firstOrNull { isReachable("$it/dists/stable/Release") }
+                ?: TERMUX_MIRRORS.first()
+            val packagesText = try {
+                downloadText("$mirrorBase/dists/stable/main/binary-$arch/Packages")
+            } catch (_: Throwable) {
+                downloadGzipText("$mirrorBase/dists/stable/main/binary-$arch/Packages.gz")
+            }
+            val index = parseAptPackagesIndex(packagesText)
+            val roots = buildList {
+                if (index.containsKey("clang")) add("clang")
+                if (index.containsKey("make")) add("make")
+                if (index.containsKey("pkg-config")) add("pkg-config")
+            }
+            if (roots.isEmpty()) {
+                throw IllegalStateException("clang/make packages unavailable in mirror index for $arch")
+            }
+            val needed = resolvePackageClosure(roots, index)
+            val stagingExtract = File(prefixDir, "tmp/deb-extract-cpp").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            val total = needed.size.coerceAtLeast(1)
+            needed.forEachIndexed { idx, pkgName ->
+                val pkg = index[pkgName] ?: return@forEachIndexed
+                val pct = 10 + ((idx + 1) * 80) / total
+                onProgress("Installing $pkgName (${pkg.version})", pct)
+                val debFile = File(stagingExtract, "$pkgName.deb")
+                downloadFileWithSha256("$mirrorBase/${pkg.filename}", debFile, pkg.sha256)
+                extractDebIntoPrefix(debFile, stagingExtract)
+                debFile.delete()
+            }
+            stagingExtract.deleteRecursively()
+            onProgress("Patching shebangs & updating FREECODE_ENV.md...", 95)
+            patchShebangsInPrefix(prefixDir)
+            ensureRuntimeEnvironmentGuide()
+            onProgress("C/C++ toolchain ready (clang & make)", 100)
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Optional C/C++ toolchain install failed", t)
+            Result.failure(t)
+        }
+    }
+
     fun resetRuntimeMarker() {
         runCatching { runtimeMarker.delete() }
         runCatching { File(prefixDir, "bin/node").delete() }
@@ -713,6 +764,8 @@ class BootstrapManager(private val context: Context) {
                 "curl" to File(prefixDir, "bin/curl").exists(),
                 "rg" to File(prefixDir, "bin/rg").exists(),
                 "proot" to File(prefixDir, "bin/proot").exists(),
+                "clang" to File(prefixDir, "bin/clang").exists(),
+                "make" to File(prefixDir, "bin/make").exists(),
             )
             val toolLines = available.joinToString("\n") { (name, ok) ->
                 "- `$name`: ${if (ok) "installed" else "not installed"}"

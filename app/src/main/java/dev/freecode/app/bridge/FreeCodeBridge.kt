@@ -36,6 +36,7 @@ class FreeCodeBridge(
     private val onOpenFolderPicker: () -> Unit,
     private val onRequestStorageAccess: () -> Unit,
     private val onSetSystemBarTheme: (String) -> Unit = {},
+    private val onInstallCppToolchain: () -> Unit = {},
     private val onEmitWebEvent: (String, JSONObject) -> Unit = { _, _ -> }
 ) {
 
@@ -492,6 +493,11 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
+    fun installCppToolchain() {
+        onInstallCppToolchain()
+    }
+
+    @JavascriptInterface
     fun getRuntimeDiagnostics(): String {
         return runCatching {
             val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
@@ -516,6 +522,8 @@ class FreeCodeBridge(
                 put("hasPython", File(prefix, "bin/python3").exists() || File(prefix, "bin/python").exists())
                 put("hasGit", File(prefix, "bin/git").exists())
                 put("hasCurl", File(prefix, "bin/curl").exists())
+                put("hasClang", File(prefix, "bin/clang").exists())
+                put("hasMake", File(prefix, "bin/make").exists())
                 put("hasEnvGuide", File(home, ".config/opencode/FREECODE_ENV.md").exists())
             }.toString()
         }.getOrElse { "{}" }

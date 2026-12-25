@@ -46,6 +46,28 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
   const [searchProviders, setSearchProviders] = useState<Array<{ id: string; name?: string }>>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResult, setSearchResult] = useState<string>("");
+  const [toolchainState, setToolchainState] = useState<{
+    status: "idle" | "installing" | "ready" | "error";
+    message: string;
+    progress: number;
+  }>({ status: "idle", message: "", progress: 0 });
+
+  useEffect(() => {
+    const onProgress = (ev: Event) => {
+      const d = (ev as CustomEvent<{ status?: string; message?: string; progress?: number }>).detail;
+      if (!d) return;
+      const st = d.status === "installing" || d.status === "ready" || d.status === "error" ? d.status : "idle";
+      setToolchainState({ status: st, message: d.message ?? "", progress: Number(d.progress ?? 0) });
+      if (st === "ready") {
+        setDiagnostics(nativeBridge.getRuntimeDiagnostics());
+        onToast("C/C++ toolchain installed (clang & make)", "success");
+      } else if (st === "error") {
+        onToast(d.message || "Toolchain install failed", "danger");
+      }
+    };
+    window.addEventListener("freecode:toolchain-progress", onProgress);
+    return () => window.removeEventListener("freecode:toolchain-progress", onProgress);
+  }, [onToast]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 900);
@@ -316,7 +338,7 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
             {diagnostics ? (
               <>
                 <div className="flex flex-wrap gap-1.5">
-                  {["hasNode", "hasNpm", "hasNpx", "hasPython", "hasGit", "hasCurl", "hasProot", "hasRipgrep", "hasEnvGuide"].map((k) => {
+                  {["hasNode", "hasNpm", "hasNpx", "hasPython", "hasGit", "hasCurl", "hasClang", "hasMake", "hasProot", "hasRipgrep", "hasEnvGuide"].map((k) => {
                     const ok = Boolean(diagnostics[k]);
                     return (
                       <span
@@ -341,6 +363,65 @@ export const DevToolsModal: React.FC<DevToolsModalProps> = ({
                 Runtime diagnostics are available inside the Android app.
               </div>
             )}
+          </div>
+
+          <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">
+                  Optional C/C++ Toolchain (clang &amp; make)
+                </div>
+                <div className="text-[11.5px] text-[var(--fc-text-muted)]">
+                  Kept optional (~300 MB) so first-run setup stays fast. Updates FREECODE_ENV.md automatically.
+                </div>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10.5px] font-semibold border shrink-0 ${
+                  diagnostics?.hasClang && diagnostics?.hasMake
+                    ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/35"
+                    : "bg-[var(--fc-bg-elevated)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
+                }`}
+              >
+                {diagnostics?.hasClang && diagnostics?.hasMake ? "Installed" : "Optional"}
+              </span>
+            </div>
+
+            {toolchainState.status === "installing" && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-[var(--fc-text-secondary)] fc-mono">
+                  <span className="truncate pr-2">{toolchainState.message}</span>
+                  <span>{toolchainState.progress}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-[var(--fc-bg-elevated)] overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--fc-accent)] transition-all duration-200"
+                    style={{ width: `${Math.max(4, toolchainState.progress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {toolchainState.status === "error" && toolchainState.message && (
+              <div className="text-[11.5px] text-[var(--fc-danger)] bg-[var(--fc-danger-soft)] px-2.5 py-2 rounded-[var(--fc-radius-sm)]">
+                {toolchainState.message}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={toolchainState.status === "installing" || Boolean(diagnostics?.hasClang && diagnostics?.hasMake)}
+              onClick={() => {
+                setToolchainState({ status: "installing", message: "Starting clang & make installer...", progress: 2 });
+                nativeBridge.installCppToolchain();
+              }}
+              className="fc-tap-target fc-focus-ring w-full py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold disabled:opacity-50"
+            >
+              {diagnostics?.hasClang && diagnostics?.hasMake
+                ? "C/C++ Toolchain Installed"
+                : toolchainState.status === "installing"
+                  ? "Installing clang & make..."
+                  : "Install clang / make"}
+            </button>
           </div>
 
           <form

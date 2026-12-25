@@ -242,6 +242,51 @@ class MainActivity : AppCompatActivity() {
             onOpenFolderPicker = { runOnUiThread { folderPickerLauncher.launch(null) } },
             onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } },
             onSetSystemBarTheme = { theme -> runOnUiThread { applySystemBarTheme(theme) } },
+            onInstallCppToolchain = {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val res = bootstrapManager.installOptionalCppToolchain { msg, pct ->
+                        runOnUiThread {
+                            if (this@MainActivity::webView.isInitialized) {
+                                dispatchWebEvent(
+                                    "freecode:toolchain-progress",
+                                    JSONObject().apply {
+                                        put("status", "installing")
+                                        put("message", msg)
+                                        put("progress", pct)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    runOnUiThread {
+                        if (this@MainActivity::webView.isInitialized) {
+                            if (res.isSuccess) {
+                                dispatchWebEvent(
+                                    "freecode:toolchain-progress",
+                                    JSONObject().apply {
+                                        put("status", "ready")
+                                        put("message", "C/C++ toolchain ready (clang & make)")
+                                        put("progress", 100)
+                                    }
+                                )
+                                dispatchWebEvent(
+                                    "freecode:config-file-changed",
+                                    JSONObject().apply { put("file", "FREECODE_ENV.md") }
+                                )
+                            } else {
+                                dispatchWebEvent(
+                                    "freecode:toolchain-progress",
+                                    JSONObject().apply {
+                                        put("status", "error")
+                                        put("message", res.exceptionOrNull()?.message ?: "Toolchain install failed")
+                                        put("progress", 0)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             onEmitWebEvent = { name, detail ->
                 runOnUiThread {
                     if (this@MainActivity::webView.isInitialized) {

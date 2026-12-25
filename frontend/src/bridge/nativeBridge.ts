@@ -31,6 +31,7 @@ interface NativeInterface {
   copyIntoWorkspace?(sourcePath: string): string;
   saveGlobalInstructions?(content: string): string;
   setSystemBarTheme?(theme: string): void;
+  installCppToolchain?(): void;
   readClipboard?(): string;
   writeClipboard?(text: string): boolean;
   saveTerminalPreferences?(json: string): boolean;
@@ -327,5 +328,9 @@ export const nativeBridge = {
     } catch {
       return null;
     }
+  },
+
+  installCppToolchain(): void {
+    getNative()?.installCppToolchain?.();
   },
 };

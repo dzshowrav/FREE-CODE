@@ -1460,4 +1460,13 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(filtered).toHaveLength(2);
     expect(screen.queryByText("Paid Model")).toBeNull();
   });
+
+  it("renders optional C/C++ toolchain (clang/make) installer card inside DevToolsModal Runtime tab", () => {
+    const { container } = render(
+      <DevToolsModal open={true} initialTab="runtime" onClose={vi.fn()} onToast={vi.fn()} />,
+    );
+    expect(screen.getByText(/Optional C\/C\+\+ Toolchain/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install clang / make" })).toBeInTheDocument();
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
 });
