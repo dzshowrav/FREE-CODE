@@ -79,6 +79,8 @@ import {
   type OpencodeEventName,
 } from "./sync/opencodeEvents";
 import type { RetryStateInfo } from "./components/RetryStatusBanner";
+import type { ComposerPermissionMode } from "./components/composer/ComposerMetaBar";
+import type { TrayShellItem, TrayToastItem } from "./components/composer/QueueTray";
 
 type ActiveTab = "chat" | "settings";
 
@@ -138,6 +140,39 @@ export const App: React.FC = () => {
     tokensPerSec: number;
   }>({ estimatedOutputTokens: 0, tokensPerSec: 0 });
   const [retryState, setRetryState] = useState<RetryStateInfo | null>(null);
+  const [permissionMode, setPermissionMode] = useState<ComposerPermissionMode>("ask");
+  const [gitState, setGitState] = useState<{
+    isRepo: boolean;
+    current: string;
+    branches: string[];
+    dirty: boolean;
+  }>({ isRepo: false, current: "", branches: [], dirty: false });
+  const [trayShells, setTrayShells] = useState<TrayShellItem[]>([]);
+  const [trayToasts, setTrayToasts] = useState<TrayToastItem[]>([]);
+
+  const loadComposerMeta = useCallback(async () => {
+    try {
+      const [mode, git] = await Promise.all([
+        opencodeClient.getPermissionMode().catch(() => "ask" as ComposerPermissionMode),
+        opencodeClient.getGitBranches().catch(() => ({
+          isRepo: false,
+          current: "",
+          branches: [],
+          dirty: false,
+        })),
+      ]);
+      setPermissionMode(mode);
+      setGitState(git);
+    } catch {
+      // Keep safe defaults offline
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sseConnected) {
+      void loadComposerMeta();
+    }
+  }, [sseConnected, loadComposerMeta]);
   const streamCharsRef = useRef(0);
   const streamStartMsRef = useRef(0);
   const streamRafRef = useRef<number | null>(null);
@@ -2257,6 +2292,63 @@ export const App: React.FC = () => {
                 }}
                 externalDraftInsert={externalDraftInsert}
                 onClearExternalDraftInsert={() => setExternalDraftInsert(undefined)}
+                trayShells={trayShells}
+                trayToasts={trayToasts}
+                permissionMode={permissionMode}
+                onChangePermissionMode={(mode) => {
+                  setPermissionMode(mode);
+                  void opencodeClient
+                    .setPermissionMode(mode)
+                    .then(() => {
+                      pushToast(`Permission mode: ${mode}`, "info");
+                      setTrayToasts((prev) => [
+                        { id: `t_${Date.now()}`, message: `Permissions: ${mode}`, createdAt: Date.now(), durationMs: 2600 },
+                        ...prev.slice(0, 10),
+                      ]);
+                    })
+                    .catch((e) => pushToast(`Permission update failed: ${(e as Error).message}`, "danger"));
+                }}
+                gitBranch={gitState.current}
+                gitBranches={gitState.branches}
+                gitIsRepo={gitState.isRepo}
+                gitDirty={gitState.dirty}
+                onRefreshBranches={() => void loadComposerMeta()}
+                onCheckoutBranch={(branch, create) => {
+                  void opencodeClient
+                    .checkoutGitBranch(branch, create)
+                    .then(() => {
+                      pushToast(`${create ? "Created" : "Switched"} branch: ${branch}`, "success");
+                      void loadComposerMeta();
+                    })
+                    .catch((e) => pushToast(`Git checkout failed: ${(e as Error).message}`, "danger"));
+                }}
+                onRunShellShortcut={(cmd) => {
+                  if (permissionMode === "readonly") {
+                    pushToast("Read Only mode blocks direct !shell commands", "caution");
+                    return;
+                  }
+                  if (!activeSessionId) {
+                    pushToast("Start or select a session first", "caution");
+                    return;
+                  }
+                  const jobId = `sh_${Date.now()}`;
+                  setTrayShells((prev) => [...prev, { id: jobId, cmd }]);
+                  setTrayToasts((prev) => [
+                    { id: `t_${Date.now()}`, message: `Running: ${cmd}`, createdAt: Date.now(), durationMs: 2600 },
+                    ...prev.slice(0, 10),
+                  ]);
+                  void opencodeClient
+                    .sendPrompt(
+                      activeSessionId,
+                      `Run this shell command and report concisely: \`${cmd}\``,
+                    )
+                    .catch((e) => pushToast(`Shell command failed: ${(e as Error).message}`, "danger"))
+                    .finally(() => {
+                      setTrayShells((prev) => prev.filter((s) => s.id !== jobId));
+                    });
+                }}
+                onOpenTerminal={() => setTerminalOpen(true)}
+                onOpenEnvironment={() => setRemoteOpen(true)}
               />
             ) : (
               <SettingsScreen

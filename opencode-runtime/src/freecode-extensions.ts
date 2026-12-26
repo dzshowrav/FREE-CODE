@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import http from "node:http"
@@ -35,6 +36,21 @@ const MARKETPLACE_INSPECT_RE = /^\/api\/experimental\/marketplace\/inspect\/?$/
 const MARKETPLACE_INSTALL_RE = /^\/api\/experimental\/marketplace\/install\/?$/
 const MARKETPLACE_UNINSTALL_RE = /^\/api\/experimental\/marketplace\/uninstall\/?$/
 const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
+const PERMISSION_MODE_RE = /^\/api\/experimental\/permission-mode\/?$/
+const GIT_BRANCHES_RE = /^\/api\/experimental\/git\/branches\/?$/
+const GIT_CHECKOUT_RE = /^\/api\/experimental\/git\/checkout\/?$/
+
+function execGit(args: string[], cwd: string): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile("git", args, { cwd, timeout: 6000 }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: String(stdout || "").trim(),
+        stderr: String(stderr || err?.message || "").trim(),
+      })
+    })
+  })
+}
 
 const DEFAULT_LEAN_AGENTS_MD = [
   "# FREE-CODE Token-Efficiency Rules",
@@ -1136,6 +1152,76 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Failed to update efficiency config" })
+      }
+    }
+
+    // 17. GET / PUT /api/experimental/permission-mode (full | ask | readonly)
+    if (PERMISSION_MODE_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const { path: cfgPath, data } = readGlobalConfig()
+        const fc = typeof data.freecode === "object" && data.freecode !== null
+          ? (data.freecode as Record<string, unknown>)
+          : {}
+        if (method === "GET") {
+          const mode = fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
+          return sendJson(res, 200, { data: { mode } })
+        }
+        const body = await readJsonBody(req)
+        const mode = body.mode === "full" || body.mode === "readonly" ? body.mode : "ask"
+        const nextFc = { ...fc, permissionMode: mode }
+        writeGlobalConfig(cfgPath, { ...data, freecode: nextFc })
+        await triggerUpstreamReload(opts).catch(() => {})
+        return sendJson(res, 200, { data: { mode } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to update permission mode" })
+      }
+    }
+
+    // 18. GET /api/experimental/git/branches
+    if (method === "GET" && GIT_BRANCHES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const cwd = process.cwd()
+      const [curRes, listRes, dirtyRes] = await Promise.all([
+        execGit(["rev-parse", "--abbrev-ref", "HEAD"], cwd),
+        execGit(["branch", "--format=%(refname:short)"], cwd),
+        execGit(["status", "--porcelain"], cwd),
+      ])
+      if (!curRes.ok) {
+        return sendJson(res, 200, {
+          data: { isRepo: false, current: "", branches: [], dirty: false },
+        })
+      }
+      const branches = listRes.ok
+        ? listRes.stdout.split(/\r?\n/).map((b) => b.trim()).filter(Boolean)
+        : [curRes.stdout].filter(Boolean)
+      return sendJson(res, 200, {
+        data: {
+          isRepo: true,
+          current: curRes.stdout || "main",
+          branches: branches.length > 0 ? branches : [curRes.stdout || "main"],
+          dirty: dirtyRes.ok && dirtyRes.stdout.length > 0,
+        },
+      })
+    }
+
+    // 19. POST /api/experimental/git/checkout
+    if (method === "POST" && GIT_CHECKOUT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const branch = typeof body.branch === "string" ? body.branch.trim() : ""
+        if (!branch || !/^[a-zA-Z0-9._/-]+$/.test(branch)) {
+          return sendJson(res, 400, { error: "Valid branch name required" })
+        }
+        const args = body.create ? ["checkout", "-b", branch] : ["checkout", branch]
+        const resGit = await execGit(args, process.cwd())
+        if (!resGit.ok) {
+          return sendJson(res, 400, { error: resGit.stderr || "Git checkout failed" })
+        }
+        return sendJson(res, 200, { data: { ok: true, current: branch } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Git checkout failed" })
       }
     }
 

@@ -12,6 +12,7 @@ import {
   Layers,
   Paperclip,
   Pencil,
+  Plus,
   RotateCcw,
   Sparkles,
   Square,
@@ -38,6 +39,8 @@ import { ToolCallCard } from "./ToolCallCard";
 import { formatTokenCount } from "./ContextUsageModal";
 import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
 import { ThreadSkeleton } from "./ui/Skeleton";
+import { QueueTray, type TrayShellItem, type TrayToastItem } from "./composer/QueueTray";
+import { ComposerMetaBar, type ComposerPermissionMode } from "./composer/ComposerMetaBar";
 
 interface ChatThreadProps {
   messages: SessionMessage[];
@@ -82,6 +85,20 @@ interface ChatThreadProps {
   onUndoRevert?: () => void;
   externalDraftInsert?: string;
   onClearExternalDraftInsert?: () => void;
+  // Phase 8: Next-gen composer, live queue tray & meta-pills
+  trayShells?: TrayShellItem[];
+  trayToasts?: TrayToastItem[];
+  onRunShellShortcut?: (cmd: string) => void;
+  permissionMode?: ComposerPermissionMode;
+  onChangePermissionMode?: (mode: ComposerPermissionMode) => void;
+  gitBranch?: string;
+  gitBranches?: string[];
+  gitIsRepo?: boolean;
+  gitDirty?: boolean;
+  onCheckoutBranch?: (branch: string, create?: boolean) => void;
+  onRefreshBranches?: () => void;
+  onOpenTerminal?: () => void;
+  onOpenEnvironment?: () => void;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -126,7 +143,21 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onUndoRevert,
   externalDraftInsert,
   onClearExternalDraftInsert,
+  trayShells = [],
+  trayToasts = [],
+  onRunShellShortcut,
+  permissionMode = "ask",
+  onChangePermissionMode,
+  gitBranch = "main",
+  gitBranches = [],
+  gitIsRepo = false,
+  gitDirty = false,
+  onCheckoutBranch,
+  onRefreshBranches,
+  onOpenTerminal,
+  onOpenEnvironment,
 }) => {
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -293,6 +324,19 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const submit = () => {
     const trimmed = draft.trim();
     if (!trimmed && attachments.length === 0) return;
+
+    if (trimmed.startsWith("!") && trimmed.length > 1) {
+      const cmd = trimmed.slice(1).trim();
+      setDraft("");
+      setTrigger({ mode: null, query: "", atIndex: 0 });
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+      if (onRunShellShortcut) {
+        onRunShellShortcut(cmd);
+      } else {
+        onSend(trimmed);
+      }
+      return;
+    }
 
     if (trimmed.startsWith("/")) {
       const withoutSlash = trimmed.slice(1);
@@ -809,189 +853,275 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             }}
           />
 
-          <div className="space-y-2">
-            {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {attachments.map((att, idx) => (
-                  <span
-                    key={idx}
-                    title={att.path || att.uri}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
-                  >
-                    {att.kind === "directory" && (
-                      <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
-                    )}
-                    <span className="truncate max-w-[180px]">{att.name}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${att.name}`}
-                      onClick={() => onRemoveAttachment(idx)}
-                      className="p-0.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </span>
-                ))}
+          <div className="relative">
+            {/* Tucked live queue tray (clock-countdown toasts + spinning shells) */}
+            <QueueTray shells={trayShells} toasts={trayToasts} />
+
+            {/* Compact + Attach / Context Popover */}
+            {plusMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Add context"
+                className="absolute left-0 bottom-[calc(100%+6px)] z-40 min-w-[190px] rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] p-1 shadow-[var(--fc-shadow-lg)] space-y-0.5 fc-animate-enter"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    onAttachFile();
+                  }}
+                  className="fc-focus-ring w-full flex items-center gap-2 px-2.5 py-2 rounded-[var(--fc-radius-sm)] text-[12px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] text-left"
+                >
+                  <Paperclip className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
+                  <span>Add file / folder</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    const next = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}/`;
+                    setDraft(next);
+                    detectTrigger(next);
+                    setTimeout(() => textareaRef.current?.focus(), 20);
+                  }}
+                  className="fc-focus-ring w-full flex items-center gap-2 px-2.5 py-2 rounded-[var(--fc-radius-sm)] text-[12px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] text-left"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
+                  <span>Command or skill (/)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    setDraft((d) => (d.startsWith("!") ? d : `!${d}`));
+                    setTimeout(() => textareaRef.current?.focus(), 20);
+                  }}
+                  className="fc-focus-ring w-full flex items-center gap-2 px-2.5 py-2 rounded-[var(--fc-radius-sm)] text-[12px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] text-left"
+                >
+                  <Terminal className="w-3.5 h-3.5 text-[#39845B]" />
+                  <span>Run shell (!)</span>
+                </button>
               </div>
             )}
 
-            <div className="flex items-end gap-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] px-2.5 py-1.5 focus-within:border-[var(--fc-border-focus)] transition-colors">
-              <button
-                type="button"
-                aria-label="Attach file"
-                onClick={onAttachFile}
-                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
-              >
-                <Paperclip className="w-5 h-5" />
-              </button>
-
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={draft}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDraft(val);
-                  detectTrigger(val);
-                  e.target.style.height = "auto";
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    submit();
-                  }
-                }}
-                placeholder="Ask or type / for commands..."
-                aria-label="Message prompt"
-                className="flex-1 min-h-[44px] max-h-[140px] py-2.5 bg-transparent text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)] resize-none outline-none leading-snug"
-              />
-
-              {running ? (
-                <button
-                  type="button"
-                  aria-label="Stop running task"
-                  onClick={onInterrupt}
-                  className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] bg-[var(--fc-danger-soft)] text-[var(--fc-danger)] border border-[var(--fc-danger)]/40 shrink-0"
-                >
-                  <Square className="w-4 h-4 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  aria-label="Send message"
-                  onClick={submit}
-                  disabled={!draft.trim() && attachments.length === 0}
-                  className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] disabled:opacity-40 hover:bg-[var(--fc-accent-hover)] transition-colors shrink-0"
-                >
-                  <ArrowUp className="w-5 h-5" />
-                </button>
+            <div className="relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-2 shadow-[var(--fc-shadow-sm)] focus-within:border-[var(--fc-border-focus)] transition-colors">
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {attachments.map((att, idx) => (
+                    <span
+                      key={idx}
+                      title={att.path || att.uri}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
+                    >
+                      {att.kind === "directory" && (
+                        <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
+                      )}
+                      <span className="truncate max-w-[180px]">{att.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${att.name}`}
+                        onClick={() => onRemoveAttachment(idx)}
+                        className="p-0.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
               )}
-            </div>
 
-            {/* Bottom Chips + Real Context / Token HUD */}
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fc-text-muted)] px-0.5">
-              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+              <div className="flex items-end gap-1.5">
                 <button
                   type="button"
-                  onClick={onOpenModelPicker}
-                  aria-label="Change active model"
-                  className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
+                  aria-label="Attach file"
+                  onClick={() => setPlusMenuOpen((v) => !v)}
+                  className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-full text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
                 >
-                  <span className="fc-mono text-[var(--fc-text-primary)] truncate">
-                    {activeModelLabel}
-                  </span>
-                  {activeModelIsFree && (
-                    <span className="shrink-0 px-1 py-0.5 rounded bg-[#39845B]/15 text-[#39845B] text-[9.5px] font-semibold leading-none">
-                      Free
+                  <Plus className={`w-5 h-5 transition-transform ${plusMenuOpen ? "rotate-45 text-[var(--fc-accent)]" : ""}`} />
+                </button>
+
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDraft(val);
+                    detectTrigger(val);
+                    e.target.style.height = "auto";
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      submit();
+                    } else if (e.key === "Escape") {
+                      setPlusMenuOpen(false);
+                    }
+                  }}
+                  placeholder="Ask anything... @files, /commands, !shell"
+                  aria-label="Message prompt"
+                  className="flex-1 min-h-[40px] max-h-[140px] py-2 bg-transparent text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)] resize-none outline-none leading-snug"
+                />
+
+                {(running || trayShells.length > 0) && (
+                  <button
+                    type="button"
+                    aria-label="Stop running task"
+                    onClick={onInterrupt}
+                    className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-full bg-[var(--fc-text-primary)] text-[var(--fc-text-inverse)] shrink-0"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  </button>
+                )}
+
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Send message"
+                    onClick={submit}
+                    disabled={!draft.trim() && attachments.length === 0}
+                    className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-full bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] disabled:opacity-35 hover:bg-[var(--fc-accent-hover)] transition-colors"
+                  >
+                    <ArrowUp className="w-5 h-5" />
+                  </button>
+                  {trayShells.length > 0 && (
+                    <span
+                      aria-label={`${trayShells.length} active shell jobs`}
+                      className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--fc-text-primary)] text-[var(--fc-text-inverse)] text-[9.5px] font-bold flex items-center justify-center"
+                    >
+                      {trayShells.length}
                     </span>
                   )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onCycleAgent}
-                  aria-label="Switch active agent"
-                  className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
-                >
-                  <Bot className="w-3 h-3 text-[var(--fc-accent)]" />
-                  <span className="font-medium text-[var(--fc-text-primary)]">{activeAgentId}</span>
-                </button>
-
-                {availableVariants.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="Cycle reasoning effort variant"
-                    onClick={() => {
-                      const idx = activeVariant ? availableVariants.indexOf(activeVariant) : -1;
-                      const next =
-                        idx + 1 < availableVariants.length
-                          ? availableVariants[idx + 1]
-                          : undefined;
-                      onSelectVariant(next);
-                    }}
-                    className="fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] shrink-0"
-                  >
-                    {activeVariant ? `effort: ${activeVariant}` : "effort: auto"}
-                  </button>
-                )}
-
-                {onToggleWebSearch && activeModelLabel.toLowerCase().startsWith("nararouter/") && (
-                  <button
-                    type="button"
-                    aria-label="Toggle NaraRouter web search (:online)"
-                    aria-pressed={webSearchEnabled}
-                    onClick={onToggleWebSearch}
-                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] border shrink-0 transition-colors ${
-                      webSearchEnabled
-                        ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/50 text-[var(--fc-accent)] font-semibold"
-                        : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
-                    }`}
-                  >
-                    <Globe className="w-3 h-3" />
-                    <span>:online</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={onOpenHub}
-                  aria-label="Open registered tools"
-                  className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
-                >
-                  <Layers className="w-3 h-3" />
-                  <span>Tools</span>
-                </button>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={onOpenContextModal}
-                aria-label="Inspect token and context usage"
-                className="fc-focus-ring inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 shrink-0 fc-mono"
-              >
-                <Gauge
-                  className={`w-3 h-3 ${
-                    pct >= 85
-                      ? "text-[var(--fc-danger)]"
-                      : pct >= 65
-                        ? "text-[var(--fc-caution)]"
-                        : "text-[var(--fc-accent)]"
-                  }`}
-                />
-                <span className="text-[var(--fc-text-primary)]">
-                  {formatTokenCount(contextUsed + (running ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0))}/
-                  {formatTokenCount(contextLimit)}
-                </span>
-                <span className="text-[var(--fc-text-muted)]">{pct}%</span>
-                {running && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
-                  <span className="text-[var(--fc-accent)]">{liveStreamStats!.tokensPerSec} tok/s</span>
-                )}
-                {sessionCost > 0 && (
-                  <span className="text-[var(--fc-accent)]">${sessionCost.toFixed(3)}</span>
-                )}
-              </button>
+              {/* Bottom Chips + Real Context / Token HUD */}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fc-text-muted)] px-0.5">
+                <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto fc-scroll-x">
+                  <button
+                    type="button"
+                    onClick={onOpenModelPicker}
+                    aria-label="Change active model"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
+                  >
+                    <span className="fc-mono text-[var(--fc-text-primary)] truncate">
+                      {activeModelLabel}
+                    </span>
+                    {activeModelIsFree && (
+                      <span className="shrink-0 px-1 py-0.5 rounded bg-[#39845B]/15 text-[#39845B] text-[9.5px] font-semibold leading-none">
+                        Free
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onCycleAgent}
+                    aria-label="Switch active agent"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                  >
+                    <Bot className="w-3 h-3 text-[var(--fc-accent)]" />
+                    <span className="font-medium text-[var(--fc-text-primary)]">{activeAgentId}</span>
+                  </button>
+
+                  {availableVariants.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="Cycle reasoning effort variant"
+                      onClick={() => {
+                        const idx = activeVariant ? availableVariants.indexOf(activeVariant) : -1;
+                        const next =
+                          idx + 1 < availableVariants.length
+                            ? availableVariants[idx + 1]
+                            : undefined;
+                        onSelectVariant(next);
+                      }}
+                      className="fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] shrink-0"
+                    >
+                      {activeVariant ? `effort: ${activeVariant}` : "effort: auto"}
+                    </button>
+                  )}
+
+                  {onToggleWebSearch && activeModelLabel.toLowerCase().startsWith("nararouter/") && (
+                    <button
+                      type="button"
+                      aria-label="Toggle NaraRouter web search (:online)"
+                      aria-pressed={webSearchEnabled}
+                      onClick={onToggleWebSearch}
+                      className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] border shrink-0 transition-colors ${
+                        webSearchEnabled
+                          ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/50 text-[var(--fc-accent)] font-semibold"
+                          : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                      }`}
+                    >
+                      <Globe className="w-3 h-3" />
+                      <span>:online</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={onOpenHub}
+                    aria-label="Open registered tools"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>Tools</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenContextModal}
+                  aria-label="Inspect token and context usage"
+                  className="fc-focus-ring inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 shrink-0 fc-mono"
+                >
+                  <Gauge
+                    className={`w-3 h-3 ${
+                      pct >= 85
+                        ? "text-[var(--fc-danger)]"
+                        : pct >= 65
+                          ? "text-[var(--fc-caution)]"
+                          : "text-[var(--fc-accent)]"
+                    }`}
+                  />
+                  <span className="text-[var(--fc-text-primary)]">
+                    {formatTokenCount(contextUsed + (running ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0))}/
+                    {formatTokenCount(contextLimit)}
+                  </span>
+                  <span className="text-[var(--fc-text-muted)]">{pct}%</span>
+                  {running && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
+                    <span className="text-[var(--fc-accent)]">{liveStreamStats!.tokensPerSec} tok/s</span>
+                  )}
+                  {sessionCost > 0 && (
+                    <span className="text-[var(--fc-accent)]">${sessionCost.toFixed(3)}</span>
+                  )}
+                </button>
+              </div>
             </div>
+
+            {/* Bottom Meta-Pills Bar: Environment | Permission Mode | Git Branch | Radial */}
+            {onChangePermissionMode && onCheckoutBranch && onRefreshBranches && (
+              <ComposerMetaBar
+                environmentLabel="Local"
+                permissionMode={permissionMode}
+                onChangePermissionMode={onChangePermissionMode}
+                gitBranch={gitBranch}
+                gitBranches={gitBranches}
+                gitIsRepo={gitIsRepo}
+                gitDirty={gitDirty}
+                onCheckoutBranch={onCheckoutBranch}
+                onRefreshBranches={onRefreshBranches}
+                running={running}
+                activeShellCount={trayShells.length}
+                onClickRadial={() => onOpenTerminal?.()}
+                onOpenEnvironment={onOpenEnvironment}
+              />
+            )}
           </div>
         </div>
       </div>

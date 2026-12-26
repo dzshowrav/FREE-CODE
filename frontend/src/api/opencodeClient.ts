@@ -2408,6 +2408,46 @@ export class OpencodeApiClient {
     );
     return res.data;
   }
+
+  // Phase 8: Permission mode & Git branch switcher
+  async getPermissionMode(): Promise<"full" | "ask" | "readonly"> {
+    const res = await this.request<{ data: { mode: "full" | "ask" | "readonly" } }>(
+      "/api/experimental/permission-mode",
+      {},
+      true,
+    );
+    return res.data.mode;
+  }
+
+  async setPermissionMode(mode: "full" | "ask" | "readonly"): Promise<"full" | "ask" | "readonly"> {
+    const res = await this.request<{ data: { mode: "full" | "ask" | "readonly" } }>(
+      "/api/experimental/permission-mode",
+      { method: "PUT", body: JSON.stringify({ mode }) },
+      true,
+    );
+    return res.data.mode;
+  }
+
+  async getGitBranches(): Promise<{
+    isRepo: boolean;
+    current: string;
+    branches: string[];
+    dirty: boolean;
+  }> {
+    const res = await this.request<{
+      data: { isRepo: boolean; current: string; branches: string[]; dirty: boolean };
+    }>("/api/experimental/git/branches", {}, true);
+    return res.data;
+  }
+
+  async checkoutGitBranch(branch: string, create = false): Promise<{ ok: boolean; current: string }> {
+    const res = await this.request<{ data: { ok: boolean; current: string } }>(
+      "/api/experimental/git/checkout",
+      { method: "POST", body: JSON.stringify({ branch, create }) },
+      true,
+    );
+    return res.data;
+  }
 }
 
 export const opencodeClient = new OpencodeApiClient();

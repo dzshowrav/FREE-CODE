@@ -17,6 +17,8 @@ import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
+import { QueueTray } from "../components/composer/QueueTray";
+import { ComposerMetaBar } from "../components/composer/ComposerMetaBar";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { TerminalDrawer } from "../components/TerminalDrawer";
@@ -1826,6 +1828,52 @@ describe("FREE-CODE custom UI & DOM audit", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "AGENTS.md" }));
     expect(screen.getByLabelText("Global AGENTS.md content")).toBeInTheDocument();
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
+
+  it("supports Phase 8 QueueTray, ComposerMetaBar & backend git/permission-mode endpoints", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "..");
+
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(extSrc).toContain("/api/experimental/permission-mode");
+    expect(extSrc).toContain("/api/experimental/git/branches");
+    expect(extSrc).toContain("/api/experimental/git/checkout");
+
+    const onPerm = vi.fn();
+    const onBranch = vi.fn();
+    const { container } = render(
+      <div>
+        <QueueTray
+          shells={[{ id: "s1", cmd: "git status" }]}
+          toasts={[{ id: "t1", message: "Saved config", createdAt: Date.now(), durationMs: 4000 }]}
+        />
+        <ComposerMetaBar
+          environmentLabel="Local"
+          permissionMode="ask"
+          onChangePermissionMode={onPerm}
+          gitBranch="main"
+          gitBranches={["main", "dev"]}
+          gitIsRepo={true}
+          gitDirty={false}
+          onCheckoutBranch={onBranch}
+          onRefreshBranches={vi.fn()}
+          running={true}
+          activeShellCount={1}
+          onClickRadial={vi.fn()}
+        />
+      </div>,
+    );
+    expect(screen.getByText("git status")).toBeInTheDocument();
+    expect(screen.getByText("Saved config")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Change permission mode" }));
+    fireEvent.click(screen.getByRole("option", { name: /Full/i }));
+    expect(onPerm).toHaveBeenCalledWith("full");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch git branch" }));
+    fireEvent.click(screen.getByRole("option", { name: "dev" }));
+    expect(onBranch).toHaveBeenCalledWith("dev", false);
     expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
   });
 });

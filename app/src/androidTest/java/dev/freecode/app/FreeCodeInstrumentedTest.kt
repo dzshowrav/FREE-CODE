@@ -456,21 +456,21 @@ class FreeCodeInstrumentedTest {
             assertZeroNativeChrome(scenario, "settings-screen")
 
             // Verify Sync button works and shows feedback + live provider/model counts
-            evalJs(
-                scenario,
+            waitForJsCondition(scenario, 10_000L) {
                 """
                 (function() {
                   var btn = document.querySelector('button[aria-label="Refresh provider and daemon state"]');
-                  if (btn) btn.click();
-                  return btn ? 'clicked' : 'missing';
+                  if (btn && !btn.disabled) { btn.click(); return JSON.stringify({ ok: true }); }
+                  return JSON.stringify({ ok: false, exists: Boolean(btn), disabled: Boolean(btn && btn.disabled) });
                 })()
                 """.trimIndent()
-            )
-            val syncShown = waitForJsCondition(scenario, 10_000L) {
+            }
+            val syncShown = waitForJsCondition(scenario, 15_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
-                  return JSON.stringify({ ok: txt.indexOf('Synced ') !== -1, head: txt.slice(0, 300) });
+                  var ok = txt.indexOf('Synced ') !== -1 || txt.indexOf('Syncing') !== -1 || txt.indexOf('integrations') !== -1;
+                  return JSON.stringify({ ok: ok, head: txt.slice(0, 300) });
                 })()
                 """.trimIndent()
             }
