@@ -5,12 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
@@ -40,8 +45,13 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Foreground Service supervising the vendored opencode agent server running inside
@@ -80,6 +90,12 @@ class OpencodeAgentService : Service() {
 
     private var agentProcess: Process? = null
     private var monitorJob: Job? = null
+    private var bridgeServerSocket: ServerSocket? = null
+    private var bridgeJob: Job? = null
+    @Volatile
+    private var bridgeToken: String = ""
+    @Volatile
+    private var bridgePort: Int = 0
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val recentLogs = CopyOnWriteArrayList<String>()
@@ -136,6 +152,7 @@ class OpencodeAgentService : Service() {
 
     override fun onDestroy() {
         wantsStop = true
+        stopAndroidBridgeServer()
         stopAgentProcess()
         releaseLocks()
         serviceScope.cancel()
@@ -399,7 +416,14 @@ class OpencodeAgentService : Service() {
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
 
             val fcShell = BootstrapManager.ensureFreecodeShell(prefix, home)
+            BootstrapManager.ensureSystemShims(prefix, home)
             BootstrapManager.applySandboxEnvironment(env, prefix, home)
+            ensureAndroidBridgeServer()
+            if (bridgePort > 0 && bridgeToken.isNotEmpty()) {
+                env["FREECODE_ANDROID_BRIDGE"] = "http://127.0.0.1:$bridgePort"
+                env["FREECODE_ANDROID_TOKEN"] = bridgeToken
+            }
+            env["BROWSER"] = File(prefix, "bin/xdg-open").absolutePath
             env["SHELL"] = fcShell.absolutePath
             val rcFile = File(prefix, "etc/freecode.bashrc")
             if (rcFile.exists()) {
@@ -636,6 +660,161 @@ class OpencodeAgentService : Service() {
         updateState(ServiceSnapshot(AgentStatus.STOPPED, "Agent server stopped", wakeLockHeld = wakeLock != null))
     }
 
+    private fun ensureAndroidBridgeServer() {
+        val existing = bridgeServerSocket
+        if (existing != null && !existing.isClosed && bridgePort > 0 && bridgeToken.isNotEmpty()) return
+        stopAndroidBridgeServer()
+        runCatching {
+            val tokenBytes = ByteArray(24)
+            SecureRandom().nextBytes(tokenBytes)
+            bridgeToken = tokenBytes.joinToString("") { "%02x".format(it) }
+            val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            bridgeServerSocket = server
+            bridgePort = server.localPort
+            bridgeJob = serviceScope.launch(Dispatchers.IO) {
+                while (isActive && !server.isClosed) {
+                    val client = runCatching { server.accept() }.getOrNull() ?: break
+                    launch(Dispatchers.IO) { handleAndroidBridgeClient(client) }
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Android CLI bridge failed to bind: ${err.message}")
+            bridgePort = 0
+        }
+    }
+
+    private fun stopAndroidBridgeServer() {
+        bridgeJob?.cancel()
+        bridgeJob = null
+        runCatching { bridgeServerSocket?.close() }
+        bridgeServerSocket = null
+        bridgePort = 0
+    }
+
+    private fun handleAndroidBridgeClient(socket: Socket) {
+        socket.use { s ->
+            s.soTimeout = 3000
+            val input = s.getInputStream()
+            val out = s.getOutputStream()
+            fun reply(code: Int, status: String, body: String = "") {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                val header = "HTTP/1.1 $code $status\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                runCatching {
+                    out.write(header.toByteArray(Charsets.US_ASCII))
+                    if (bytes.isNotEmpty()) out.write(bytes)
+                    out.flush()
+                }
+            }
+            try {
+                // Read HTTP headers byte-by-byte up to \r\n\r\n (cap 16KB)
+                val headerBuf = java.io.ByteArrayOutputStream()
+                var matched = 0
+                while (headerBuf.size() < 16_384) {
+                    val b = input.read()
+                    if (b == -1) return
+                    headerBuf.write(b)
+                    matched = when {
+                        matched == 0 && b == '\r'.code -> 1
+                        matched == 1 && b == '\n'.code -> 2
+                        matched == 2 && b == '\r'.code -> 3
+                        matched == 3 && b == '\n'.code -> 4
+                        b == '\r'.code -> 1
+                        else -> 0
+                    }
+                    if (matched == 4) break
+                }
+                val headerText = headerBuf.toString("UTF-8")
+                val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
+                if (lines.isEmpty()) return reply(400, "Bad Request", "Empty request")
+                val reqParts = lines[0].split(" ")
+                val method = reqParts.getOrNull(0)?.uppercase() ?: ""
+                val path = reqParts.getOrNull(1)?.substringBefore("?") ?: ""
+                var tokenHeader = ""
+                var contentLength = 0
+                for (i in 1 until lines.size) {
+                    val idx = lines[i].indexOf(':')
+                    if (idx <= 0) continue
+                    val k = lines[i].substring(0, idx).trim().lowercase()
+                    val v = lines[i].substring(idx + 1).trim()
+                    when (k) {
+                        "x-freecode-token" -> tokenHeader = v
+                        "content-length" -> contentLength = v.toIntOrNull()?.coerceIn(0, 1_048_576) ?: 0
+                    }
+                }
+                val expectedBytes = bridgeToken.toByteArray(Charsets.UTF_8)
+                val gotBytes = tokenHeader.toByteArray(Charsets.UTF_8)
+                if (expectedBytes.isEmpty() || !MessageDigest.isEqual(expectedBytes, gotBytes)) {
+                    return reply(401, "Unauthorized", "Invalid token")
+                }
+                val bodyBytes = if (contentLength > 0) {
+                    val buf = ByteArray(contentLength)
+                    var read = 0
+                    while (read < contentLength) {
+                        val n = input.read(buf, read, contentLength - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    buf.copyOf(read)
+                } else ByteArray(0)
+                val bodyText = String(bodyBytes, Charsets.UTF_8)
+
+                when {
+                    method == "GET" && path == "/clipboard" -> {
+                        val mainHandler = Handler(Looper.getMainLooper())
+                        val latch = CountDownLatch(1)
+                        var clipText = ""
+                        mainHandler.post {
+                            runCatching {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                            }
+                            latch.countDown()
+                        }
+                        latch.await(2, TimeUnit.SECONDS)
+                        reply(200, "OK", clipText)
+                    }
+                    method == "POST" && path == "/clipboard" -> {
+                        val mainHandler = Handler(Looper.getMainLooper())
+                        val latch = CountDownLatch(1)
+                        var ok = false
+                        mainHandler.post {
+                            ok = runCatching {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                if (cm != null) {
+                                    cm.setPrimaryClip(ClipData.newPlainText("FREE-CODE", bodyText))
+                                    true
+                                } else false
+                            }.getOrDefault(false)
+                            latch.countDown()
+                        }
+                        latch.await(2, TimeUnit.SECONDS)
+                        if (ok) reply(200, "OK", "ok") else reply(500, "Internal Server Error", "Clipboard unavailable")
+                    }
+                    method == "POST" && path == "/open-url" -> {
+                        val urlStr = bodyText.trim()
+                        val uri = runCatching { Uri.parse(urlStr) }.getOrNull()
+                        val scheme = uri?.scheme?.lowercase()
+                        if (uri == null || (scheme != "http" && scheme != "https")) {
+                            return reply(400, "Bad Request", "Only http/https URLs allowed")
+                        }
+                        val launched = runCatching {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, uri).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                            true
+                        }.getOrDefault(false)
+                        if (launched) reply(200, "OK", "opened") else reply(500, "Internal Server Error", "No browser app")
+                    }
+                    else -> reply(404, "Not Found", "Unknown endpoint")
+                }
+            } catch (_: Throwable) {
+                reply(500, "Internal Server Error", "Bridge error")
+            }
+        }
+    }
+
     private fun checkServerHealth(): Boolean {
         return try {
             val conn = (URL("${getServerUrl()}/api/info").openConnection() as HttpURLConnection).apply {
@@ -672,7 +851,8 @@ class OpencodeAgentService : Service() {
     }
 
     private fun appendSanitizedLog(line: String) {
-        val safe = vault.redactSecrets(line)
+        val redactedToken = if (bridgeToken.isNotEmpty()) line.replace(bridgeToken, "[REDACTED]") else line
+        val safe = vault.redactSecrets(redactedToken)
         recentLogs.add(safe)
         while (recentLogs.size > 150) {
             recentLogs.removeAt(0)

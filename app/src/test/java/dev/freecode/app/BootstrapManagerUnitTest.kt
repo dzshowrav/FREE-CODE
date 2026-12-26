@@ -130,13 +130,24 @@ class BootstrapManagerUnitTest {
             assertTrue(fcPkgText.contains("relocate_deb"))
             assertTrue(fcPkgText.contains("fc-apt-err.log"))
 
-            // Verify freecode-shell exports APT_CONFIG, DPKG_ADMINDIR, GIT_EXEC_PATH & unsets LD_PRELOAD
+            // Verify freecode-shell exports APT_CONFIG, DPKG_ADMINDIR, GIT_EXEC_PATH, BROWSER & unsets LD_PRELOAD
             BootstrapManager.ensureFreecodeShell(prefixDir, homeDir)
             val fcShellText = File(binDir, "freecode-shell").readText()
             assertTrue(fcShellText.contains("export APT_CONFIG="))
             assertTrue(fcShellText.contains("export DPKG_ADMINDIR="))
             assertTrue(fcShellText.contains("export GIT_EXEC_PATH="))
+            assertTrue(fcShellText.contains("export BROWSER="))
             assertTrue(fcShellText.contains("unset LD_PRELOAD"))
+
+            // Verify native clipboard & browser shims replace Termux:API & am.apk (prevents exit 134 SIGABRT)
+            for (shim in listOf("termux-clipboard-set", "termux-clipboard-get", "termux-open-url", "termux-open", "xdg-open")) {
+                val f = File(binDir, shim)
+                assertTrue("Expected shim $shim to exist", f.exists())
+                val txt = f.readText()
+                assertTrue("Expected shim $shim marker", txt.contains("FREE-CODE native shim"))
+                assertFalse("Shim $shim must not call termux-api", txt.contains("libexec/termux-api"))
+                assertFalse("Shim $shim must not call am.apk", txt.contains("am.apk"))
+            }
         } finally {
             tmpRoot.deleteRecursively()
         }

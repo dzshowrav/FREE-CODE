@@ -2045,6 +2045,9 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(termSrc).toContain("Terminal status strip");
     expect(termSrc).toContain("window.visualViewport");
     expect(termSrc).toContain("data-ime-open");
+    expect(termSrc).toContain("registerOscHandler(52");
+    expect(svcSrc).toContain("FREECODE_ANDROID_BRIDGE");
+    expect(svcSrc).toContain("ACTION_VIEW");
     expect(termSrc).not.toContain('h-[100dvh]');
     expect(termSrc).not.toMatch(/setTimeout\(\(\) => \{\s*if \(!touchStateRef\.current\.moved\) \{\s*setMoreOpen\(true\);/);
     const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");

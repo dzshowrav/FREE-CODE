@@ -1364,8 +1364,9 @@ class BootstrapManager(private val context: Context) {
             patchDpkgBinaries(prefixDir, dataDir)
             patchBashBinary(prefixDir, dataDir)
 
-            // Provision relocating freecode-pkg & smart pkg wrapper
+            // Provision relocating freecode-pkg, smart pkg wrapper & native clipboard/browser CLI shims
             ensureFreecodePkgTools(prefixDir, homeDir, dataDir)
+            ensureSystemShims(prefixDir, homeDir)
 
             // Rewrite any remaining Termux refs inside $PREFIX/bin/pkg helper scripts (non-binary)
             val pkgOrig = File(prefixDir, "bin/pkg.termux-orig")
@@ -1488,6 +1489,7 @@ class BootstrapManager(private val context: Context) {
             }
             env["GIT_CONFIG_NOSYSTEM"] = "1"
             env["COMPOSER_HOME"] = File(homeDir, ".composer").apply { mkdirs() }.absolutePath
+            env["BROWSER"] = File(prefixDir, "bin/xdg-open").absolutePath
             val rcFile = File(prefixDir, "etc/freecode.bashrc")
             val fcShell = File(prefixDir, "bin/freecode-shell")
             val terminfoDir = File(prefixDir, "share/terminfo")
@@ -1539,6 +1541,7 @@ class BootstrapManager(private val context: Context) {
                 |export GIT_SSL_CAINFO="${prefixDir.absolutePath}/etc/tls/cert.pem"
                 |export GIT_CONFIG_NOSYSTEM=1
                 |export COMPOSER_HOME="${homeDir.absolutePath}/.composer"
+                |export BROWSER="${prefixDir.absolutePath}/bin/xdg-open"
                 |unset LD_PRELOAD
                 |export TERM="${'$'}{TERM:-xterm-256color}"
                 |case "${'$'}-" in
@@ -1592,6 +1595,7 @@ class BootstrapManager(private val context: Context) {
                 |export GIT_SSL_CAINFO="${prefixDir.absolutePath}/etc/tls/cert.pem"
                 |export GIT_CONFIG_NOSYSTEM=1
                 |export COMPOSER_HOME="${homeDir.absolutePath}/.composer"
+                |export BROWSER="${prefixDir.absolutePath}/bin/xdg-open"
                 |unset LD_PRELOAD
                 |export ENV="${rcFile.absolutePath}"
                 |export BASH_ENV="${rcFile.absolutePath}"
@@ -1606,6 +1610,105 @@ class BootstrapManager(private val context: Context) {
             )
             runCatching { Os.chmod(fcShell.absolutePath, 493) } // 0755
             return fcShell
+        }
+
+        fun ensureSystemShims(prefixDir: File, homeDir: File) {
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val shBin = File(binDir, "sh").let { if (it.exists()) it.absolutePath else "/system/bin/sh" }
+            val curlBin = File(binDir, "curl").let { if (it.exists()) it.absolutePath else "curl" }
+            val base64Bin = File(binDir, "base64").let { if (it.exists()) it.absolutePath else "base64" }
+
+            fun backupAndWrite(name: String, content: String) {
+                val target = File(binDir, name)
+                val backup = File(binDir, "$name.termux-orig")
+                runCatching {
+                    if (target.exists() && !backup.exists()) {
+                        val existing = target.readText(Charsets.UTF_8)
+                        if (!existing.contains("FREE-CODE native shim")) {
+                            target.copyTo(backup, overwrite = false)
+                        }
+                    }
+                    // Replace symlinks (e.g. xdg-open -> termux-open) cleanly
+                    if (runCatching { Os.lstat(target.absolutePath); true }.getOrDefault(false)) {
+                        target.delete()
+                    }
+                    target.writeText(content, Charsets.UTF_8)
+                    runCatching { Os.chmod(target.absolutePath, 493) }
+                    target.setExecutable(true, false)
+                }
+            }
+
+            val clipSet = """
+                |#!$shBin
+                |# FREE-CODE native shim: termux-clipboard-set (no Termux:API required)
+                |if [ "${'$'}#" -gt 0 ]; then
+                |  DATA="${'$'}*"
+                |  if [ -n "${'$'}FREECODE_ANDROID_BRIDGE" ] && [ -n "${'$'}FREECODE_ANDROID_TOKEN" ]; then
+                |    printf '%s' "${'$'}DATA" | "$curlBin" -fsS --max-time 3 -X POST -H "X-FreeCode-Token: ${'$'}FREECODE_ANDROID_TOKEN" --data-binary @- "${'$'}FREECODE_ANDROID_BRIDGE/clipboard" >/dev/null 2>&1 && exit 0
+                |  fi
+                |  if command -v "$base64Bin" >/dev/null 2>&1; then
+                |    B64="${'$'}(printf '%s' "${'$'}DATA" | "$base64Bin" | tr -d '\n\r')"
+                |    printf '\033]52;c;%s\007' "${'$'}B64"
+                |    exit 0
+                |  fi
+                |else
+                |  if [ -n "${'$'}FREECODE_ANDROID_BRIDGE" ] && [ -n "${'$'}FREECODE_ANDROID_TOKEN" ]; then
+                |    "$curlBin" -fsS --max-time 3 -X POST -H "X-FreeCode-Token: ${'$'}FREECODE_ANDROID_TOKEN" --data-binary @- "${'$'}FREECODE_ANDROID_BRIDGE/clipboard" >/dev/null 2>&1 && exit 0
+                |  fi
+                |  if command -v "$base64Bin" >/dev/null 2>&1; then
+                |    B64="${'$'}("$base64Bin" | tr -d '\n\r')"
+                |    printf '\033]52;c;%s\007' "${'$'}B64"
+                |    exit 0
+                |  fi
+                |fi
+                |exit 0
+                |""".trimMargin() + "\n"
+
+            val clipGet = """
+                |#!$shBin
+                |# FREE-CODE native shim: termux-clipboard-get (no Termux:API required)
+                |if [ -n "${'$'}FREECODE_ANDROID_BRIDGE" ] && [ -n "${'$'}FREECODE_ANDROID_TOKEN" ]; then
+                |  exec "$curlBin" -fsS --max-time 3 -H "X-FreeCode-Token: ${'$'}FREECODE_ANDROID_TOKEN" "${'$'}FREECODE_ANDROID_BRIDGE/clipboard"
+                |fi
+                |exit 1
+                |""".trimMargin() + "\n"
+
+            val openUrl = """
+                |#!$shBin
+                |# FREE-CODE native shim: safe Android browser opener (avoids am.apk SIGABRT exit 134)
+                |TARGET=""
+                |while [ "${'$'}#" -gt 0 ]; do
+                |  case "${'$'}1" in
+                |    --view|--send|--chooser) shift ;;
+                |    --content-type) shift; [ "${'$'}#" -gt 0 ] && shift ;;
+                |    -h|--help) echo "Usage: ${'$'}(basename "${'$'}0") <url>"; exit 0 ;;
+                |    --) shift; [ "${'$'}#" -gt 0 ] && TARGET="${'$'}1"; break ;;
+                |    *) TARGET="${'$'}1"; break ;;
+                |  esac
+                |done
+                |[ -n "${'$'}TARGET" ] || exit 1
+                |case "${'$'}TARGET" in
+                |  http://*|https://*)
+                |    if [ -n "${'$'}FREECODE_ANDROID_BRIDGE" ] && [ -n "${'$'}FREECODE_ANDROID_TOKEN" ]; then
+                |      if printf '%s' "${'$'}TARGET" | "$curlBin" -fsS --max-time 3 -X POST -H "X-FreeCode-Token: ${'$'}FREECODE_ANDROID_TOKEN" --data-binary @- "${'$'}FREECODE_ANDROID_BRIDGE/open-url" >/dev/null 2>&1; then
+                |        exit 0
+                |      fi
+                |    fi
+                |    printf 'Open URL: %s\n' "${'$'}TARGET"
+                |    exit 0
+                |    ;;
+                |  *)
+                |    printf 'Open target: %s\n' "${'$'}TARGET"
+                |    exit 0
+                |    ;;
+                |esac
+                |""".trimMargin() + "\n"
+
+            backupAndWrite("termux-clipboard-set", clipSet)
+            backupAndWrite("termux-clipboard-get", clipGet)
+            backupAndWrite("termux-open-url", openUrl)
+            backupAndWrite("termux-open", openUrl)
+            backupAndWrite("xdg-open", openUrl)
         }
 
         /**

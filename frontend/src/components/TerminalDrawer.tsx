@@ -346,6 +346,14 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
   const altRef = useRef(false);
   const keyLogRef = useRef(prefs.keyLogging);
   const activePtyIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   ctrlRef.current = ctrlActive;
   altRef.current = altActive;
@@ -446,11 +454,13 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
 
   const loadPtys = useCallback(
     async (autoCreate = false) => {
-      setLoading(true);
+      if (mountedRef.current) setLoading(true);
       try {
         let list = await opencodeClient.listPtys().catch(() => []);
+        if (!mountedRef.current) return;
         if (list.length === 0 && autoCreate) {
           const created = await opencodeClient.createPty({ title: "Shell 1" });
+          if (!mountedRef.current) return;
           list = [created];
         }
         setPtys(list);
@@ -458,9 +468,11 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
           void connectPty(list[0].id);
         }
       } catch (err) {
-        onToast(`Could not load terminal sessions: ${(err as Error).message}`, "danger");
+        if (mountedRef.current) {
+          onToast(`Could not load terminal sessions: ${(err as Error).message}`, "danger");
+        }
       } finally {
-        setLoading(false);
+        if (mountedRef.current) setLoading(false);
       }
     },
     [connectPty, onToast],
@@ -485,6 +497,27 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       term.loadAddon(fit);
       term.loadAddon(new WebLinksAddon());
       term.open(hostRef.current);
+      // Handle OSC 52 write-only clipboard escape sequences emitted by gh / tmux / vim / SSH
+      term.parser.registerOscHandler(52, (data) => {
+        const semi = data.indexOf(";");
+        if (semi === -1) return false;
+        const payload = data.slice(semi + 1).trim();
+        if (!payload || payload === "?") return false; // write-only for security
+        try {
+          const bin = atob(payload);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const text = new TextDecoder("utf-8").decode(bytes);
+          if (text) {
+            void nativeBridge.writeClipboard(text).then((ok) => {
+              if (ok) onToast("Copied from terminal", "success");
+            });
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      });
       // Enable smooth single-finger touch scrollback, 2-finger pinch-to-zoom + compact clamped quick bar
       const hostEl = hostRef.current;
       const getLinePx = () => Math.max(8, Math.round(fontSizeRef.current * TERMINAL_LINE_HEIGHT));
