@@ -294,6 +294,17 @@ class FreeCodeInstrumentedTest {
                 })()
                 """.trimIndent()
             )
+            // Phase 8: '+' opens compact context popover; tap 'Add file / folder' to open AttachmentSheet
+            waitForJsCondition(scenario, 5_000L) {
+                """
+                (function() {
+                  var items = Array.from(document.querySelectorAll('button[role="menuitem"]'));
+                  var addItem = items.find(function(b) { return (b.innerText || '').indexOf('Add file / folder') !== -1; });
+                  if (addItem) { addItem.click(); return JSON.stringify({ ok: true }); }
+                  return JSON.stringify({ ok: false });
+                })()
+                """.trimIndent()
+            }
             val attachSheetReady = waitForJsCondition(scenario, 10_000L) {
                 """
                 (function() {
