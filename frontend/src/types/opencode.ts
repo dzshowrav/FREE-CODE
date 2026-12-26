@@ -8,7 +8,7 @@ export interface BootstrapState {
 }
 
 export interface ServiceStatusInfo {
-  status: "stopped" | "starting" | "running" | "idle" | "error";
+  status: "stopped" | "starting" | "restarting" | "running" | "idle" | "error";
   label: string;
   detail: string;
   port: number;

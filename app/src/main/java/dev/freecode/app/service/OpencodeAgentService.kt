@@ -53,6 +53,7 @@ class OpencodeAgentService : Service() {
     enum class AgentStatus(val label: String) {
         STOPPED("Stopped"),
         STARTING("Starting"),
+        RESTARTING("Restarting"),
         RUNNING("Running"),
         IDLE("Idle"),
         ERROR("Error")
@@ -159,8 +160,26 @@ class OpencodeAgentService : Service() {
         serviceScope.launch {
             lifecycleMutex.withLock {
                 wantsStop = false
-                stopAgentLocked()
-                startAgentLocked()
+                try {
+                    val prevPort = activePort
+                    updateState(
+                        ServiceSnapshot(
+                            status = AgentStatus.RESTARTING,
+                            detail = "Restarting FREE-CODE engine...",
+                            port = prevPort,
+                            wakeLockHeld = wakeLock != null
+                        )
+                    )
+                    appendSanitizedLog("Restart requested; stopping previous engine instance on :$prevPort")
+                    stopAgentLocked(emitStopped = false)
+                    waitForPortRelease(prevPort, timeoutMs = 3000L)
+                    startAgentLocked(restarting = true)
+                } catch (t: Throwable) {
+                    val safeMsg = vault.redactSecrets(t.message ?: t.javaClass.simpleName)
+                    Log.e(TAG, "Failed to restart agent: $safeMsg")
+                    appendSanitizedLog("Restart error: $safeMsg")
+                    updateState(ServiceSnapshot(AgentStatus.ERROR, "Restart failed: $safeMsg", wakeLockHeld = wakeLock != null))
+                }
             }
         }
     }
@@ -278,7 +297,7 @@ class OpencodeAgentService : Service() {
         }
     }
 
-    private fun startAgentLocked() {
+    private suspend fun startAgentLocked(restarting: Boolean = false) {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
             if (!bootstrapManager.isBootstrapped()) {
@@ -288,14 +307,14 @@ class OpencodeAgentService : Service() {
 
             stopProcessOnly(agentProcess)
             agentProcess = null
-            recentLogs.clear()
+            if (!restarting) recentLogs.clear()
 
             val launchPort = selectAvailableLoopbackPort()
             activePort = launchPort
             updateState(
                 ServiceSnapshot(
-                    AgentStatus.STARTING,
-                    "Booting opencode agent server",
+                    status = if (restarting) AgentStatus.RESTARTING else AgentStatus.STARTING,
+                    detail = if (restarting) "Restarting FREE-CODE engine on :$launchPort" else "Booting FREE-CODE agent server",
                     port = launchPort,
                     wakeLockHeld = wakeLock != null
                 )
@@ -450,12 +469,64 @@ class OpencodeAgentService : Service() {
         }
     }
 
+    private fun extractProcessPid(proc: Process): Long? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { return proc.pid() }
+        }
+        return runCatching {
+            val field = proc.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            (field.get(proc) as? Number)?.toLong()
+        }.getOrNull()
+    }
+
+    private fun killProcessTree(pid: Long) {
+        if (pid <= 1L || pid == android.os.Process.myPid().toLong()) return
+        // Terminate direct children first, then the process itself, without ever signaling our own PID/group.
+        runCatching {
+            val children = File("/proc/$pid/task/$pid/children")
+            if (children.exists()) {
+                children.readText().trim().split(Regex("\\s+")).forEach { raw ->
+                    raw.toLongOrNull()?.let { childPid -> killProcessTree(childPid) }
+                }
+            }
+        }
+        runCatching { android.os.Process.sendSignal(pid.toInt(), 15) } // SIGTERM
+    }
+
+    private fun forceKillProcessTree(pid: Long) {
+        if (pid <= 1L || pid == android.os.Process.myPid().toLong()) return
+        runCatching {
+            val children = File("/proc/$pid/task/$pid/children")
+            if (children.exists()) {
+                children.readText().trim().split(Regex("\\s+")).forEach { raw ->
+                    raw.toLongOrNull()?.let { childPid -> forceKillProcessTree(childPid) }
+                }
+            }
+        }
+        runCatching { android.os.Process.sendSignal(pid.toInt(), 9) } // SIGKILL
+    }
+
+    private suspend fun waitForPortRelease(port: Int, timeoutMs: Long) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val free = runCatching {
+                ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).use { true }
+            }.getOrDefault(false)
+            if (free) return
+            delay(150)
+        }
+    }
+
     private fun stopProcessOnly(proc: Process?) {
         proc?.let { p ->
+            val pid = extractProcessPid(p)
             runCatching {
+                if (pid != null) killProcessTree(pid)
                 p.destroy()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        if (pid != null) forceKillProcessTree(pid)
                         p.destroyForcibly()
                         p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
                     }
@@ -464,12 +535,14 @@ class OpencodeAgentService : Service() {
         }
     }
 
-    private fun stopAgentLocked() {
+    private fun stopAgentLocked(emitStopped: Boolean = true) {
         monitorJob?.cancel()
         monitorJob = null
         stopProcessOnly(agentProcess)
         agentProcess = null
-        updateState(ServiceSnapshot(AgentStatus.STOPPED, "Agent server stopped", wakeLockHeld = wakeLock != null))
+        if (emitStopped) {
+            updateState(ServiceSnapshot(AgentStatus.STOPPED, "Agent server stopped", wakeLockHeld = wakeLock != null))
+        }
     }
 
     private fun stopAgentProcess() {
@@ -550,8 +623,12 @@ class OpencodeAgentService : Service() {
 
     private fun updateState(snapshot: ServiceSnapshot) {
         _state.value = snapshot
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(snapshot))
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildNotification(snapshot))
+        }.onFailure { err ->
+            Log.w(TAG, "Notification update skipped: ${err.message}")
+        }
     }
 
     private fun ensureNotificationChannel() {

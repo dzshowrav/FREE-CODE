@@ -37,6 +37,7 @@ interface NativeInterface {
   saveTerminalPreferences?(json: string): boolean;
   getTerminalPreferences?(): string;
   getRuntimeDiagnostics?(): string;
+  getLastCrashReport?(): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -275,6 +276,10 @@ export const nativeBridge = {
       };
     }
     return JSON.parse(raw) as { ok: boolean; attachment?: PickedAttachment; error?: string };
+  },
+
+  getLastCrashReport(): string {
+    return getNative()?.getLastCrashReport?.() ?? "";
   },
 
   isSystemReduceAnimationsEnabled(): boolean {

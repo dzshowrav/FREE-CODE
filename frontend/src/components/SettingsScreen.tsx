@@ -31,6 +31,7 @@ import type {
   ServiceStatusInfo,
   StorageStatusInfo,
 } from "../types/opencode";
+import { nativeBridge } from "../bridge/nativeBridge";
 import { SelectCombobox } from "./ui/SelectCombobox";
 import { CustomSwitch } from "./ui/CustomSwitch";
 import { SegmentedControl } from "./ui/SegmentedControl";
@@ -109,6 +110,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [logsOpen, setLogsOpen] = useState(serviceStatus.status === "error");
+  const [crashOpen, setCrashOpen] = useState(false);
   const [naraKeyInput, setNaraKeyInput] = useState("");
   const [naraBusy, setNaraBusy] = useState(false);
   const [gatewayDrawerOpen, setGatewayDrawerOpen] = useState(false);
@@ -590,11 +592,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
+              disabled={serviceStatus.status === "restarting"}
               onClick={onRestartServer}
-              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)]"
+              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)] disabled:opacity-60"
             >
-              <RefreshCw className="w-4 h-4" />
-              Restart FREE-CODE engine
+              <RefreshCw className={`w-4 h-4 ${serviceStatus.status === "restarting" ? "animate-spin" : ""}`} />
+              {serviceStatus.status === "restarting" ? "Restarting engine..." : "Restart FREE-CODE engine"}
             </button>
             <button
               type="button"
@@ -622,6 +625,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               )}
             </div>
           )}
+          {(() => {
+            const crash = nativeBridge.getLastCrashReport();
+            if (!crash) return null;
+            return (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCrashOpen((v) => !v)}
+                  className="fc-focus-ring text-[12px] font-medium text-[var(--fc-danger)] py-1"
+                >
+                  {crashOpen ? "Hide" : "Show"} last crash trace (sanitized)
+                </button>
+                {crashOpen && (
+                  <pre className="fc-selectable fc-mono mt-2 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/30 text-[11px] text-[var(--fc-text-primary)] max-h-44 overflow-auto whitespace-pre-wrap break-all">
+                    {crash}
+                  </pre>
+                )}
+              </div>
+            );
+          })()}
         </section>
 
         {/* Full File Access (Device Storage) */}

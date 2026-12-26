@@ -17,10 +17,13 @@ if (!process.env.OPENCODE_FLAGS) {
   process.env.OPENCODE_FLAGS = "todo,artifacts,session_asset,sqlite_fts,subagent_join,mcp_apps"
 }
 
-// Always prefer isolated FREE-CODE shell wrapper so PTY never runs bash -l against com.termux/etc/profile
+// Always prefer isolated FREE-CODE shell wrapper & terminfo so PTY never runs bash -l against com.termux/etc/profile
 if (process.env.PREFIX) {
   const fcShell = join(process.env.PREFIX, "bin", "freecode-shell")
   const fcRc = join(process.env.PREFIX, "etc", "freecode.bashrc")
+  const terminfoDir = join(process.env.PREFIX, "share", "terminfo")
+  process.env.TERMINFO = terminfoDir
+  process.env.TERMINFO_DIRS = `${terminfoDir}:${join(process.env.PREFIX, "etc", "terminfo")}:/system/etc/terminfo`
   if (existsSync(fcShell)) {
     process.env.SHELL = fcShell
   }

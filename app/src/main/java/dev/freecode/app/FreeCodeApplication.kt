@@ -17,11 +17,25 @@ class FreeCodeApplication : Application() {
         Logger.setDefaultLogTag("FREE-CODE")
         Logger.setLogLevel(this, Logger.LOG_LEVEL_NORMAL)
 
-        // Install an uncaught-exception wrapper that redacts any stored API keys before delegating.
+        // Install an uncaught-exception wrapper that redacts stored API keys and persists
+        // a sanitized crash report locally so diagnostics can surface it after restart.
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         val vault = ApiKeyVault(applicationContext)
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            val sanitized = Throwable(vault.redactSecrets(throwable.message ?: "Unhandled exception"), null)
+            val safeMsg = vault.redactSecrets(throwable.message ?: "Unhandled exception")
+            runCatching {
+                val report = buildString {
+                    appendLine("time=${System.currentTimeMillis()}")
+                    appendLine("thread=${thread.name}")
+                    appendLine("exception=${throwable.javaClass.name}: $safeMsg")
+                    throwable.stackTrace.take(30).forEach { frame ->
+                        appendLine("  at $frame")
+                    }
+                }
+                val file = java.io.File(applicationContext.filesDir, "last_crash.txt")
+                file.writeText(vault.redactSecrets(report))
+            }
+            val sanitized = Throwable(safeMsg, null)
             sanitized.stackTrace = throwable.stackTrace
             previousHandler?.uncaughtException(thread, sanitized)
         }

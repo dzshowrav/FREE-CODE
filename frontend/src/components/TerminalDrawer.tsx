@@ -216,7 +216,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         fontSize: 13,
         lineHeight: 1.25,
         scrollback: 5000,
-        convertEol: false,
+        convertEol: true,
         theme: {
           background: "#171310",
           foreground: "#F7F2EC",

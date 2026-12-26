@@ -93,6 +93,7 @@ const NARAROUTER_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh",
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapState>(() => nativeBridge.getBootstrapState());
   const [serviceStatus, setServiceStatus] = useState<ServiceStatusInfo>(() => nativeBridge.getServiceStatus());
+  const prevServiceStatusRef = useRef<ServiceStatusInfo["status"]>(serviceStatus.status);
   const [sseConnected, setSseConnected] = useState(false);
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
@@ -401,9 +402,19 @@ export const App: React.FC = () => {
     const onSvc = (e: Event) => {
       const detail = (e as CustomEvent<ServiceStatusInfo>).detail;
       if (detail) {
+        const prev = prevServiceStatusRef.current;
+        prevServiceStatusRef.current = detail.status;
         setServiceStatus(detail);
         setLogs(nativeBridge.getRecentLogs());
         syncConnectionFromNative();
+        // Auto-reconnect SSE & reload metadata seamlessly once restart finishes without tearing down UI
+        if (
+          (prev === "restarting" || prev === "starting") &&
+          (detail.status === "running" || detail.status === "idle")
+        ) {
+          setSseReconnectTick((n) => n + 1);
+          pushToast("FREE-CODE engine is back online", "success");
+        }
       }
     };
     const onStorage = (e: Event) => {
@@ -1875,7 +1886,8 @@ export const App: React.FC = () => {
     (nativeBridge.isAndroidHost() &&
       !sseConnected &&
       serviceStatus.status !== "error" &&
-      serviceStatus.status !== "stopped");
+      serviceStatus.status !== "stopped" &&
+      serviceStatus.status !== "restarting");
 
   if (showSplash) {
     return (
@@ -1945,6 +1957,16 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
+        {serviceStatus.status === "restarting" && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="shrink-0 flex items-center justify-center gap-2 px-3 py-1.5 bg-[var(--fc-accent-soft)] border-b border-[var(--fc-accent)]/30 text-[12px] font-medium text-[var(--fc-accent)]"
+          >
+            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>{serviceStatus.detail || "Restarting FREE-CODE engine..."}</span>
+          </div>
+        )}
         {/* Top App Bar */}
         <header
           className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--fc-border)] bg-[var(--fc-bg-surface)]"
@@ -2180,8 +2202,14 @@ export const App: React.FC = () => {
                 storageStatus={storageStatus}
                 syncing={syncing}
                 onRestartServer={() => {
+                  prevServiceStatusRef.current = "restarting";
+                  setServiceStatus((prev) => ({
+                    ...prev,
+                    status: "restarting",
+                    label: "Restarting",
+                    detail: "Restarting FREE-CODE engine...",
+                  }));
                   nativeBridge.restartAgentServer();
-                  setSseReconnectTick((n) => n + 1);
                   pushToast("Restarting FREE-CODE engine...", "info");
                 }}
                 onRebootstrap={() => {

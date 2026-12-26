@@ -1469,4 +1469,83 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByRole("button", { name: "Install clang / make" })).toBeInTheDocument();
     expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
   });
+
+  it("handles Phase 1 restarting state in SettingsScreen without native chrome", () => {
+    const { container } = render(
+      <SettingsScreen
+        theme="light"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{
+          status: "restarting",
+          label: "Restarting",
+          detail: "Restarting FREE-CODE engine...",
+          port: 4096,
+          wakeLockHeld: false,
+        }}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "",
+          homeDir: "",
+          workspaceDir: "",
+          apiLevel: 33,
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={vi.fn()}
+        onDeleteProviderKey={vi.fn()}
+        customProviders={[]}
+        onSaveCustomProvider={vi.fn(async () => undefined)}
+        onDeleteCustomProvider={vi.fn(async () => undefined)}
+        onSetupNaraRouter={vi.fn(async () => undefined)}
+        onRefreshData={vi.fn(async () => undefined)}
+        logs={["Restart requested; stopping previous engine instance on :4096"]}
+      />,
+    );
+    const btn = screen.getByRole("button", { name: /Restarting engine/i });
+    expect(btn).toBeDisabled();
+    expect(screen.getByText("Restarting")).toBeInTheDocument();
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
+
+  it("enforces Phase 1 terminal convertEol, TERMINFO, freecode-shell & process-tree restart guards", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "..");
+    const terminalSrc = fs.readFileSync(path.join(root, "frontend/src/components/TerminalDrawer.tsx"), "utf8");
+    expect(terminalSrc).toContain("convertEol: true");
+
+    const bootstrapSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/core/BootstrapManager.kt"),
+      "utf8",
+    );
+    expect(bootstrapSrc).toContain("TERMINFO_DIRS");
+    expect(bootstrapSrc).toContain("stty onlcr");
+    expect(bootstrapSrc).toContain("-l|--login|-i|--interactive");
+
+    const svcSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/service/OpencodeAgentService.kt"),
+      "utf8",
+    );
+    expect(svcSrc).toContain("RESTARTING");
+    expect(svcSrc).toContain("killProcessTree");
+    expect(svcSrc).toContain("waitForPortRelease");
+    expect(svcSrc).toContain("emitStopped = false");
+
+    const buildSrc = fs.readFileSync(path.join(root, "opencode-runtime/build-server.mjs"), "utf8");
+    expect(buildSrc).toContain("PY_PTY_BRIDGE");
+    expect(buildSrc).toContain("TIOCSCTTY");
+    expect(buildSrc).toContain("TIOCSWINSZ");
+  });
 });

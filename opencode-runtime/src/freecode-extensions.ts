@@ -864,6 +864,68 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       }
     }
 
+    // Transparent guard for POST /api/pty so Android PTY sessions always use freecode-shell + terminfo
+    if (method === "POST" && /^\/api\/pty\/?$/.test(urlPath)) {
+      try {
+        const body = await readJsonBody(req)
+        const prefix = process.env.PREFIX || ""
+        const fcShell = prefix ? join(prefix, "bin", "freecode-shell") : ""
+        const fcRc = prefix ? join(prefix, "etc", "freecode.bashrc") : ""
+        const terminfoDir = prefix ? join(prefix, "share", "terminfo") : ""
+        const nextBody: Record<string, unknown> = { ...body }
+        const requestedCmd = typeof body.command === "string" ? body.command.trim() : ""
+        if (fcShell && existsSync(fcShell) && (!requestedCmd || requestedCmd === "bash" || requestedCmd.endsWith("/bash"))) {
+          nextBody.command = fcShell
+          if (Array.isArray(body.args)) {
+            nextBody.args = body.args.filter((a) => a !== "-l" && a !== "--login")
+          }
+        }
+        const envObj =
+          typeof body.env === "object" && body.env !== null
+            ? { ...(body.env as Record<string, string>) }
+            : {}
+        envObj.TERM = envObj.TERM || "xterm-256color"
+        if (fcShell && existsSync(fcShell)) envObj.SHELL = fcShell
+        if (fcRc && existsSync(fcRc)) {
+          envObj.ENV = fcRc
+          envObj.BASH_ENV = fcRc
+        }
+        if (terminfoDir) {
+          envObj.TERMINFO = terminfoDir
+          envObj.TERMINFO_DIRS = `${terminfoDir}:${join(prefix, "etc", "terminfo")}:/system/etc/terminfo`
+        }
+        nextBody.env = envObj
+        const payload = Buffer.from(JSON.stringify(nextBody), "utf8")
+        const headers: http.OutgoingHttpHeaders = {
+          ...req.headers,
+          host: `${opts.hostname}:${opts.internalPort}`,
+          "content-length": String(payload.byteLength),
+          "content-type": "application/json",
+        }
+        const ptyReq = http.request(
+          {
+            hostname: opts.hostname,
+            port: opts.internalPort,
+            path: rawUrl,
+            method,
+            headers,
+          },
+          (upRes) => {
+            res.writeHead(upRes.statusCode || 502, upRes.headers)
+            upRes.pipe(res)
+          },
+        )
+        ptyReq.on("error", (err) => {
+          if (!res.headersSent) sendJson(res, 502, { error: "Upstream unavailable", message: err.message })
+          else res.end()
+        })
+        ptyReq.end(payload)
+        return
+      } catch {
+        // Fall through to normal transparent proxy if JSON parsing fails
+      }
+    }
+
     // Transparent zero-buffering proxy for all HTTP & SSE requests to internal server
     const upstream = http.request(
       {

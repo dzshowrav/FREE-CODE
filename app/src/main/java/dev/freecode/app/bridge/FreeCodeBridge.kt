@@ -125,12 +125,24 @@ class FreeCodeBridge(
 
     @JavascriptInterface
     fun restartAgentServer() {
-        val svc = serviceProvider()
-        if (svc != null) {
-            svc.restartAgent()
-        } else {
-            onStartService()
+        runCatching {
+            val svc = serviceProvider()
+            if (svc != null) {
+                svc.restartAgent()
+            } else {
+                onStartService()
+            }
+        }.onFailure { err ->
+            android.util.Log.e("FreeCodeBridge", "restartAgentServer failed: ${err.message}")
         }
+    }
+
+    @JavascriptInterface
+    fun getLastCrashReport(): String {
+        return runCatching {
+            val file = File(context.filesDir, "last_crash.txt")
+            if (file.exists()) vault.redactSecrets(file.readText().take(4000)) else ""
+        }.getOrDefault("")
     }
 
     @JavascriptInterface

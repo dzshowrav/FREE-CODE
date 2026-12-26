@@ -848,6 +848,9 @@ class BootstrapManager(private val context: Context) {
             env["npm_config_cache"] = File(homeDir, ".npm").apply { mkdirs() }.absolutePath
             val rcFile = File(prefixDir, "etc/freecode.bashrc")
             val fcShell = File(prefixDir, "bin/freecode-shell")
+            val terminfoDir = File(prefixDir, "share/terminfo")
+            env["TERMINFO"] = terminfoDir.absolutePath
+            env["TERMINFO_DIRS"] = "${terminfoDir.absolutePath}:${File(prefixDir, "etc/terminfo").absolutePath}:/system/etc/terminfo"
             if (fcShell.exists()) {
                 env["SHELL"] = fcShell.absolutePath
             }
@@ -882,7 +885,12 @@ class BootstrapManager(private val context: Context) {
                 |export OPENSSL_CONF="$opensslConfValue"
                 |export OPENSSL_MODULES="${prefixDir.absolutePath}/lib/ossl-modules"
                 |export OPENSSL_ENGINES="${prefixDir.absolutePath}/lib/engines-3"
+                |export TERMINFO="${prefixDir.absolutePath}/share/terminfo"
+                |export TERMINFO_DIRS="${prefixDir.absolutePath}/share/terminfo:${prefixDir.absolutePath}/etc/terminfo:/system/etc/terminfo"
                 |export TERM="${'$'}{TERM:-xterm-256color}"
+                |case "${'$'}-" in
+                |  *i*) stty onlcr 2>/dev/null || true ;;
+                |esac
                 |export PS1='freecode:\w \$ '
                 |if [ -f "${homeDir.absolutePath}/.freecode_bashrc" ]; then
                 |  . "${homeDir.absolutePath}/.freecode_bashrc"
@@ -906,11 +914,14 @@ class BootstrapManager(private val context: Context) {
                 |  shift
                 |  i=$((i + 1))
                 |  case "${'$'}arg" in
-                |    -l|--login) ;;
+                |    -l|--login|-i|--interactive) ;;
                 |    -c) HAS_C=1; set -- "$@" "${'$'}arg" ;;
                 |    *) set -- "$@" "${'$'}arg" ;;
                 |  esac
                 |done
+                |export TERM="${'$'}{TERM:-xterm-256color}"
+                |export TERMINFO="${prefixDir.absolutePath}/share/terminfo"
+                |export TERMINFO_DIRS="${prefixDir.absolutePath}/share/terminfo:${prefixDir.absolutePath}/etc/terminfo:/system/etc/terminfo"
                 |export ENV="${rcFile.absolutePath}"
                 |export BASH_ENV="${rcFile.absolutePath}"
                 |if [ "${bashBin.name}" = "bash" ]; then
