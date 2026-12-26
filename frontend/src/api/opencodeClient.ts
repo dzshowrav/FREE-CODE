@@ -2361,6 +2361,53 @@ export class OpencodeApiClient {
       true,
     );
   }
+
+  // Token-efficiency defaults & lean global AGENTS.md (Phase 7)
+  async getEfficiencyConfig() {
+    const res = await this.request<{
+      data: {
+        auto: boolean;
+        background: boolean;
+        keepTokens: number;
+        buffer: string;
+        maxSteps: number;
+        compactionModel: string;
+        agentsMd: string;
+        agentsMdLines: number;
+        agentsMdPath: string;
+      };
+    }>("/api/experimental/efficiency", {}, true);
+    return res.data;
+  }
+
+  async saveEfficiencyConfig(payload: {
+    auto?: boolean;
+    background?: boolean;
+    keepTokens?: number;
+    buffer?: string;
+    maxSteps?: number;
+    compactionModel?: string;
+    agentsMd?: string;
+  }) {
+    const res = await this.request<{
+      data: {
+        auto: boolean;
+        background: boolean;
+        keepTokens: number;
+        buffer: string;
+        maxSteps: number;
+        compactionModel: string;
+        agentsMd: string;
+        agentsMdLines: number;
+        agentsMdPath: string;
+      };
+    }>(
+      "/api/experimental/efficiency",
+      { method: "PUT", body: JSON.stringify(payload) },
+      true,
+    );
+    return res.data;
+  }
 }
 
 export const opencodeClient = new OpencodeApiClient();

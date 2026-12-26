@@ -34,6 +34,19 @@ const MARKETPLACE_CATALOG_RE = /^\/api\/experimental\/marketplace\/catalog\/?$/
 const MARKETPLACE_INSPECT_RE = /^\/api\/experimental\/marketplace\/inspect\/?$/
 const MARKETPLACE_INSTALL_RE = /^\/api\/experimental\/marketplace\/install\/?$/
 const MARKETPLACE_UNINSTALL_RE = /^\/api\/experimental\/marketplace\/uninstall\/?$/
+const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
+
+const DEFAULT_LEAN_AGENTS_MD = [
+  "# FREE-CODE Token-Efficiency Rules",
+  "",
+  "- Grep or glob before reading files; inspect targeted line ranges, not whole files.",
+  "- Delegate broad multi-file exploration to subagents so only summaries enter main context.",
+  "- Keep responses crisp and outcome-focused; never repeat prior findings or dump large logs.",
+  "- Prefer minimal, targeted edits to existing files; keep Code Mode (`execute`) enabled.",
+  "- Keep MCP surface lean; suggest starting a fresh session when switching to an unrelated task.",
+  "- Set configuration before starting long sessions so prompt caching stays intact.",
+  "",
+].join("\n")
 
 // In-memory live key cache synced from Android Keystore bridge (never persisted to disk or returned to clients)
 const runtimeKeys = new Map<string, string>()
@@ -1017,6 +1030,112 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 404, { error: "Installed MCP entry not found" })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Uninstall failed" })
+      }
+    }
+
+    // 16. GET / PUT /api/experimental/efficiency (Token-efficiency compaction/steps + lean global AGENTS.md)
+    if (EFFICIENCY_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const { path: cfgPath, data } = readGlobalConfig()
+        const agentsMdPath = join(dirname(cfgPath), "AGENTS.md")
+        if (method === "GET") {
+          const comp = typeof data.compaction === "object" && data.compaction !== null
+            ? (data.compaction as Record<string, unknown>)
+            : {}
+          const keep = typeof comp.keep === "object" && comp.keep !== null
+            ? (comp.keep as Record<string, unknown>)
+            : {}
+          const agentsObj = typeof data.agents === "object" && data.agents !== null
+            ? (data.agents as Record<string, Record<string, unknown>>)
+            : {}
+          const agentsMd = existsSync(agentsMdPath) ? readFileSync(agentsMdPath, "utf8") : DEFAULT_LEAN_AGENTS_MD
+          return sendJson(res, 200, {
+            data: {
+              auto: typeof comp.auto === "boolean" ? comp.auto : true,
+              background: typeof comp.background === "boolean" ? comp.background : true,
+              keepTokens: typeof keep.tokens === "number" && keep.tokens > 0 ? keep.tokens : 8000,
+              buffer: typeof comp.buffer === "string" || typeof comp.buffer === "number" ? String(comp.buffer) : "",
+              maxSteps:
+                typeof agentsObj.build?.steps === "number" && agentsObj.build.steps > 0
+                  ? agentsObj.build.steps
+                  : 30,
+              compactionModel:
+                typeof agentsObj.compaction?.model === "string" ? agentsObj.compaction.model : "",
+              agentsMd,
+              agentsMdLines: agentsMd ? agentsMd.split(/\r?\n/).length : 0,
+              agentsMdPath,
+            },
+          })
+        }
+
+        const body = await readJsonBody(req)
+        const nextData: Record<string, unknown> = { ...data }
+        const comp = typeof nextData.compaction === "object" && nextData.compaction !== null
+          ? { ...(nextData.compaction as Record<string, unknown>) }
+          : {}
+        const keep = typeof comp.keep === "object" && comp.keep !== null
+          ? { ...(comp.keep as Record<string, unknown>) }
+          : {}
+        if (typeof body.auto === "boolean") comp.auto = body.auto
+        if (typeof body.background === "boolean") comp.background = body.background
+        if (typeof body.keepTokens === "number" && Number.isFinite(body.keepTokens)) {
+          keep.tokens = Math.max(1000, Math.min(100000, Math.round(body.keepTokens)))
+        }
+        comp.keep = keep
+        if (typeof body.buffer === "string") {
+          const trimmed = body.buffer.trim()
+          if (!trimmed) delete comp.buffer
+          else comp.buffer = trimmed
+        }
+        nextData.compaction = comp
+
+        const agentsObj = typeof nextData.agents === "object" && nextData.agents !== null
+          ? { ...(nextData.agents as Record<string, Record<string, unknown>>) }
+          : {}
+        if (typeof body.maxSteps === "number" && Number.isFinite(body.maxSteps)) {
+          const capped = Math.max(5, Math.min(200, Math.round(body.maxSteps)))
+          for (const agName of ["build", "explore", "general"]) {
+            agentsObj[agName] = { ...(agentsObj[agName] || {}), steps: capped }
+          }
+        }
+        if (typeof body.compactionModel === "string") {
+          const cm = body.compactionModel.trim()
+          if (cm) {
+            agentsObj.compaction = { ...(agentsObj.compaction || {}), model: cm }
+          } else if (agentsObj.compaction) {
+            const copy = { ...agentsObj.compaction }
+            delete copy.model
+            if (Object.keys(copy).length === 0) delete agentsObj.compaction
+            else agentsObj.compaction = copy
+          }
+        }
+        nextData.agents = agentsObj
+        writeGlobalConfig(cfgPath, nextData)
+
+        let nextAgentsMd = existsSync(agentsMdPath) ? readFileSync(agentsMdPath, "utf8") : DEFAULT_LEAN_AGENTS_MD
+        if (typeof body.agentsMd === "string") {
+          mkdirSync(dirname(agentsMdPath), { recursive: true })
+          nextAgentsMd = body.agentsMd
+          writeFileSync(agentsMdPath, nextAgentsMd, "utf8")
+        }
+
+        await triggerUpstreamReload(opts)
+        return sendJson(res, 200, {
+          data: {
+            auto: Boolean(comp.auto),
+            background: Boolean(comp.background),
+            keepTokens: Number(keep.tokens || 8000),
+            buffer: typeof comp.buffer === "string" || typeof comp.buffer === "number" ? String(comp.buffer) : "",
+            maxSteps: typeof agentsObj.build?.steps === "number" ? agentsObj.build.steps : 30,
+            compactionModel: typeof agentsObj.compaction?.model === "string" ? agentsObj.compaction.model : "",
+            agentsMd: nextAgentsMd,
+            agentsMdLines: nextAgentsMd ? nextAgentsMd.split(/\r?\n/).length : 0,
+            agentsMdPath,
+          },
+        })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to update efficiency config" })
       }
     }
 

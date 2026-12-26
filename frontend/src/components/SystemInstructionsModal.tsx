@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Check, ChevronDown, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
+import { opencodeClient } from "../api/opencodeClient";
+import { CustomSwitch } from "./ui/CustomSwitch";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 
@@ -34,6 +36,19 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
   );
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
+  const [tab, setTab] = useState<"instructions" | "agents_md" | "efficiency">("instructions");
+
+  // Phase 7: Token-efficiency & global AGENTS.md live-synced state
+  const [effAuto, setEffAuto] = useState(true);
+  const [effBackground, setEffBackground] = useState(true);
+  const [effKeepTokens, setEffKeepTokens] = useState(8000);
+  const [effBuffer, setEffBuffer] = useState("");
+  const [effMaxSteps, setEffMaxSteps] = useState(30);
+  const [effCompModel, setEffCompModel] = useState("");
+  const [agentsMd, setAgentsMd] = useState("");
+  const [agentsMdPath, setAgentsMdPath] = useState("~/.config/opencode/AGENTS.md");
+  const [effSaving, setEffSaving] = useState(false);
+  const [effMsg, setEffMsg] = useState<string | null>(null);
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? null;
   const [draftTitle, setDraftTitle] = useState(activePreset?.title ?? "");
@@ -59,8 +74,62 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
         setDraftContent("");
       }
       setMenuOpen(false);
+      void opencodeClient
+        .getEfficiencyConfig()
+        .then((cfg) => {
+          setEffAuto(cfg.auto);
+          setEffBackground(cfg.background);
+          setEffKeepTokens(cfg.keepTokens);
+          setEffBuffer(cfg.buffer || "");
+          setEffMaxSteps(cfg.maxSteps);
+          setEffCompModel(cfg.compactionModel || "");
+          setAgentsMd(cfg.agentsMd || "");
+          setAgentsMdPath(cfg.agentsMdPath || "~/.config/opencode/AGENTS.md");
+        })
+        .catch(() => {
+          // Offline / test env keeps safe frugal defaults
+        });
     }
   }, [open, activePresetId, presets.length]);
+
+  const handleSaveEfficiency = async (override?: {
+    auto?: boolean;
+    background?: boolean;
+    keepTokens?: number;
+    buffer?: string;
+    maxSteps?: number;
+    compactionModel?: string;
+    agentsMd?: string;
+  }) => {
+    setEffSaving(true);
+    setEffMsg(null);
+    try {
+      const saved = await opencodeClient.saveEfficiencyConfig({
+        auto: override?.auto ?? effAuto,
+        background: override?.background ?? effBackground,
+        keepTokens: override?.keepTokens ?? effKeepTokens,
+        buffer: override?.buffer ?? effBuffer,
+        maxSteps: override?.maxSteps ?? effMaxSteps,
+        compactionModel: override?.compactionModel ?? effCompModel,
+        agentsMd: override?.agentsMd ?? agentsMd,
+      });
+      setEffAuto(saved.auto);
+      setEffBackground(saved.background);
+      setEffKeepTokens(saved.keepTokens);
+      setEffBuffer(saved.buffer || "");
+      setEffMaxSteps(saved.maxSteps);
+      setEffCompModel(saved.compactionModel || "");
+      setAgentsMd(saved.agentsMd);
+      setEffMsg("Saved & synced with FREE-CODE engine");
+      setTimeout(() => setEffMsg(null), 1800);
+    } catch (err) {
+      setEffMsg(`Save failed: ${(err as Error).message}`);
+    } finally {
+      setEffSaving(false);
+    }
+  };
+
+  const agentsMdLines = agentsMd ? agentsMd.split(/\r?\n/).length : 0;
 
   const persistChange = (titleVal: string, contentVal: string) => {
     const id = creatingNew || !activePreset ? `instr_${Date.now()}` : activePreset.id;
@@ -104,6 +173,196 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
 
   const body = (
     <div className="flex flex-col h-full min-h-[60vh] space-y-3">
+      {/* 3-Tab Switcher: Instructions | AGENTS.md | Token Budget */}
+      <div className="grid grid-cols-3 gap-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)] shrink-0">
+        {[
+          { id: "instructions" as const, label: "Instructions" },
+          { id: "agents_md" as const, label: "AGENTS.md" },
+          { id: "efficiency" as const, label: "Token Budget" },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`fc-focus-ring py-1.5 px-2 rounded-[var(--fc-radius-sm)] text-[12px] font-semibold transition-colors ${
+              tab === t.id
+                ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border border-[var(--fc-accent)]/35"
+                : "text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] border border-transparent"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {effMsg && (
+        <div className="px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] text-[12px] font-medium text-[var(--fc-accent)]">
+          {effMsg}
+        </div>
+      )}
+
+      {tab === "agents_md" && (
+        <div className="flex flex-col flex-1 min-h-0 gap-2.5">
+          <div className="flex items-center justify-between gap-2 text-[11.5px]">
+            <span className="fc-mono text-[var(--fc-text-muted)] truncate">{agentsMdPath}</span>
+            <span
+              className={`shrink-0 px-2 py-0.5 rounded-[var(--fc-radius-pill)] font-semibold border ${
+                agentsMdLines > 30
+                  ? "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/40"
+                  : "bg-[#39845B]/12 text-[#39845B] border-[#39845B]/35"
+              }`}
+            >
+              {agentsMdLines} lines{agentsMdLines > 30 ? " (keep < 30)" : ""}
+            </span>
+          </div>
+          <textarea
+            value={agentsMd}
+            onChange={(e) => setAgentsMd(e.target.value)}
+            aria-label="Global AGENTS.md content"
+            placeholder="# Lean token-efficiency rules (keep under 30 lines)"
+            className="fc-focus-ring fc-mono flex-1 min-h-[240px] w-full p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)] resize-none leading-relaxed"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] text-[var(--fc-text-muted)]">
+              Sent on every request — shorter saves tokens.
+            </span>
+            <button
+              type="button"
+              disabled={effSaving}
+              onClick={() => void handleSaveEfficiency()}
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold disabled:opacity-60"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {effSaving ? "Saving..." : "Save AGENTS.md"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === "efficiency" && (
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3.5 pr-0.5">
+          <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-3">
+            <CustomSwitch
+              label="Auto compaction"
+              description="Summarize older context automatically before hitting the model limit"
+              checked={effAuto}
+              onChange={setEffAuto}
+            />
+            <CustomSwitch
+              label="Background summary"
+              description="Pre-generate compaction summary ahead of time so chat never pauses"
+              checked={effBackground}
+              onChange={setEffBackground}
+            />
+          </div>
+
+          <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-3">
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
+                Keep recent tokens
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={String(effKeepTokens)}
+                onChange={(e) => {
+                  const n = Number(e.target.value.replace(/[^0-9]/g, ""));
+                  setEffKeepTokens(Number.isFinite(n) && n > 0 ? n : 8000);
+                }}
+                aria-label="Keep recent tokens"
+                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono"
+              />
+              <div className="text-[11px] text-[var(--fc-text-muted)]">
+                Frugal default: 8000 (upstream default is 15000).
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
+                Max steps per agent
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={String(effMaxSteps)}
+                onChange={(e) => {
+                  const n = Number(e.target.value.replace(/[^0-9]/g, ""));
+                  setEffMaxSteps(Number.isFinite(n) && n > 0 ? n : 30);
+                }}
+                aria-label="Max steps per agent"
+                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono"
+              />
+              <div className="text-[11px] text-[var(--fc-text-muted)]">
+                Caps runaway loops on build, explore &amp; general agents (default 30).
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
+                Compaction buffer (optional)
+              </div>
+              <input
+                type="text"
+                value={effBuffer}
+                onChange={(e) => setEffBuffer(e.target.value)}
+                placeholder='e.g. "20%"'
+                aria-label="Compaction buffer"
+                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono placeholder:text-[var(--fc-text-muted)]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
+                Compaction summary model (optional)
+              </div>
+              <input
+                type="text"
+                value={effCompModel}
+                onChange={(e) => setEffCompModel(e.target.value)}
+                placeholder="provider/model-id (leave empty for session model)"
+                aria-label="Compaction summary model"
+                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono placeholder:text-[var(--fc-text-muted)]"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEffAuto(true);
+                setEffBackground(true);
+                setEffKeepTokens(8000);
+                setEffMaxSteps(30);
+                setEffBuffer("");
+                void handleSaveEfficiency({
+                  auto: true,
+                  background: true,
+                  keepTokens: 8000,
+                  maxSteps: 30,
+                  buffer: "",
+                });
+              }}
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-2 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[12px] font-medium text-[var(--fc-text-secondary)]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset to frugal defaults
+            </button>
+            <button
+              type="button"
+              disabled={effSaving}
+              onClick={() => void handleSaveEfficiency()}
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold disabled:opacity-60"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {effSaving ? "Saving..." : "Apply & Sync"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === "instructions" && (
+        <>
       {/* Custom Dropdown Selector */}
       <div className="relative">
         <button
@@ -212,6 +471,8 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
           </button>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 

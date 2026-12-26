@@ -291,6 +291,60 @@ class OpencodeAgentService : Service() {
                 dirty = true
             }
 
+            // Phase 7: Non-destructive token-efficiency defaults (only set when missing, never overwrite user edits)
+            val compaction = root.optJSONObject("compaction") ?: org.json.JSONObject().also {
+                root.put("compaction", it)
+                dirty = true
+            }
+            if (!compaction.has("auto")) {
+                compaction.put("auto", true)
+                dirty = true
+            }
+            if (!compaction.has("background")) {
+                compaction.put("background", true)
+                dirty = true
+            }
+            val keep = compaction.optJSONObject("keep") ?: org.json.JSONObject().also {
+                compaction.put("keep", it)
+                dirty = true
+            }
+            if (!keep.has("tokens")) {
+                keep.put("tokens", 8000)
+                dirty = true
+            }
+
+            val agentsObj = root.optJSONObject("agents") ?: org.json.JSONObject().also {
+                root.put("agents", it)
+                dirty = true
+            }
+            listOf("build", "explore", "general").forEach { agentName ->
+                val ag = agentsObj.optJSONObject(agentName) ?: org.json.JSONObject().also {
+                    agentsObj.put(agentName, it)
+                    dirty = true
+                }
+                if (!ag.has("steps")) {
+                    ag.put("steps", 30)
+                    dirty = true
+                }
+            }
+
+            // Provision lean global AGENTS.md (< 30 lines) only if missing
+            val agentsMdFile = File(cfgDir, "AGENTS.md")
+            if (!agentsMdFile.exists()) {
+                agentsMdFile.writeText(
+                    """
+                    |# FREE-CODE Token-Efficiency Rules
+                    |
+                    |- Grep or glob before reading files; inspect targeted line ranges, not whole files.
+                    |- Delegate broad multi-file exploration to subagents so only summaries enter main context.
+                    |- Keep responses crisp and outcome-focused; never repeat prior findings or dump large logs.
+                    |- Prefer minimal, targeted edits to existing files; keep Code Mode (`execute`) enabled.
+                    |- Keep MCP surface lean; suggest starting a fresh session when switching to an unrelated task.
+                    |- Set configuration before starting long sessions so prompt caching stays intact.
+                    |""".trimMargin() + "\n"
+                )
+            }
+
             if (dirty || !cfgFile.exists()) {
                 cfgFile.writeText(root.toString(2) + "\n")
             }

@@ -1791,4 +1791,41 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it("supports Phase 7 Token Efficiency defaults, AGENTS.md editor & backend config guards", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "..");
+
+    const svcSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/service/OpencodeAgentService.kt"),
+      "utf8",
+    );
+    expect(svcSrc).toContain("keep.put(\"tokens\", 8000)");
+    expect(svcSrc).toContain("ag.put(\"steps\", 30)");
+    expect(svcSrc).toContain("AGENTS.md");
+
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(extSrc).toContain("/api/experimental/efficiency");
+
+    const { container } = render(
+      <SystemInstructionsModal
+        open={true}
+        onClose={vi.fn()}
+        presets={[]}
+        activePresetId={null}
+        onSelectPreset={vi.fn()}
+        onUpsertPreset={vi.fn()}
+        onDeletePreset={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Token Budget" }));
+    expect(screen.getByText("Auto compaction")).toBeInTheDocument();
+    expect(screen.getByText("Background summary")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reset to frugal defaults" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "AGENTS.md" }));
+    expect(screen.getByLabelText("Global AGENTS.md content")).toBeInTheDocument();
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
 });
