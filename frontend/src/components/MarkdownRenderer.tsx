@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Lexer, type Token, type Tokens } from "marked";
 import { Check, Copy, ExternalLink, Sparkles } from "lucide-react";
+import { MermaidBlock } from "./MermaidBlock";
 
 interface MarkdownRendererProps {
   text: string;
@@ -198,6 +199,10 @@ function renderBlocks(
 
       case "code": {
         const c = tok as Tokens.Code;
+        const langName = (c.lang || "").trim().split(/\s+/)[0].toLowerCase();
+        if (langName === "mermaid") {
+          return <MermaidBlock key={key} code={c.text} />;
+        }
         return (
           <FencedCodeBlock
             key={key}

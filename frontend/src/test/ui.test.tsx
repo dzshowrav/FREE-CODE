@@ -1666,4 +1666,19 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     expect(screen.getByRole("button", { name: "FREE-CODE (1)" })).toBeInTheDocument();
   });
+
+  it("renders Phase 4 MermaidBlock header, diagram type badge & Source/Diagram toggle", () => {
+    const { container } = render(
+      <MarkdownRenderer text={"```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```"} />,
+    );
+    expect(screen.getByText("Mermaid")).toBeInTheDocument();
+    expect(screen.getByText("flowchart")).toBeInTheDocument();
+    const srcBtn = screen.getByRole("button", { name: "Show Mermaid source code" });
+    const diagBtn = screen.getByRole("button", { name: "Show rendered Mermaid diagram" });
+    expect(diagBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(srcBtn);
+    expect(srcBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/A\[Start\] --> B\[Done\]/)).toBeInTheDocument();
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
 });
