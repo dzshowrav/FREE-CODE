@@ -80,6 +80,14 @@ const buildResult = await build({
       enforce: "pre",
       transform(code, id) {
         const norm = id.replaceAll("\\", "/")
+        if (
+          (norm.endsWith("/packages/core/src/session/runner/prompt/system.txt") ||
+            norm.includes("/packages/core/src/plugin/system-prompt/") ||
+            norm.endsWith("/packages/core/src/plugin/provider/claude-agent/language-model/system-prompt.ts")) &&
+          code.includes("running in OpenCode")
+        ) {
+          return code.replaceAll("running in OpenCode", "running in FREE-CODE")
+        }
         if (norm.endsWith("turndown/lib/turndown.es.js")) {
           return (
             `import domino from "@mixmark-io/domino"\n` +

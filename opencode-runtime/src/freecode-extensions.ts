@@ -93,8 +93,15 @@ const PACKAGE_PROTOCOL_MAP: Record<string, CustomProtocol> = {
 const NARAROUTER_ID = "nararouter"
 const NARAROUTER_BASE_URL = "https://router.bynara.id/v1"
 const NARAROUTER_MCP_URL = "https://router.bynara.id/mcp"
-const NARAROUTER_DEFAULT_MODEL = "auto/bynara"
-const NARAROUTER_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+/** Rewrites user-facing upstream error copy to FREE-CODE without touching technical paths or IDs. */
+function sanitizeBrandCopy(text: string): string {
+  if (!text || !/OpenCode/i.test(text)) return text
+  return text
+    .replace(/\bOpenCode Go\b/g, "FREE-CODE Plan")
+    .replace(/\bOpenCode Console\b/g, "FREE-CODE Settings")
+    .replace(/\bOpenCode background service\b/g, "FREE-CODE background service")
+}
 
 function normalizeProviderId(raw: string): string {
   return raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-")
@@ -584,6 +591,9 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : ""
         if (!id || !apiKey) return sendJson(res, 400, { ok: false, error: "id and apiKey required" })
         runtimeKeys.set(id, apiKey)
+        // Mirror in-memory env var so `{env:PROVIDER_API_KEY}` MCP headers resolve on live reload (never written to disk)
+        process.env[providerEnvName(id)] = apiKey
+        await triggerUpstreamReload(opts).catch(() => {})
         return sendJson(res, 200, { ok: true, id })
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: (err as Error).message || "Key sync failed" })
@@ -594,6 +604,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
       const id = normalizeProviderId(decodeURIComponent(delKeyMatch[1]))
       runtimeKeys.delete(id)
+      delete process.env[providerEnvName(id)]
+      await triggerUpstreamReload(opts).catch(() => {})
       return sendJson(res, 200, { ok: true, id })
     }
 
@@ -702,15 +714,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           : []
         const modelsRecord: Record<string, Record<string, unknown>> = {}
         for (const mid of modelIds) {
-          modelsRecord[mid] = id === NARAROUTER_ID && mid === NARAROUTER_DEFAULT_MODEL
-            ? {
-                name: "Auto (NaraRouter)",
-                capabilities: {
-                  tools: true,
-                  reasoning: { supported: true, effort: NARAROUTER_EFFORTS },
-                },
-              }
-            : { name: mid }
+          modelsRecord[mid] = { name: mid }
         }
         const entry: Record<string, unknown> = {
           name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : id,
@@ -816,13 +820,26 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const existingModels = (typeof existingNara?.models === "object" && existingNara.models !== null
           ? { ...(existingNara.models as Record<string, Record<string, unknown>>) }
           : {}) as Record<string, Record<string, unknown>>
-        if (!existingModels[NARAROUTER_DEFAULT_MODEL]) {
-          existingModels[NARAROUTER_DEFAULT_MODEL] = {
-            name: "Auto (NaraRouter)",
-            capabilities: {
-              tools: true,
-              reasoning: { supported: true, effort: NARAROUTER_EFFORTS },
-            },
+        // Discover live models from NaraRouter instead of pinning a broken hardcoded model slug
+        const activeKey = await resolveGatewayApiKey(opts.dbPath, NARAROUTER_ID, body.apiKey)
+        let discoveredCount = 0
+        let discoverError: string | undefined
+        if (activeKey) {
+          const disc = await fetchGatewayModels({
+            baseURL: NARAROUTER_BASE_URL,
+            protocol: "openai-chat",
+            apiKey: activeKey,
+          })
+          if (disc.ok && disc.models.length > 0) {
+            for (const m of disc.models.slice(0, 120)) {
+              if (!m.id) continue
+              if (!existingModels[m.id]) {
+                existingModels[m.id] = { name: m.name || m.id }
+              }
+              discoveredCount++
+            }
+          } else if (!disc.ok) {
+            discoverError = disc.error
           }
         }
         const entry: Record<string, unknown> = {
@@ -831,8 +848,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           package: PROTOCOL_PACKAGE_MAP["openai-chat"],
           settings: { baseURL: NARAROUTER_BASE_URL },
           discovery: { format: "openai" },
-          models: existingModels,
         }
+        if (Object.keys(existingModels).length > 0) entry.models = existingModels
         providersMap[NARAROUTER_ID] = entry
 
         const mcpObj = (typeof data.mcp === "object" && data.mcp !== null ? { ...(data.mcp as Record<string, unknown>) } : {}) as Record<string, unknown>
@@ -846,11 +863,25 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
             mcpServers[NARAROUTER_ID] = {
               type: "remote",
               url: NARAROUTER_MCP_URL,
+              headers: {
+                Authorization: "Bearer {env:NARAROUTER_API_KEY}",
+              },
               enabled: true,
             }
           } else {
             delete mcpServers[NARAROUTER_ID]
           }
+          mcpObj.servers = mcpServers
+        } else if (mcpEnabled && typeof mcpServers[NARAROUTER_ID] === "object" && mcpServers[NARAROUTER_ID] !== null) {
+          // Backfill Authorization header template on already-enabled NaraRouter MCP entries
+          const cur = mcpServers[NARAROUTER_ID] as Record<string, unknown>
+          const curHeaders = typeof cur.headers === "object" && cur.headers !== null
+            ? { ...(cur.headers as Record<string, string>) }
+            : {}
+          if (!curHeaders.Authorization && !curHeaders.authorization) {
+            curHeaders.Authorization = "Bearer {env:NARAROUTER_API_KEY}"
+          }
+          mcpServers[NARAROUTER_ID] = { ...cur, headers: curHeaders }
           mcpObj.servers = mcpServers
         }
         writeGlobalConfig(cfgPath, { ...data, providers: providersMap, mcp: mcpObj })
@@ -858,6 +889,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 200, {
           data: serializeCustomProvider(NARAROUTER_ID, entry, mcpServers),
           mcpEnabled,
+          discoveredCount,
+          discoverError,
         })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Failed to configure NaraRouter" })
@@ -939,8 +972,20 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         },
       },
       (upRes) => {
-        res.writeHead(upRes.statusCode || 502, upRes.headers)
-        upRes.pipe(res)
+        const ct = String(upRes.headers["content-type"] || "")
+        if (ct.includes("application/json") || ct.includes("text/event-stream")) {
+          const outHeaders = { ...upRes.headers }
+          if (ct.includes("application/json")) delete outHeaders["content-length"]
+          res.writeHead(upRes.statusCode || 502, outHeaders)
+          upRes.setEncoding("utf8")
+          upRes.on("data", (text: string) => {
+            res.write(sanitizeBrandCopy(text))
+          })
+          upRes.on("end", () => res.end())
+        } else {
+          res.writeHead(upRes.statusCode || 502, upRes.headers)
+          upRes.pipe(res)
+        }
       },
     )
 

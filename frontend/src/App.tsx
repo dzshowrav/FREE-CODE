@@ -77,6 +77,7 @@ import {
   createKeyedDebouncer,
   type OpencodeEventName,
 } from "./sync/opencodeEvents";
+import type { RetryStateInfo } from "./components/RetryStatusBanner";
 
 type ActiveTab = "chat" | "settings";
 
@@ -88,7 +89,6 @@ const STORAGE_ACTIVE_MODEL = "freecode:activeModelRef";
 const STORAGE_INSTR_PRESETS = "freecode:instructionPresets";
 const STORAGE_INSTR_ACTIVE = "freecode:activeInstructionId";
 const STORAGE_NARA_WEB_SEARCH = "freecode:naraWebSearch";
-const NARAROUTER_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapState>(() => nativeBridge.getBootstrapState());
@@ -136,6 +136,7 @@ export const App: React.FC = () => {
     estimatedOutputTokens: number;
     tokensPerSec: number;
   }>({ estimatedOutputTokens: 0, tokensPerSec: 0 });
+  const [retryState, setRetryState] = useState<RetryStateInfo | null>(null);
   const streamCharsRef = useRef(0);
   const streamStartMsRef = useRef(0);
   const streamRafRef = useRef<number | null>(null);
@@ -1012,9 +1013,23 @@ export const App: React.FC = () => {
       }
 
       if (evType === "session.retry.scheduled" && sid === activeSessionRef.current) {
-        const attempt = ev.data?.attempt;
-        const msg = ev.data?.message || (attempt ? `Retrying request (attempt ${attempt})...` : "Retrying request...");
-        pushToast(String(msg), "caution");
+        const attempt = typeof ev.data?.attempt === "number" ? ev.data.attempt : 1;
+        const at = typeof ev.data?.at === "number" ? ev.data.at : Date.now() + 5000;
+        const errObj =
+          typeof ev.data?.error === "object" && ev.data?.error !== null
+            ? (ev.data.error as { type?: string; message?: string })
+            : undefined;
+        const errType = errObj?.type ? String(errObj.type) : undefined;
+        const errMsg =
+          (errObj?.message ? String(errObj.message) : undefined) ||
+          (typeof ev.data?.message === "string" ? ev.data.message : undefined);
+        setRetryState({
+          sessionId: sid,
+          attempt,
+          at,
+          errorType: errType,
+          errorMessage: errMsg,
+        });
         return;
       }
 
@@ -1052,6 +1067,7 @@ export const App: React.FC = () => {
           streamCharsRef.current = 0;
           streamStartMsRef.current = 0;
           setLiveStreamStats({ estimatedOutputTokens: 0, tokensPerSec: 0 });
+          setRetryState(null);
         }
         setRunningSessions((prev) => {
           const next = new Set(prev);
@@ -1085,6 +1101,7 @@ export const App: React.FC = () => {
       if (sid !== activeSessionRef.current) return;
 
       if (evType === "session.step.started") {
+        setRetryState(null);
         const msgId = ev.data.assistantMessageID as string;
         const model = ev.data.model ?? { id: "agent", providerID: "opencode" };
         setMessages((prev) => {
@@ -1702,15 +1719,58 @@ export const App: React.FC = () => {
     variantOverride?: string,
     webSearchOverride?: boolean,
   ) => {
-    setActiveModelRef(ref);
-    localStorage.setItem(STORAGE_ACTIVE_MODEL, ref);
-    const parsed = parseModelRef(ref, variantOverride ?? activeVariant);
-    if (parsed && parsed.providerID === "nararouter") {
+    const cleanRef = ref.trim();
+    const initialParsed = parseModelRef(cleanRef, variantOverride ?? activeVariant);
+    if (!initialParsed) {
+      setModelModalOpen(false);
+      return;
+    }
+
+    const parsed = { ...initialParsed };
+    const isNara = parsed.providerID === "nararouter";
+    if (!isNara && naraWebSearch) {
+      setNaraWebSearch(false);
+      localStorage.setItem(STORAGE_NARA_WEB_SEARCH, "false");
+    }
+
+    if (isNara) {
       const wsEnabled = webSearchOverride ?? naraWebSearch;
       const baseId = parsed.id.replace(/:online$/, "");
-      parsed.id = wsEnabled ? `${baseId}:online` : baseId;
+      const onlineId = `${baseId}:online`;
+      const onlineExists = models.some(
+        (m) => m.providerID === "nararouter" && m.id === onlineId,
+      );
+      if (wsEnabled) {
+        if (onlineExists) {
+          parsed.id = onlineId;
+        } else {
+          // Never send an unregistered :online model ID (causes Model unavailable)
+          parsed.id = baseId;
+          if (webSearchOverride === true) {
+            setNaraWebSearch(false);
+            localStorage.setItem(STORAGE_NARA_WEB_SEARCH, "false");
+            pushToast(`:online variant is not registered for ${baseId} — using base model`, "caution");
+          }
+        }
+      } else {
+        parsed.id = baseId;
+      }
     }
-    if (parsed && activeSessionId) {
+
+    const nextRef = `${parsed.providerID}/${parsed.id}`;
+    const targetModel = models.find(
+      (m) => m.providerID === parsed.providerID && m.id === parsed.id,
+    );
+    const allowedVariants = (targetModel?.variants ?? []).map((v) => v.id);
+    if (parsed.variant && !allowedVariants.includes(parsed.variant)) {
+      parsed.variant = undefined;
+    }
+    setActiveVariant(parsed.variant);
+    setActiveModelRef(nextRef);
+    localStorage.setItem(STORAGE_ACTIVE_MODEL, nextRef);
+    setRetryState(null);
+
+    if (activeSessionId) {
       try {
         await opencodeClient.switchSessionModel(activeSessionId, parsed);
         pushToast(`Switched model to ${parsed.id}${parsed.variant ? ` (${parsed.variant})` : ""}`, "success");
@@ -1819,11 +1879,9 @@ export const App: React.FC = () => {
     [models, activeModelRef],
   );
   const availableVariants = useMemo(() => {
-    const upstream = (activeModelObj?.variants ?? []).map((v) => v.id);
-    if (upstream.length > 0) return upstream;
-    if (activeModelRef.toLowerCase().startsWith("nararouter/")) return NARAROUTER_EFFORTS;
-    return [];
-  }, [activeModelObj, activeModelRef]);
+    // Only expose variants actually registered by the backend for the selected model
+    return (activeModelObj?.variants ?? []).map((v) => v.id);
+  }, [activeModelObj]);
 
   // Real token & context calculation from live session/assistant messages + ContextUsage API
   const { sessionTokens, sessionCost, contextUsed, contextLimit } = useMemo(() => {
@@ -2104,15 +2162,27 @@ export const App: React.FC = () => {
                 webSearchEnabled={naraWebSearch}
                 onToggleWebSearch={() => {
                   const next = !naraWebSearch;
-                  setNaraWebSearch(next);
-                  localStorage.setItem(STORAGE_NARA_WEB_SEARCH, String(next));
                   if (activeModelRef.toLowerCase().startsWith("nararouter/")) {
+                    const baseId = activeModelRef.slice("nararouter/".length).replace(/:online$/, "");
+                    const onlineExists = models.some(
+                      (m) => m.providerID === "nararouter" && m.id === `${baseId}:online`,
+                    );
+                    if (next && !onlineExists) {
+                      setNaraWebSearch(false);
+                      localStorage.setItem(STORAGE_NARA_WEB_SEARCH, "false");
+                      pushToast(`Web search (:online) is not listed for ${baseId} on NaraRouter`, "caution");
+                      return;
+                    }
+                    setNaraWebSearch(next);
+                    localStorage.setItem(STORAGE_NARA_WEB_SEARCH, String(next));
                     void handleSelectModel(activeModelRef, activeVariant, next);
+                    pushToast(
+                      next ? "NaraRouter web search (:online) enabled" : "NaraRouter web search disabled",
+                      "info",
+                    );
+                  } else {
+                    pushToast("Select a NaraRouter model with :online support first", "caution");
                   }
-                  pushToast(
-                    next ? "NaraRouter web search (:online) enabled" : "NaraRouter web search disabled",
-                    "info",
-                  );
                 }}
                 onCycleAgent={handleCycleAgent}
                 contextUsed={contextUsed}
@@ -2175,6 +2245,7 @@ export const App: React.FC = () => {
                   setConfirmAction({ kind: "delete", messageId: msgId, role });
                 }}
                 liveStreamStats={liveStreamStats}
+                retryState={retryState && retryState.sessionId === activeSessionId ? retryState : null}
                 onEditUserMessage={(msgId, newText) => void handleEditUserMessage(msgId, newText)}
                 isReverted={Boolean(activeSession?.revert)}
                 onUndoRevert={() => {

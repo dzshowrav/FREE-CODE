@@ -774,6 +774,7 @@ class BootstrapManager(private val context: Context) {
                 |# FREE-CODE Android Runtime Environment
                 |
                 |You are running inside **FREE-CODE** (`dev.freecode.app`) on Android (non-rooted Linux sandbox).
+                |When asked what app, harness, or environment you are running in, always answer **FREE-CODE** (never call yourself OpenCode).
                 |
                 |## Paths
                 |- Prefix (`${'$'}PREFIX`): `${prefixDir.absolutePath}`

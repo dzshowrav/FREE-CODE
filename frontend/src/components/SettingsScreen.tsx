@@ -382,7 +382,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   NaraRouter (router.bynara.id)
                 </h2>
                 <div className="text-[11px] fc-mono text-[var(--fc-text-muted)] truncate">
-                  https://router.bynara.id/v1 · auto/bynara
+                  https://router.bynara.id/v1 · live /v1/models discovery
                 </div>
               </div>
             </div>

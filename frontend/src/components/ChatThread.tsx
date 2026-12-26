@@ -31,6 +31,7 @@ import type {
 } from "../types/opencode";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { LiveThinkingCard } from "./LiveThinkingCard";
+import { RetryStatusBanner, type RetryStateInfo } from "./RetryStatusBanner";
 import { SlashCommandSheet, type BuiltinSlashCommand } from "./SlashCommandSheet";
 import { TaskChecklistBar } from "./TaskChecklistBar";
 import { ToolCallCard } from "./ToolCallCard";
@@ -76,6 +77,7 @@ interface ChatThreadProps {
   onDeleteMessage?: (messageId: string, role: "user" | "assistant") => void;
   onEditUserMessage?: (messageId: string, newText: string) => void;
   liveStreamStats?: { estimatedOutputTokens: number; tokensPerSec: number };
+  retryState?: RetryStateInfo | null;
   isReverted?: boolean;
   onUndoRevert?: () => void;
   externalDraftInsert?: string;
@@ -119,6 +121,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onDeleteMessage,
   onEditUserMessage,
   liveStreamStats,
+  retryState,
   isReverted,
   onUndoRevert,
   externalDraftInsert,
@@ -741,6 +744,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
               return null;
             })}
+
+            {retryState && (
+              <RetryStatusBanner
+                retry={retryState}
+                onStop={onInterrupt}
+                onSwitchModel={onOpenModelPicker}
+              />
+            )}
 
             {running &&
               (messages.length === 0 || messages[messages.length - 1]?.type !== "assistant") && (

@@ -470,8 +470,10 @@ class OpencodeAgentService : Service() {
     }
 
     private fun extractProcessPid(proc: Process): Long? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { return proc.pid() }
+        runCatching {
+            val pidMethod = proc.javaClass.getMethod("pid")
+            val result = pidMethod.invoke(proc)
+            if (result is Number) return result.toLong()
         }
         return runCatching {
             val field = proc.javaClass.getDeclaredField("pid")

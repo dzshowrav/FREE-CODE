@@ -85,9 +85,8 @@ export const CustomProviderDrawer: React.FC<CustomProviderDrawerProps> = ({
     setDisplayName("NaraRouter");
     setProtocol("openai-chat");
     setBaseURL("https://router.bynara.id/v1");
-    setModelIds((prev) => (prev.includes("auto/bynara") ? prev : ["auto/bynara", ...prev]));
     setTestResult(null);
-    onToast("Loaded NaraRouter preset (paste sk-nry-... key)", "info");
+    onToast("Loaded NaraRouter preset (paste key & tap Discover Models)", "info");
   };
 
   const buildHeadersRecord = (): Record<string, string> => {
@@ -427,7 +426,7 @@ export const CustomProviderDrawer: React.FC<CustomProviderDrawerProps> = ({
                   handleAddManualModel();
                 }
               }}
-              placeholder="Add model ID (e.g. auto/bynara)"
+              placeholder="Add model ID (or tap Discover)"
               aria-label="Manual model ID"
               className="fc-focus-ring flex-1 min-h-[40px] px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono"
             />

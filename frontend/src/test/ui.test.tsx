@@ -14,6 +14,7 @@ import { FormPromptDialog } from "../components/FormPromptDialog";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
 import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
+import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { TerminalDrawer } from "../components/TerminalDrawer";
@@ -1547,5 +1548,56 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(buildSrc).toContain("PY_PTY_BRIDGE");
     expect(buildSrc).toContain("TIOCSCTTY");
     expect(buildSrc).toContain("TIOCSWINSZ");
+  });
+
+  it("supports Phase 2 RetryStatusBanner with reason, countdown, Stop & Switch model", () => {
+    const onStop = vi.fn();
+    const onSwitch = vi.fn();
+    const { container } = render(
+      <RetryStatusBanner
+        retry={{
+          sessionId: "ses_1",
+          attempt: 4,
+          at: Date.now() + 8000,
+          errorType: "rate_limit",
+          errorMessage: "Free usage limit reached (HTTP 429)",
+        }}
+        onStop={onStop}
+        onSwitchModel={onSwitch}
+      />,
+    );
+    expect(screen.getByText(/Retrying request · Attempt 4/i)).toBeInTheDocument();
+    expect(screen.getByText(/Free usage limit reached/i)).toBeInTheDocument();
+    expect(screen.getByText(/Next attempt in/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop retrying" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch model" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
+
+  it("enforces Phase 2 :online guard, real-only variants, MCP auth template & FREE-CODE rebrand", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "..");
+
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(extSrc).toContain("Bearer {env:NARAROUTER_API_KEY}");
+    expect(extSrc).not.toContain('NARAROUTER_DEFAULT_MODEL = "auto/bynara"');
+    expect(extSrc).toContain("sanitizeBrandCopy");
+
+    const buildSrc = fs.readFileSync(path.join(root, "opencode-runtime/build-server.mjs"), "utf8");
+    expect(buildSrc).toContain("running in FREE-CODE");
+
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    expect(appSrc).not.toContain("NARAROUTER_EFFORTS");
+    expect(appSrc).toContain("onlineExists");
+
+    const svcSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/service/OpencodeAgentService.kt"),
+      "utf8",
+    );
+    expect(svcSrc).toContain('getMethod("pid")');
+    expect(svcSrc).not.toContain("return proc.pid()");
   });
 });
