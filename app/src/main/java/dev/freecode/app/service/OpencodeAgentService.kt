@@ -444,9 +444,9 @@ class OpencodeAgentService : Service() {
                 val readerJob = launch(Dispatchers.IO) {
                     try {
                         BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                            var line: String?
-                            while (isActive && reader.readLine().also { line = it } != null) {
-                                appendSanitizedLog(line!!)
+                            while (isActive) {
+                                val line = reader.readLine() ?: break
+                                appendSanitizedLog(line)
                             }
                         }
                     } catch (_: java.io.InterruptedIOException) {
