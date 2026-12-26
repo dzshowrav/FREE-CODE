@@ -146,6 +146,33 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
+    fun getPackageManagerStatus(): String {
+        return runCatching {
+            bootstrapManager.getPackageManagerHealth().toJson().toString()
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ready", false)
+                put("detail", err.message ?: "Unable to inspect package manager")
+            }.toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun repairPackageManager(): String {
+        return runCatching {
+            val health = bootstrapManager.ensurePackageManagerReady()
+            val json = health.toJson()
+            onEmitWebEvent("freecode:pm-status", json)
+            json.toString()
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ready", false)
+                put("detail", err.message ?: "Package manager repair failed")
+            }.toString()
+        }
+    }
+
+    @JavascriptInterface
     fun setWakeLockEnabled(enabled: Boolean) {
         serviceProvider()?.setWakeLockEnabled(enabled)
     }

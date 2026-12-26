@@ -38,6 +38,8 @@ interface NativeInterface {
   getTerminalPreferences?(): string;
   getRuntimeDiagnostics?(): string;
   getLastCrashReport?(): string;
+  getPackageManagerStatus?(): string;
+  repairPackageManager?(): string;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -337,5 +339,59 @@ export const nativeBridge = {
 
   installCppToolchain(): void {
     getNative()?.installCppToolchain?.();
+  },
+
+  getPackageManagerStatus(): {
+    ready: boolean;
+    arch: string;
+    aptConfOk: boolean;
+    sourcesListOk: boolean;
+    statusDbOk: boolean;
+    pkgWrapperOk: boolean;
+    dpkgPatchedCount: number;
+    dpkgTotalCount: number;
+    trustedKeyring: boolean;
+    detail: string;
+  } | null {
+    const raw = getNative()?.getPackageManagerStatus?.();
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as {
+        ready: boolean;
+        arch: string;
+        aptConfOk: boolean;
+        sourcesListOk: boolean;
+        statusDbOk: boolean;
+        pkgWrapperOk: boolean;
+        dpkgPatchedCount: number;
+        dpkgTotalCount: number;
+        trustedKeyring: boolean;
+        detail: string;
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  repairPackageManager(): {
+    ready: boolean;
+    arch?: string;
+    dpkgPatchedCount?: number;
+    dpkgTotalCount?: number;
+    detail: string;
+  } | null {
+    const raw = getNative()?.repairPackageManager?.();
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as {
+        ready: boolean;
+        arch?: string;
+        dpkgPatchedCount?: number;
+        dpkgTotalCount?: number;
+        detail: string;
+      };
+    } catch {
+      return null;
+    }
   },
 };

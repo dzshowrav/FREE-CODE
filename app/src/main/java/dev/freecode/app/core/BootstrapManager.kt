@@ -110,6 +110,16 @@ class BootstrapManager(private val context: Context) {
     fun ensureRuntimeEnvironmentGuide(): File =
         ensureRuntimeEnvironmentGuide(prefixDir, homeDir, workspaceDir)
 
+    fun getPackageManagerHealth(): PackageManagerHealth {
+        val dataDir = File(context.applicationInfo.dataDir)
+        return getPackageManagerHealth(prefixDir, dataDir, detectTermuxArch())
+    }
+
+    fun ensurePackageManagerReady(): PackageManagerHealth {
+        val dataDir = File(context.applicationInfo.dataDir)
+        return ensurePackageManagerReady(prefixDir, homeDir, dataDir, detectTermuxArch())
+    }
+
     /**
      * Installs optional C/C++ build toolchain (`clang`, `make`, and `pkg-config`)
      * on demand so default first-run bootstrap stays lightweight (~300 MB smaller).
@@ -189,6 +199,7 @@ class BootstrapManager(private val context: Context) {
             installOpencodeRuntime()
             ensureNpmCliInstalled()
             patchShebangsInPrefix(prefixDir)
+            ensurePackageManagerReady()
             verifyNodeExecutable()
             setupStorageSymlinks()
             ensureRuntimeEnvironmentGuide()
@@ -751,6 +762,518 @@ class BootstrapManager(private val context: Context) {
             "https://mirror.accum.se/mirror/termux.dev/termux-main",
             "https://grimler.se/termux/termux-main"
         )
+        private val DPKG_BINARIES = listOf(
+            "dpkg", "dpkg-deb", "dpkg-query", "dpkg-divert", "dpkg-split", "dpkg-trigger"
+        )
+        private const val OLD_DPKG_CFG_STR = "/data/data/com.termux/files/usr/etc/dpkg\u0000"
+        private const val TERMUX_PREFIX_STR = "/data/data/com.termux/files/usr"
+        private const val TERMUX_HOME_STR = "/data/data/com.termux/files/home"
+
+        data class PackageManagerHealth(
+            val ready: Boolean,
+            val arch: String,
+            val aptConfOk: Boolean,
+            val sourcesListOk: Boolean,
+            val statusDbOk: Boolean,
+            val pkgWrapperOk: Boolean,
+            val dpkgPatchedCount: Int,
+            val dpkgTotalCount: Int,
+            val trustedKeyring: Boolean,
+            val detail: String,
+        ) {
+            fun toJson(): org.json.JSONObject = org.json.JSONObject().apply {
+                put("ready", ready)
+                put("arch", arch)
+                put("aptConfOk", aptConfOk)
+                put("sourcesListOk", sourcesListOk)
+                put("statusDbOk", statusDbOk)
+                put("pkgWrapperOk", pkgWrapperOk)
+                put("dpkgPatchedCount", dpkgPatchedCount)
+                put("dpkgTotalCount", dpkgTotalCount)
+                put("trustedKeyring", trustedKeyring)
+                put("detail", detail)
+            }
+        }
+
+        fun buildAptConfigText(prefixDir: File, arch: String): String {
+            val p = prefixDir.absolutePath
+            return """
+                |Dir "/";
+                |Dir::State "$p/var/lib/apt/";
+                |Dir::State::lists "$p/var/lib/apt/lists/";
+                |Dir::State::status "$p/var/lib/dpkg/status";
+                |Dir::Cache "$p/var/cache/apt/";
+                |Dir::Cache::archives "$p/var/cache/apt/archives/";
+                |Dir::Etc::main "$p/etc/apt/apt.conf-local";
+                |Dir::Etc::parts "$p/etc/apt/apt.conf.d/";
+                |Dir::Etc::sourcelist "$p/etc/apt/sources.list";
+                |Dir::Etc::sourceparts "$p/etc/apt/sources.list.d/";
+                |Dir::Bin::methods "$p/lib/apt/methods";
+                |Dir::Bin::dpkg "$p/bin/dpkg";
+                |Dir::Log "$p/var/log/apt/";
+                |DPkg::Path "$p/bin:/system/bin:/system/xbin";
+                |APT::Architecture "$arch";
+                |APT::Architectures { "$arch"; };
+                |Acquire::https::CaInfo "$p/etc/tls/cert.pem";
+                |Acquire::http::Timeout "30";
+                |Acquire::https::Timeout "30";
+                |Acquire::Retries "3";
+                |""".trimMargin() + "\n"
+        }
+
+        fun buildSourcesListLine(prefixDir: File, mirrorUrl: String = TERMUX_MIRRORS.first()): Pair<String, Boolean> {
+            val keyringCandidates = listOf(
+                File(prefixDir, "etc/apt/trusted.gpg.d/termux-keyring.gpg"),
+                File(prefixDir, "etc/apt/trusted.gpg.d/termux.gpg"),
+                File(prefixDir, "share/keyrings/termux-archive-keyring.gpg"),
+            )
+            val keyring = keyringCandidates.firstOrNull { it.exists() && it.length() > 0L }
+            val cleanMirror = mirrorUrl.trimEnd('/')
+            return if (keyring != null) {
+                "deb [signed-by=${keyring.absolutePath}] $cleanMirror/ stable main\n" to true
+            } else {
+                "deb [trusted=yes] $cleanMirror/ stable main\n" to false
+            }
+        }
+
+        fun patchBinaryPrefixAtomic(file: File, oldBytes: ByteArray, newBytes: ByteArray): Boolean {
+            if (!file.exists() || !file.isFile) return false
+            if (newBytes.size != oldBytes.size) return false
+            val data = runCatching { file.readBytes() }.getOrNull() ?: return false
+            var matchCount = 0
+            val out = data.copyOf()
+            var i = 0
+            while (i <= out.size - oldBytes.size) {
+                var matched = true
+                for (j in oldBytes.indices) {
+                    if (out[i + j] != oldBytes[j]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) {
+                    System.arraycopy(newBytes, 0, out, i, newBytes.size)
+                    matchCount++
+                    i += oldBytes.size
+                } else {
+                    i++
+                }
+            }
+            if (matchCount == 0) return true // Already patched / clean
+            val backup = File(file.parentFile, "${file.name}.freecode-orig")
+            if (!backup.exists()) {
+                runCatching { file.copyTo(backup, overwrite = false) }
+            }
+            val tmp = File(file.parentFile, "${file.name}.fc-tmp")
+            return runCatching {
+                tmp.writeBytes(out)
+                runCatching { Os.chmod(tmp.absolutePath, 493) }
+                tmp.setExecutable(true, false)
+                if (!tmp.renameTo(file)) {
+                    out.inputStream().use { inp -> file.outputStream().use { inp.copyTo(it) } }
+                    tmp.delete()
+                }
+                runCatching { Os.chmod(file.absolutePath, 493) }
+                file.setExecutable(true, false)
+                true
+            }.getOrDefault(false)
+        }
+
+        fun patchDpkgBinaries(prefixDir: File, dataDir: File): Pair<Int, Int> {
+            val oldBytes = OLD_DPKG_CFG_STR.toByteArray(Charsets.UTF_8)
+            val newCfgBase = "${dataDir.absolutePath}/f/etc/dpkg"
+            val newCfgBytes = newCfgBase.toByteArray(Charsets.UTF_8)
+            if (newCfgBytes.size >= oldBytes.size) return 0 to 0
+            val paddedNew = ByteArray(oldBytes.size)
+            System.arraycopy(newCfgBytes, 0, paddedNew, 0, newCfgBytes.size)
+            File(dataDir, "f/etc/dpkg/dpkg.cfg.d").mkdirs()
+
+            val binDir = File(prefixDir, "bin")
+            var total = 0
+            var patchedOk = 0
+            for (name in DPKG_BINARIES) {
+                val f = File(binDir, name)
+                if (!f.exists() || !f.isFile) continue
+                total++
+                if (patchBinaryPrefixAtomic(f, oldBytes, paddedNew)) patchedOk++
+            }
+            return patchedOk to total
+        }
+
+        fun rewriteSymlinksInDir(targetDir: File, prefixDir: File) {
+            if (!targetDir.exists()) return
+            val targetPrefix = prefixDir.absolutePath
+            targetDir.walkTopDown().forEach { f ->
+                runCatching {
+                    val linkTarget = Os.readlink(f.absolutePath)
+                    if (linkTarget.startsWith(TERMUX_PREFIX_STR)) {
+                        val updated = targetPrefix + linkTarget.removePrefix(TERMUX_PREFIX_STR)
+                        f.delete()
+                        Os.symlink(updated, f.absolutePath)
+                    }
+                }
+            }
+        }
+
+        fun rewritePrefixInTextScripts(targetDir: File, prefixDir: File, homeDir: File) {
+            if (!targetDir.exists()) return
+            val binDir = File(prefixDir, "bin")
+            val candidates = if (targetDir.isFile) sequenceOf(targetDir) else targetDir.walkTopDown().filter { it.isFile }
+            for (file in candidates) {
+                runCatching {
+                    if (file.length() == 0L || file.length() > 512_000L) return@runCatching
+                    val bytes = file.readBytes()
+                    // Skip ELF / binary files (contain NUL byte in first 256 bytes)
+                    val probeLen = bytes.size.coerceAtMost(256)
+                    for (k in 0 until probeLen) {
+                        if (bytes[k] == 0.toByte()) return@runCatching
+                    }
+                    val text = String(bytes, Charsets.UTF_8)
+                    var updated = text
+                    if (updated.contains(TERMUX_PREFIX_STR)) {
+                        updated = updated.replace(TERMUX_PREFIX_STR, prefixDir.absolutePath)
+                    }
+                    if (updated.contains(TERMUX_HOME_STR)) {
+                        updated = updated.replace(TERMUX_HOME_STR, homeDir.absolutePath)
+                    }
+                    if (updated.startsWith("#!/usr/bin/env ")) {
+                        val nl = updated.indexOf('\n')
+                        val first = if (nl == -1) updated else updated.substring(0, nl)
+                        val rest = if (nl == -1) "" else updated.substring(nl)
+                        val cmd = first.removePrefix("#!/usr/bin/env ").trim()
+                        val newFirst = if (cmd.startsWith("node")) {
+                            "#!${binDir.absolutePath}/node"
+                        } else {
+                            "#!${binDir.absolutePath}/env $cmd"
+                        }
+                        updated = newFirst + rest
+                    }
+                    if (updated != text) {
+                        file.writeText(updated, Charsets.UTF_8)
+                    }
+                }
+            }
+        }
+
+        fun ensureFreecodePkgTools(prefixDir: File, homeDir: File, dataDir: File): File {
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val shBin = File(binDir, "sh").let { if (it.exists()) it.absolutePath else "/system/bin/sh" }
+            val fcPkg = File(binDir, "freecode-pkg")
+            val pkgWrapper = File(binDir, "pkg")
+            val origPkg = File(binDir, "pkg.termux-orig")
+
+            if (pkgWrapper.exists() && !origPkg.exists()) {
+                runCatching {
+                    val txt = pkgWrapper.readText()
+                    if (!txt.contains("FREE-CODE relocating package manager")) {
+                        pkgWrapper.copyTo(origPkg, overwrite = false)
+                        rewritePrefixInTextScripts(origPkg, prefixDir, homeDir)
+                    }
+                }
+            }
+
+            val p = prefixDir.absolutePath
+            val h = homeDir.absolutePath
+            val d = dataDir.absolutePath
+            val script = """
+                |#!$shBin
+                |# FREE-CODE relocating package manager (safe Termux .deb installer)
+                |export PREFIX="$p"
+                |export HOME="$h"
+                |export TMPDIR="$p/tmp"
+                |export LD_LIBRARY_PATH="$p/lib"
+                |export PATH="$p/bin:/system/bin:/system/xbin"
+                |export APT_CONFIG="$p/etc/apt/apt.conf"
+                |export DPKG_ADMINDIR="$p/var/lib/dpkg"
+                |export SSL_CERT_FILE="$p/etc/tls/cert.pem"
+                |export CURL_CA_BUNDLE="$p/etc/tls/cert.pem"
+                |export GIT_EXEC_PATH="$p/libexec/git-core"
+                |export GIT_TEMPLATE_DIR="$p/share/git-core/templates"
+                |export GIT_SSL_CAINFO="$p/etc/tls/cert.pem"
+                |export GIT_CONFIG_NOSYSTEM=1
+                |export COMPOSER_HOME="$h/.composer"
+                |unset LD_PRELOAD
+                |mkdir -p "$p/tmp/stage" "$p/tmp/fc-pkg-cache" "$p/var/lib/dpkg/info" "$d/f/etc/dpkg/dpkg.cfg.d"
+                |[ -f "$p/var/lib/dpkg/status" ] || : > "$p/var/lib/dpkg/status"
+                |CMD="${'$'}1"
+                |shift || true
+                |
+                |relocate_deb() {
+                |  DEB_FILE="${'$'}1"
+                |  STAGE="$p/tmp/stage"
+                |  rm -rf "${'$'}STAGE"
+                |  mkdir -p "${'$'}STAGE"
+                |  if ! dpkg-deb -x "${'$'}DEB_FILE" "${'$'}STAGE"; then
+                |    echo "FREE-CODE: failed to extract ${'$'}DEB_FILE" >&2
+                |    rm -rf "${'$'}STAGE"
+                |    return 1
+                |  fi
+                |  PKG_NAME="${'$'}(dpkg-deb -f "${'$'}DEB_FILE" Package 2>/dev/null || basename "${'$'}DEB_FILE" .deb)"
+                |  case "${'$'}PKG_NAME" in
+                |    dpkg|apt)
+                |      echo "FREE-CODE: guarding core package ${'$'}PKG_NAME to preserve sandbox patches." >&2
+                |      rm -rf "${'$'}STAGE"
+                |      return 0
+                |      ;;
+                |  esac
+                |  if [ -d "${'$'}STAGE/data/data/com.termux/files/usr" ]; then
+                |    ROOT="${'$'}STAGE/data/data/com.termux/files/usr"
+                |  else
+                |    ROOT="${'$'}STAGE"
+                |  fi
+                |  # Record installed file list for clean removal
+                |  (cd "${'$'}ROOT" && find . -mindepth 1 | sed 's|^\./|/|') > "$p/var/lib/dpkg/info/${'$'}PKG_NAME.list" 2>/dev/null || true
+                |  # Rewrite absolute Termux symlinks & script prefixes inside stage before moving
+                |  find "${'$'}ROOT" -type l 2>/dev/null | while IFS= read -r LNK; do
+                |    TGT="${'$'}(readlink "${'$'}LNK" 2>/dev/null || true)"
+                |    case "${'$'}TGT" in
+                |      /data/data/com.termux/files/usr*)
+                |        NEW_TGT="$p${'$'}{TGT#/data/data/com.termux/files/usr}"
+                |        rm -f "${'$'}LNK"
+                |        ln -s "${'$'}NEW_TGT" "${'$'}LNK" 2>/dev/null || true
+                |        ;;
+                |    esac
+                |  done
+                |  find "${'$'}ROOT/bin" "${'$'}ROOT/libexec" "${'$'}ROOT/lib/apt/methods" -type f 2>/dev/null | while IFS= read -r BIN; do
+                |    chmod 0755 "${'$'}BIN" 2>/dev/null || true
+                |  done
+                |  # Copy relocated tree into $PREFIX
+                |  cp -af "${'$'}ROOT"/. "$p/" 2>/dev/null || cp -a "${'$'}ROOT"/* "$p/"
+                |  # Rewrite text script paths for newly installed files in bin/ & share/
+                |  grep -rlI "/data/data/com.termux/files/usr" "$p/bin" 2>/dev/null | while IFS= read -r TXT; do
+                |    case "${'$'}TXT" in
+                |      *.freecode-orig|*/dpkg|*/dpkg-deb|*/dpkg-query|*/dpkg-divert|*/dpkg-split|*/dpkg-trigger) ;;
+                |      *) sed -i 's|/data/data/com.termux/files/usr|'"$p"'|g' "${'$'}TXT" 2>/dev/null || true ;;
+                |    esac
+                |  done
+                |  # Merge control stanza into dpkg status DB cleanly
+                |  CTRL="${'$'}(dpkg-deb -f "${'$'}DEB_FILE" 2>/dev/null || true)"
+                |  if [ -n "${'$'}CTRL" ] && [ -n "${'$'}PKG_NAME" ]; then
+                |    if ! grep -q "^Package: ${'$'}PKG_NAME${'$'}" "$p/var/lib/dpkg/status" 2>/dev/null; then
+                |      printf '\n%s\nStatus: install ok installed\n' "${'$'}CTRL" >> "$p/var/lib/dpkg/status"
+                |    fi
+                |  fi
+                |  rm -rf "${'$'}STAGE"
+                |}
+                |
+                |case "${'$'}CMD" in
+                |  update)
+                |    exec apt-get update "${'$'}@"
+                |    ;;
+                |  search)
+                |    exec apt-cache search "${'$'}@"
+                |    ;;
+                |  list-installed|list)
+                |    awk '/^Package: /{pkg=${'$'}2} /^Status: install ok installed/{if(pkg) print pkg; pkg=""}' "$p/var/lib/dpkg/status" | sort -u
+                |    ;;
+                |  install|add)
+                |    PKGS=""
+                |    for A in "${'$'}@"; do
+                |      case "${'$'}A" in
+                |        -y|--yes|-q|--quiet) ;;
+                |        *) PKGS="${'$'}PKGS ${'$'}A" ;;
+                |      esac
+                |    done
+                |    if [ -z "${'$'}PKGS" ]; then
+                |      echo "Usage: pkg install [-y] <package...>" >&2
+                |      exit 1
+                |    fi
+                |    URIS="${'$'}(apt-get install --print-uris -y ${'$'}PKGS 2>/dev/null | sed -n "s/^'\([^']*\)'.*/\1/p")"
+                |    if [ -z "${'$'}URIS" ]; then
+                |      echo "FREE-CODE: no packages resolved — try 'pkg update' first." >&2
+                |      exit 1
+                |    fi
+                |    CACHE="$p/tmp/fc-pkg-cache"
+                |    rm -rf "${'$'}CACHE" && mkdir -p "${'$'}CACHE"
+                |    COUNT=0
+                |    for U in ${'$'}URIS; do
+                |      F="${'$'}CACHE/${'$'}(basename "${'$'}U")"
+                |      echo "Fetching ${'$'}(basename "${'$'}U")..."
+                |      if ! curl -fsSL --retry 2 "${'$'}U" -o "${'$'}F"; then
+                |        echo "FREE-CODE: download failed for ${'$'}U" >&2
+                |        exit 1
+                |      fi
+                |      relocate_deb "${'$'}F" || exit 1
+                |      rm -f "${'$'}F"
+                |      COUNT=$((COUNT + 1))
+                |    done
+                |    rm -rf "${'$'}CACHE"
+                |    echo "FREE-CODE: installed/updated ${'$'}COUNT package archive(s)."
+                |    ;;
+                |  remove|uninstall)
+                |    for P in "${'$'}@"; do
+                |      LIST="$p/var/lib/dpkg/info/${'$'}P.list"
+                |      if [ -f "${'$'}LIST" ]; then
+                |        while IFS= read -r REL; do
+                |          [ -n "${'$'}REL" ] || continue
+                |          case "${'$'}REL" in
+                |            /*) TARGET="$p${'$'}REL" ;;
+                |            *) continue ;;
+                |          esac
+                |          if [ -f "${'$'}TARGET" ] || [ -L "${'$'}TARGET" ]; then
+                |            rm -f "${'$'}TARGET"
+                |          fi
+                |        done < "${'$'}LIST"
+                |        rm -f "${'$'}LIST"
+                |      fi
+                |      awk -v drop="${'$'}P" 'BEGIN{RS="";ORS="\n\n"} ${'$'}0 !~ ("Package: " drop "\n")' "$p/var/lib/dpkg/status" > "$p/tmp/status.new" 2>/dev/null && mv "$p/tmp/status.new" "$p/var/lib/dpkg/status" || true
+                |      echo "FREE-CODE: removed ${'$'}P"
+                |    done
+                |    ;;
+                |  upgrade|up)
+                |    apt-get update && echo "Run 'pkg install <pkg>' to safely upgrade packages in sandbox."
+                |    ;;
+                |  *)
+                |    echo "FREE-CODE package manager: pkg {update|install|remove|search|list-installed}"
+                |    exit 1
+                |    ;;
+                |esac
+                |""".trimMargin() + "\n"
+
+            fcPkg.writeText(script, Charsets.UTF_8)
+            pkgWrapper.writeText(script, Charsets.UTF_8)
+            runCatching { Os.chmod(fcPkg.absolutePath, 493) }
+            runCatching { Os.chmod(pkgWrapper.absolutePath, 493) }
+            fcPkg.setExecutable(true, false)
+            pkgWrapper.setExecutable(true, false)
+            return fcPkg
+        }
+
+        fun getPackageManagerHealth(prefixDir: File, dataDir: File, arch: String): PackageManagerHealth {
+            val aptConf = File(prefixDir, "etc/apt/apt.conf")
+            val sourcesList = File(prefixDir, "etc/apt/sources.list")
+            val statusDb = File(prefixDir, "var/lib/dpkg/status")
+            val fcPkg = File(prefixDir, "bin/freecode-pkg")
+            val pkgBin = File(prefixDir, "bin/pkg")
+            val aptConfOk = aptConf.exists() && runCatching {
+                val txt = aptConf.readText()
+                txt.contains("Dir::Etc::sourcelist") &&
+                    txt.contains("Acquire::https::CaInfo") &&
+                    txt.contains("DPkg::Path")
+            }.getOrDefault(false)
+            val sourcesText = runCatching { if (sourcesList.exists()) sourcesList.readText() else "" }.getOrDefault("")
+            val sourcesListOk = sourcesText.contains("https://") && !sourcesText.contains("/data/data/com.termux")
+            val trustedKeyring = sourcesText.contains("signed-by=")
+            val statusDbOk = statusDb.exists()
+            val pkgWrapperOk = fcPkg.exists() && pkgBin.exists() && runCatching {
+                pkgBin.readText().contains("FREE-CODE relocating package manager")
+            }.getOrDefault(false)
+
+            val oldBytes = OLD_DPKG_CFG_STR.toByteArray(Charsets.UTF_8)
+            val binDir = File(prefixDir, "bin")
+            var dpkgTotal = 0
+            var dpkgPatched = 0
+            for (name in DPKG_BINARIES) {
+                val f = File(binDir, name)
+                if (!f.exists() || !f.isFile) continue
+                dpkgTotal++
+                val hasOld = runCatching {
+                    val b = f.readBytes()
+                    var found = false
+                    var i = 0
+                    while (i <= b.size - oldBytes.size) {
+                        var m = true
+                        for (j in oldBytes.indices) {
+                            if (b[i + j] != oldBytes[j]) { m = false; break }
+                        }
+                        if (m) { found = true; break }
+                        i++
+                    }
+                    found
+                }.getOrDefault(true)
+                if (!hasOld) dpkgPatched++
+            }
+            val cfgDirOk = File(dataDir, "f/etc/dpkg/dpkg.cfg.d").exists()
+            val ready = aptConfOk && sourcesListOk && statusDbOk && pkgWrapperOk && cfgDirOk && (dpkgTotal == 0 || dpkgPatched == dpkgTotal)
+            val detail = if (ready) {
+                "Ready ($arch · $dpkgPatched/$dpkgTotal dpkg binaries isolated)"
+            } else {
+                "Needs repair (apt=${if (aptConfOk) "ok" else "missing"}, pkg=${if (pkgWrapperOk) "ok" else "missing"}, dpkg=$dpkgPatched/$dpkgTotal)"
+            }
+            return PackageManagerHealth(
+                ready = ready,
+                arch = arch,
+                aptConfOk = aptConfOk,
+                sourcesListOk = sourcesListOk,
+                statusDbOk = statusDbOk,
+                pkgWrapperOk = pkgWrapperOk,
+                dpkgPatchedCount = dpkgPatched,
+                dpkgTotalCount = dpkgTotal,
+                trustedKeyring = trustedKeyring,
+                detail = detail,
+            )
+        }
+
+        fun ensurePackageManagerReady(
+            prefixDir: File,
+            homeDir: File,
+            dataDir: File,
+            arch: String = "aarch64",
+        ): PackageManagerHealth {
+            val requiredDirs = listOf(
+                "var/lib/apt/lists/partial",
+                "var/cache/apt/archives/partial",
+                "var/lib/dpkg/updates",
+                "var/lib/dpkg/info",
+                "etc/dpkg/dpkg.cfg.d",
+                "etc/apt/apt.conf.d",
+                "etc/apt/preferences.d",
+                "etc/apt/sources.list.d",
+                "var/log/apt",
+                "tmp/stage",
+            )
+            for (rel in requiredDirs) {
+                File(prefixDir, rel).mkdirs()
+            }
+            File(dataDir, "f/etc/dpkg/dpkg.cfg.d").mkdirs()
+            File(homeDir, ".composer").mkdirs()
+
+            // Create empty dpkg status ONLY when absent (never wipe installed package records!)
+            val statusDb = File(prefixDir, "var/lib/dpkg/status")
+            if (!statusDb.exists()) {
+                statusDb.writeText("")
+            }
+
+            // Write exact apt.conf & ensure apt.conf-local exists
+            val aptConf = File(prefixDir, "etc/apt/apt.conf")
+            aptConf.writeText(buildAptConfigText(prefixDir, arch), Charsets.UTF_8)
+            val aptConfLocal = File(prefixDir, "etc/apt/apt.conf-local")
+            if (!aptConfLocal.exists()) aptConfLocal.writeText("")
+
+            // Write sources.list only if missing or pointing to com.termux
+            val sourcesList = File(prefixDir, "etc/apt/sources.list")
+            val shouldWriteSources = !sourcesList.exists() || runCatching {
+                val txt = sourcesList.readText()
+                txt.isBlank() || txt.contains("/data/data/com.termux")
+            }.getOrDefault(true)
+            if (shouldWriteSources) {
+                val (line, _) = buildSourcesListLine(prefixDir)
+                sourcesList.writeText(line, Charsets.UTF_8)
+            }
+
+            // Ensure apt methods stay executable
+            val methodsDir = File(prefixDir, "lib/apt/methods")
+            methodsDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    runCatching { Os.chmod(f.absolutePath, 493) }
+                    f.setExecutable(true, false)
+                }
+            }
+
+            // Atomically binary-patch dpkg* cfg.d path (idempotent, ETXTBSY-safe)
+            patchDpkgBinaries(prefixDir, dataDir)
+
+            // Provision relocating freecode-pkg & smart pkg wrapper
+            ensureFreecodePkgTools(prefixDir, homeDir, dataDir)
+
+            // Rewrite any remaining Termux refs inside $PREFIX/bin/pkg helper scripts (non-binary)
+            val pkgOrig = File(prefixDir, "bin/pkg.termux-orig")
+            if (pkgOrig.exists()) {
+                rewritePrefixInTextScripts(pkgOrig, prefixDir, homeDir)
+            }
+
+            return getPackageManagerHealth(prefixDir, dataDir, arch)
+        }
 
         fun ensureRuntimeEnvironmentGuide(prefixDir: File, homeDir: File, workspaceDir: File): File {
             val cfgDir = File(homeDir, ".config/opencode").apply { mkdirs() }
@@ -782,6 +1305,7 @@ class BootstrapManager(private val context: Context) {
                 |- Default workspace: `${workspaceDir.absolutePath}`
                 |- Shared device storage: `/storage/emulated/0` (also symlinked at `${homeDir.absolutePath}/storage`)
                 |- Shell wrapper: `${prefixDir.absolutePath}/bin/freecode-shell` (avoid `bash -l`)
+                |- Package manager: `pkg` / `freecode-pkg` (`update`, `install`, `remove`, `search`, `list-installed`) — safely relocates Termux `.deb` packages into `${'$'}PREFIX` with symlink/shebang rewrite & `dpkg` DB tracking.
                 |
                 |## Currently Detected Tools
                 |$toolLines
@@ -851,6 +1375,18 @@ class BootstrapManager(private val context: Context) {
             // Also pass sanitized npm/node globals config so global npm installs work cleanly inside $PREFIX
             env["npm_config_prefix"] = prefixDir.absolutePath
             env["npm_config_cache"] = File(homeDir, ".npm").apply { mkdirs() }.absolutePath
+            // Package manager & child toolchain sandbox env (never set LD_PRELOAD=libtermux-exec.so)
+            env.remove("LD_PRELOAD")
+            val aptConf = File(prefixDir, "etc/apt/apt.conf")
+            env["APT_CONFIG"] = aptConf.absolutePath
+            env["DPKG_ADMINDIR"] = File(prefixDir, "var/lib/dpkg").absolutePath
+            env["GIT_EXEC_PATH"] = File(prefixDir, "libexec/git-core").absolutePath
+            env["GIT_TEMPLATE_DIR"] = File(prefixDir, "share/git-core/templates").absolutePath
+            if (certPem.exists()) {
+                env["GIT_SSL_CAINFO"] = certPem.absolutePath
+            }
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+            env["COMPOSER_HOME"] = File(homeDir, ".composer").apply { mkdirs() }.absolutePath
             val rcFile = File(prefixDir, "etc/freecode.bashrc")
             val fcShell = File(prefixDir, "bin/freecode-shell")
             val terminfoDir = File(prefixDir, "share/terminfo")
@@ -892,6 +1428,17 @@ class BootstrapManager(private val context: Context) {
                 |export OPENSSL_ENGINES="${prefixDir.absolutePath}/lib/engines-3"
                 |export TERMINFO="${prefixDir.absolutePath}/share/terminfo"
                 |export TERMINFO_DIRS="${prefixDir.absolutePath}/share/terminfo:${prefixDir.absolutePath}/etc/terminfo:/system/etc/terminfo"
+                |export APT_CONFIG="${prefixDir.absolutePath}/etc/apt/apt.conf"
+                |export DPKG_ADMINDIR="${prefixDir.absolutePath}/var/lib/dpkg"
+                |export SSL_CERT_FILE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export CURL_CA_BUNDLE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export NODE_EXTRA_CA_CERTS="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export GIT_EXEC_PATH="${prefixDir.absolutePath}/libexec/git-core"
+                |export GIT_TEMPLATE_DIR="${prefixDir.absolutePath}/share/git-core/templates"
+                |export GIT_SSL_CAINFO="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export GIT_CONFIG_NOSYSTEM=1
+                |export COMPOSER_HOME="${homeDir.absolutePath}/.composer"
+                |unset LD_PRELOAD
                 |export TERM="${'$'}{TERM:-xterm-256color}"
                 |case "${'$'}-" in
                 |  *i*) stty onlcr 2>/dev/null || true ;;
@@ -927,6 +1474,18 @@ class BootstrapManager(private val context: Context) {
                 |export TERM="${'$'}{TERM:-xterm-256color}"
                 |export TERMINFO="${prefixDir.absolutePath}/share/terminfo"
                 |export TERMINFO_DIRS="${prefixDir.absolutePath}/share/terminfo:${prefixDir.absolutePath}/etc/terminfo:/system/etc/terminfo"
+                |export APT_CONFIG="${prefixDir.absolutePath}/etc/apt/apt.conf"
+                |export DPKG_ADMINDIR="${prefixDir.absolutePath}/var/lib/dpkg"
+                |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
+                |export SSL_CERT_FILE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export CURL_CA_BUNDLE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export NODE_EXTRA_CA_CERTS="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export GIT_EXEC_PATH="${prefixDir.absolutePath}/libexec/git-core"
+                |export GIT_TEMPLATE_DIR="${prefixDir.absolutePath}/share/git-core/templates"
+                |export GIT_SSL_CAINFO="${prefixDir.absolutePath}/etc/tls/cert.pem"
+                |export GIT_CONFIG_NOSYSTEM=1
+                |export COMPOSER_HOME="${homeDir.absolutePath}/.composer"
+                |unset LD_PRELOAD
                 |export ENV="${rcFile.absolutePath}"
                 |export BASH_ENV="${rcFile.absolutePath}"
                 |if [ "${bashBin.name}" = "bash" ]; then

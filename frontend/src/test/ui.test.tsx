@@ -2038,4 +2038,60 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("Kill process")).toBeInTheDocument();
     expect(screen.getByText("Keep screen on")).toBeInTheDocument();
   });
+
+  it("exposes live Package Manager Health & Repair UI synced with next6.md fixes", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const bmSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/core/BootstrapManager.kt"),
+      "utf8",
+    );
+    expect(bmSrc).toContain("ensurePackageManagerReady");
+    expect(bmSrc).toContain("patchDpkgBinaries");
+    expect(bmSrc).toContain("ensureFreecodePkgTools");
+    expect(bmSrc).toContain("unset LD_PRELOAD");
+
+    const bridgeSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/bridge/FreeCodeBridge.kt"),
+      "utf8",
+    );
+    expect(bridgeSrc).toContain("getPackageManagerStatus");
+    expect(bridgeSrc).toContain("repairPackageManager");
+
+    const { container } = render(
+      <SettingsScreen
+        theme="light"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{ status: "running", label: "Running", detail: "OK", port: 4096, wakeLockHeld: false }}
+        storageStatus={{
+          granted: true,
+          sdkInt: 33,
+          sharedPath: "/storage/emulated/0",
+          workspaceDir: "/workspace",
+          homeStoragePath: "/home/storage",
+          homeDir: "/home",
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        onSyncMetadata={vi.fn()}
+        providers={[]}
+        integrations={[]}
+        savedProviders={[]}
+        models={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        onSaveProviderKey={vi.fn()}
+        onDeleteProviderKey={vi.fn()}
+        logs={[]}
+        onBackToChat={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Package Manager (pkg / apt / dpkg)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Repair Package Manager" })).toBeInTheDocument();
+    assertZeroNativeStockChrome(container);
+  });
 });

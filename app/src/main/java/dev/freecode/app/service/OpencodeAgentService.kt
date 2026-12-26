@@ -395,6 +395,7 @@ class OpencodeAgentService : Service() {
             val nodeBin = File(prefix, "bin/node")
             val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
             BootstrapManager.patchShebangsInPrefix(prefix)
+            runCatching { bootstrapManager.ensurePackageManagerReady() }
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
 
             val fcShell = BootstrapManager.ensureFreecodeShell(prefix, home)

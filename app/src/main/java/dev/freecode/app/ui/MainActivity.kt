@@ -313,6 +313,16 @@ class MainActivity : AppCompatActivity() {
         if (bootstrapManager.isBootstrapped()) {
             bootstrapManager.setupStorageSymlinks()
             runCatching { bootstrapManager.ensureRuntimeEnvironmentGuide() }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val health = runCatching { bootstrapManager.ensurePackageManagerReady() }.getOrNull()
+                if (health != null) {
+                    runOnUiThread {
+                        if (this@MainActivity::webView.isInitialized) {
+                            dispatchWebEvent("freecode:pm-status", health.toJson())
+                        }
+                    }
+                }
+            }
             startAndBindAgentService()
         } else {
             bindService(Intent(this, OpencodeAgentService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)

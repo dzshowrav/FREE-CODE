@@ -111,6 +111,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [savingKey, setSavingKey] = useState(false);
   const [logsOpen, setLogsOpen] = useState(serviceStatus.status === "error");
   const [crashOpen, setCrashOpen] = useState(false);
+  const [pmStatus, setPmStatus] = useState(() => nativeBridge.getPackageManagerStatus());
+  const [pmRepairing, setPmRepairing] = useState(false);
+
+  useEffect(() => {
+    const onPm = (e: Event) => {
+      const detail = (e as CustomEvent<ReturnType<typeof nativeBridge.getPackageManagerStatus>>).detail;
+      if (detail) setPmStatus(detail);
+    };
+    window.addEventListener("freecode:pm-status", onPm);
+    return () => window.removeEventListener("freecode:pm-status", onPm);
+  }, []);
   const [naraKeyInput, setNaraKeyInput] = useState("");
   const [naraBusy, setNaraBusy] = useState(false);
   const [gatewayDrawerOpen, setGatewayDrawerOpen] = useState(false);
@@ -645,6 +656,69 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </div>
             );
           })()}
+        </section>
+
+        {/* Package Manager Health & Repair (apt / dpkg / pkg) */}
+        <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-[var(--fc-accent)]" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
+                Package Manager (pkg / apt / dpkg)
+              </h2>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                pmStatus?.ready
+                  ? "bg-[#39845B]/15 text-[#39845B] border-[#39845B]/35"
+                  : pmStatus
+                    ? "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/35"
+                    : "bg-[var(--fc-bg-tool)] text-[var(--fc-text-muted)] border-[var(--fc-border)]"
+              }`}
+            >
+              {pmStatus?.ready ? "Ready" : pmStatus ? "Needs repair" : "Browser mode"}
+            </span>
+          </div>
+          <p className="text-[12px] text-[var(--fc-text-secondary)] break-words">
+            {pmStatus?.detail ||
+              "Isolated relocating installer for Termux packages (php, composer, git, unzip, python, etc.)."}
+          </p>
+          <button
+            type="button"
+            disabled={pmRepairing}
+            onClick={() => {
+              setPmRepairing(true);
+              try {
+                const updated = nativeBridge.repairPackageManager();
+                if (updated) {
+                  setPmStatus((prev) => ({
+                    ready: updated.ready,
+                    arch: updated.arch || prev?.arch || "aarch64",
+                    aptConfOk: updated.ready,
+                    sourcesListOk: updated.ready,
+                    statusDbOk: updated.ready,
+                    pkgWrapperOk: updated.ready,
+                    dpkgPatchedCount: updated.dpkgPatchedCount ?? prev?.dpkgPatchedCount ?? 0,
+                    dpkgTotalCount: updated.dpkgTotalCount ?? prev?.dpkgTotalCount ?? 0,
+                    trustedKeyring: prev?.trustedKeyring ?? false,
+                    detail: updated.detail,
+                  }));
+                  notify(
+                    updated.ready ? "Package manager repaired & ready" : updated.detail,
+                    updated.ready ? "success" : "caution",
+                  );
+                } else {
+                  notify("Package manager repair requires the Android runtime", "info");
+                }
+              } finally {
+                setPmRepairing(false);
+              }
+            }}
+            className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[var(--fc-text-primary)] font-semibold text-[13px] disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${pmRepairing ? "animate-spin" : ""}`} />
+            {pmRepairing ? "Repairing..." : "Repair Package Manager"}
+          </button>
         </section>
 
         {/* Full File Access (Device Storage) */}
