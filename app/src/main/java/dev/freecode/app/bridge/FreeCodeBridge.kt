@@ -159,17 +159,22 @@ class FreeCodeBridge(
 
     @JavascriptInterface
     fun repairPackageManager(): String {
-        return runCatching {
-            val health = bootstrapManager.ensurePackageManagerReady()
-            val json = health.toJson()
+        Thread {
+            val json = runCatching {
+                bootstrapManager.ensurePackageManagerReady().toJson()
+            }.getOrElse { err ->
+                JSONObject().apply {
+                    put("ready", false)
+                    put("detail", err.message ?: "Package manager repair failed")
+                }
+            }
             onEmitWebEvent("freecode:pm-status", json)
-            json.toString()
-        }.getOrElse { err ->
-            JSONObject().apply {
-                put("ready", false)
-                put("detail", err.message ?: "Package manager repair failed")
-            }.toString()
-        }
+        }.start()
+        return JSONObject().apply {
+            put("started", true)
+            put("ready", false)
+            put("detail", "Repairing package manager...")
+        }.toString()
     }
 
     @JavascriptInterface

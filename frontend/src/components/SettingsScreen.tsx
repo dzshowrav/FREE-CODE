@@ -117,7 +117,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   useEffect(() => {
     const onPm = (e: Event) => {
       const detail = (e as CustomEvent<ReturnType<typeof nativeBridge.getPackageManagerStatus>>).detail;
-      if (detail) setPmStatus(detail);
+      if (detail) {
+        setPmStatus(detail);
+        setPmRepairing((was) => {
+          if (was) {
+            notify(
+              detail.ready ? "Package manager repaired & ready" : detail.detail,
+              detail.ready ? "success" : "caution",
+            );
+          }
+          return false;
+        });
+      }
     };
     window.addEventListener("freecode:pm-status", onPm);
     return () => window.removeEventListener("freecode:pm-status", onPm);
@@ -688,30 +699,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             disabled={pmRepairing}
             onClick={() => {
               setPmRepairing(true);
-              try {
-                const updated = nativeBridge.repairPackageManager();
-                if (updated) {
-                  setPmStatus((prev) => ({
-                    ready: updated.ready,
-                    arch: updated.arch || prev?.arch || "aarch64",
-                    aptConfOk: updated.ready,
-                    sourcesListOk: updated.ready,
-                    statusDbOk: updated.ready,
-                    pkgWrapperOk: updated.ready,
-                    dpkgPatchedCount: updated.dpkgPatchedCount ?? prev?.dpkgPatchedCount ?? 0,
-                    dpkgTotalCount: updated.dpkgTotalCount ?? prev?.dpkgTotalCount ?? 0,
-                    trustedKeyring: prev?.trustedKeyring ?? false,
-                    detail: updated.detail,
-                  }));
-                  notify(
-                    updated.ready ? "Package manager repaired & ready" : updated.detail,
-                    updated.ready ? "success" : "caution",
-                  );
-                } else {
-                  notify("Package manager repair requires the Android runtime", "info");
-                }
-              } finally {
+              const updated = nativeBridge.repairPackageManager();
+              if (!updated) {
                 setPmRepairing(false);
+                notify("Package manager repair requires the Android runtime", "info");
+              } else if (!updated.started) {
+                setPmRepairing(false);
+                setPmStatus((prev) => ({
+                  ready: updated.ready,
+                  arch: updated.arch || prev?.arch || "aarch64",
+                  aptConfOk: updated.ready,
+                  sourcesListOk: updated.ready,
+                  statusDbOk: updated.ready,
+                  pkgWrapperOk: updated.ready,
+                  dpkgPatchedCount: updated.dpkgPatchedCount ?? prev?.dpkgPatchedCount ?? 0,
+                  dpkgTotalCount: updated.dpkgTotalCount ?? prev?.dpkgTotalCount ?? 0,
+                  trustedKeyring: prev?.trustedKeyring ?? false,
+                  detail: updated.detail,
+                }));
+                notify(
+                  updated.ready ? "Package manager repaired & ready" : updated.detail,
+                  updated.ready ? "success" : "caution",
+                );
               }
             }}
             className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[var(--fc-text-primary)] font-semibold text-[13px] disabled:opacity-60"

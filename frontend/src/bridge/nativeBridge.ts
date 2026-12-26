@@ -374,6 +374,7 @@ export const nativeBridge = {
   },
 
   repairPackageManager(): {
+    started?: boolean;
     ready: boolean;
     arch?: string;
     dpkgPatchedCount?: number;
@@ -384,6 +385,7 @@ export const nativeBridge = {
     if (!raw) return null;
     try {
       return JSON.parse(raw) as {
+        started?: boolean;
         ready: boolean;
         arch?: string;
         dpkgPatchedCount?: number;

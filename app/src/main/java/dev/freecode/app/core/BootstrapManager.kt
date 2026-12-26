@@ -1037,21 +1037,23 @@ class BootstrapManager(private val context: Context) {
                 |  find "${'$'}ROOT/bin" "${'$'}ROOT/libexec" "${'$'}ROOT/lib/apt/methods" -type f 2>/dev/null | while IFS= read -r BIN; do
                 |    chmod 0755 "${'$'}BIN" 2>/dev/null || true
                 |  done
-                |  # Copy relocated tree into $PREFIX
-                |  cp -af "${'$'}ROOT"/. "$p/" 2>/dev/null || cp -a "${'$'}ROOT"/* "$p/"
-                |  # Rewrite text script paths for newly installed files in bin/ & share/
-                |  grep -rlI "/data/data/com.termux/files/usr" "$p/bin" 2>/dev/null | while IFS= read -r TXT; do
-                |    case "${'$'}TXT" in
-                |      *.freecode-orig|*/dpkg|*/dpkg-deb|*/dpkg-query|*/dpkg-divert|*/dpkg-split|*/dpkg-trigger) ;;
-                |      *) sed -i 's|/data/data/com.termux/files/usr|'"$p"'|g' "${'$'}TXT" 2>/dev/null || true ;;
-                |    esac
+                |  # Rewrite text script paths & /usr/bin/env shebangs inside staged tree before copying into prefix
+                |  for SUB in bin libexec share lib/pkgconfig; do
+                |    [ -d "${'$'}ROOT/${'$'}SUB" ] || continue
+                |    grep -rlI "/data/data/com.termux/files/usr" "${'$'}ROOT/${'$'}SUB" 2>/dev/null | while IFS= read -r TXT; do
+                |      sed -i 's|/data/data/com.termux/files/usr|'"$p"'|g' "${'$'}TXT" 2>/dev/null || true
+                |    done
                 |  done
-                |  # Merge control stanza into dpkg status DB cleanly
+                |  grep -rlI "^#!/usr/bin/env node" "${'$'}ROOT/bin" 2>/dev/null | while IFS= read -r NBIN; do
+                |    sed -i '1s|^#!/usr/bin/env node|#!'"$p"'/bin/node|' "${'$'}NBIN" 2>/dev/null || true
+                |  done
+                |  # Copy relocated tree into ${'$'}PREFIX
+                |  cp -af "${'$'}ROOT"/. "$p/" 2>/dev/null || cp -a "${'$'}ROOT"/* "$p/"
+                |  # Replace control stanza cleanly in dpkg status DB (literal match, safe on upgrade)
                 |  CTRL="${'$'}(dpkg-deb -f "${'$'}DEB_FILE" 2>/dev/null || true)"
                 |  if [ -n "${'$'}CTRL" ] && [ -n "${'$'}PKG_NAME" ]; then
-                |    if ! grep -q "^Package: ${'$'}PKG_NAME${'$'}" "$p/var/lib/dpkg/status" 2>/dev/null; then
-                |      printf '\n%s\nStatus: install ok installed\n' "${'$'}CTRL" >> "$p/var/lib/dpkg/status"
-                |    fi
+                |    awk -v drop="${'$'}PKG_NAME" 'BEGIN{RS="";ORS="\n\n"} index(${'$'}0, "Package: " drop "\n") != 1' "$p/var/lib/dpkg/status" > "$p/tmp/status.new" 2>/dev/null && mv "$p/tmp/status.new" "$p/var/lib/dpkg/status" || true
+                |    printf '%s\nStatus: install ok installed\n\n' "${'$'}CTRL" >> "$p/var/lib/dpkg/status"
                 |  fi
                 |  rm -rf "${'$'}STAGE"
                 |}
@@ -1116,7 +1118,7 @@ class BootstrapManager(private val context: Context) {
                 |        done < "${'$'}LIST"
                 |        rm -f "${'$'}LIST"
                 |      fi
-                |      awk -v drop="${'$'}P" 'BEGIN{RS="";ORS="\n\n"} ${'$'}0 !~ ("Package: " drop "\n")' "$p/var/lib/dpkg/status" > "$p/tmp/status.new" 2>/dev/null && mv "$p/tmp/status.new" "$p/var/lib/dpkg/status" || true
+                |      awk -v drop="${'$'}P" 'BEGIN{RS="";ORS="\n\n"} index(${'$'}0, "Package: " drop "\n") != 1' "$p/var/lib/dpkg/status" > "$p/tmp/status.new" 2>/dev/null && mv "$p/tmp/status.new" "$p/var/lib/dpkg/status" || true
                 |      echo "FREE-CODE: removed ${'$'}P"
                 |    done
                 |    ;;
