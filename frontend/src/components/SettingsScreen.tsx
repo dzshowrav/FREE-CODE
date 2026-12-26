@@ -692,8 +692,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
           <p className="text-[12px] text-[var(--fc-text-secondary)] break-words">
             {pmStatus?.detail ||
-              "Isolated relocating installer for Termux packages (php, composer, git, unzip, python, etc.)."}
+              "Isolated relocating installer for Termux packages (php, composer, git, unzip, python, gh, etc.)."}
           </p>
+          {pmStatus && (
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-medium">
+              {[
+                { label: "apt.conf", ok: pmStatus.aptConfOk },
+                { label: "apt-key", ok: pmStatus.aptKeyOk !== false },
+                { label: "sources", ok: pmStatus.sourcesListOk },
+                { label: "bash rc", ok: pmStatus.bashPatched !== false },
+                { label: `dpkg ${pmStatus.dpkgPatchedCount}/${pmStatus.dpkgTotalCount}`, ok: pmStatus.dpkgTotalCount === 0 || pmStatus.dpkgPatchedCount === pmStatus.dpkgTotalCount },
+                { label: "pkg", ok: pmStatus.pkgWrapperOk },
+              ].map((chip) => (
+                <span
+                  key={chip.label}
+                  className={`px-2 py-0.5 rounded-full border ${
+                    chip.ok
+                      ? "bg-[#39845B]/12 text-[#39845B] border-[#39845B]/30"
+                      : "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/30"
+                  }`}
+                >
+                  {chip.label}: {chip.ok ? "ok" : "fix"}
+                </span>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             disabled={pmRepairing}
@@ -715,6 +738,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   dpkgPatchedCount: updated.dpkgPatchedCount ?? prev?.dpkgPatchedCount ?? 0,
                   dpkgTotalCount: updated.dpkgTotalCount ?? prev?.dpkgTotalCount ?? 0,
                   trustedKeyring: prev?.trustedKeyring ?? false,
+                  aptKeyOk: updated.ready,
+                  bashPatched: updated.ready,
                   detail: updated.detail,
                 }));
                 notify(

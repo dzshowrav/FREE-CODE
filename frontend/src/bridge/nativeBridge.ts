@@ -351,6 +351,8 @@ export const nativeBridge = {
     dpkgPatchedCount: number;
     dpkgTotalCount: number;
     trustedKeyring: boolean;
+    aptKeyOk?: boolean;
+    bashPatched?: boolean;
     detail: string;
   } | null {
     const raw = getNative()?.getPackageManagerStatus?.();
@@ -366,6 +368,8 @@ export const nativeBridge = {
         dpkgPatchedCount: number;
         dpkgTotalCount: number;
         trustedKeyring: boolean;
+        aptKeyOk?: boolean;
+        bashPatched?: boolean;
         detail: string;
       };
     } catch {

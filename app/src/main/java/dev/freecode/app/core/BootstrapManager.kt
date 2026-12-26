@@ -766,6 +766,8 @@ class BootstrapManager(private val context: Context) {
             "dpkg", "dpkg-deb", "dpkg-query", "dpkg-divert", "dpkg-split", "dpkg-trigger"
         )
         private const val OLD_DPKG_CFG_STR = "/data/data/com.termux/files/usr/etc/dpkg\u0000"
+        private const val OLD_BASH_RC_STR = "/data/data/com.termux/files/usr/etc/bash.bashrc\u0000"
+        private const val OLD_BASH_PROFILE_STR = "/data/data/com.termux/files/usr/etc/profile\u0000"
         private const val TERMUX_PREFIX_STR = "/data/data/com.termux/files/usr"
         private const val TERMUX_HOME_STR = "/data/data/com.termux/files/home"
 
@@ -780,6 +782,8 @@ class BootstrapManager(private val context: Context) {
             val dpkgTotalCount: Int,
             val trustedKeyring: Boolean,
             val detail: String,
+            val aptKeyOk: Boolean = true,
+            val bashPatched: Boolean = true,
         ) {
             fun toJson(): org.json.JSONObject = org.json.JSONObject().apply {
                 put("ready", ready)
@@ -791,12 +795,19 @@ class BootstrapManager(private val context: Context) {
                 put("dpkgPatchedCount", dpkgPatchedCount)
                 put("dpkgTotalCount", dpkgTotalCount)
                 put("trustedKeyring", trustedKeyring)
+                put("aptKeyOk", aptKeyOk)
+                put("bashPatched", bashPatched)
                 put("detail", detail)
             }
         }
 
         fun buildAptConfigText(prefixDir: File, arch: String): String {
             val p = prefixDir.absolutePath
+            val gpgvLine = when {
+                File(prefixDir, "bin/gpgv").exists() -> "Apt::Key::gpgvcommand \"$p/bin/gpgv\";\n"
+                File(prefixDir, "bin/gpgv2").exists() -> "Apt::Key::gpgvcommand \"$p/bin/gpgv2\";\n"
+                else -> ""
+            }
             return """
                 |Dir "/";
                 |Dir::State "$p/var/lib/apt/";
@@ -808,8 +819,19 @@ class BootstrapManager(private val context: Context) {
                 |Dir::Etc::parts "$p/etc/apt/apt.conf.d/";
                 |Dir::Etc::sourcelist "$p/etc/apt/sources.list";
                 |Dir::Etc::sourceparts "$p/etc/apt/sources.list.d/";
+                |Dir::Etc::trusted "$p/etc/apt/trusted.gpg";
+                |Dir::Etc::trustedparts "$p/etc/apt/trusted.gpg.d/";
                 |Dir::Bin::methods "$p/lib/apt/methods";
+                |Dir::Bin::solvers "$p/lib/apt/solvers";
+                |Dir::Bin::planners "$p/lib/apt/planners";
                 |Dir::Bin::dpkg "$p/bin/dpkg";
+                |Dir::Bin::apt-key "$p/bin/apt-key";
+                |Dir::Bin::gzip "$p/bin/gzip";
+                |Dir::Bin::bzip2 "$p/bin/bzip2";
+                |Dir::Bin::xz "$p/bin/xz";
+                |Dir::Bin::lz4 "$p/bin/lz4";
+                |Dir::Bin::zstd "$p/bin/zstd";
+                |Dir::Bin::lzma "$p/bin/xz";
                 |Dir::Log "$p/var/log/apt/";
                 |DPkg::Path "$p/bin:/system/bin:/system/xbin";
                 |APT::Architecture "$arch";
@@ -818,7 +840,7 @@ class BootstrapManager(private val context: Context) {
                 |Acquire::http::Timeout "30";
                 |Acquire::https::Timeout "30";
                 |Acquire::Retries "3";
-                |""".trimMargin() + "\n"
+                |""".trimMargin() + "\n" + gpgvLine
         }
 
         fun buildSourcesListLine(prefixDir: File, mirrorUrl: String = TERMUX_MIRRORS.first()): Pair<String, Boolean> {
@@ -828,8 +850,13 @@ class BootstrapManager(private val context: Context) {
                 File(prefixDir, "share/keyrings/termux-archive-keyring.gpg"),
             )
             val keyring = keyringCandidates.firstOrNull { it.exists() && it.length() > 0L }
+            val aptKeyFile = File(prefixDir, "bin/apt-key")
+            val aptKeyReady = aptKeyFile.exists() && aptKeyFile.isFile && runCatching {
+                !aptKeyFile.readText(Charsets.UTF_8).contains(TERMUX_PREFIX_STR)
+            }.getOrDefault(false)
+            val gpgvReady = File(prefixDir, "bin/gpgv").exists() || File(prefixDir, "bin/gpgv2").exists()
             val cleanMirror = mirrorUrl.trimEnd('/')
-            return if (keyring != null) {
+            return if (keyring != null && aptKeyReady && gpgvReady) {
                 "deb [signed-by=${keyring.absolutePath}] $cleanMirror/ stable main\n" to true
             } else {
                 "deb [trusted=yes] $cleanMirror/ stable main\n" to false
@@ -898,6 +925,65 @@ class BootstrapManager(private val context: Context) {
                 if (patchBinaryPrefixAtomic(f, oldBytes, paddedNew)) patchedOk++
             }
             return patchedOk to total
+        }
+
+        fun patchAptKeyScript(prefixDir: File, homeDir: File): Boolean {
+            val aptKey = File(prefixDir, "bin/apt-key")
+            if (!aptKey.exists() || !aptKey.isFile) return true
+            val backup = File(aptKey.parentFile, "apt-key.freecode-orig")
+            runCatching {
+                val txt = aptKey.readText(Charsets.UTF_8)
+                if (!backup.exists() && txt.contains(TERMUX_PREFIX_STR)) {
+                    aptKey.copyTo(backup, overwrite = false)
+                }
+            }
+            rewritePrefixInTextScripts(aptKey, prefixDir, homeDir)
+            runCatching { Os.chmod(aptKey.absolutePath, 493) }
+            aptKey.setExecutable(true, false)
+            return runCatching {
+                !aptKey.readText(Charsets.UTF_8).contains(TERMUX_PREFIX_STR)
+            }.getOrDefault(false)
+        }
+
+        fun patchBashBinary(prefixDir: File, dataDir: File): Boolean {
+            val bashFile = File(prefixDir, "bin/bash")
+            if (!bashFile.exists() || !bashFile.isFile) return true
+
+            val etcDir = File(dataDir, "f/etc").apply { mkdirs() }
+            val sysBashRc = File(etcDir, "bash.bashrc")
+            val sysProfile = File(etcDir, "profile")
+            if (!sysBashRc.exists()) sysBashRc.writeText("# FREE-CODE isolated SYS_BASHRC\n", Charsets.UTF_8)
+            if (!sysProfile.exists()) sysProfile.writeText("# FREE-CODE isolated SYS_PROFILE\n", Charsets.UTF_8)
+
+            val oldRc = OLD_BASH_RC_STR.toByteArray(Charsets.UTF_8)
+            val newRcRaw = sysBashRc.absolutePath.toByteArray(Charsets.UTF_8)
+            val oldProf = OLD_BASH_PROFILE_STR.toByteArray(Charsets.UTF_8)
+            val newProfRaw = sysProfile.absolutePath.toByteArray(Charsets.UTF_8)
+            if (newRcRaw.size >= oldRc.size || newProfRaw.size >= oldProf.size) return false
+
+            val paddedRc = ByteArray(oldRc.size).also { System.arraycopy(newRcRaw, 0, it, 0, newRcRaw.size) }
+            val paddedProf = ByteArray(oldProf.size).also { System.arraycopy(newProfRaw, 0, it, 0, newProfRaw.size) }
+
+            val rcOk = patchBinaryPrefixAtomic(bashFile, oldRc, paddedRc)
+            val profOk = patchBinaryPrefixAtomic(bashFile, oldProf, paddedProf)
+            return rcOk && profOk
+        }
+
+        private fun fileContainsBytes(file: File, needle: ByteArray): Boolean {
+            if (!file.exists() || !file.isFile) return false
+            return runCatching {
+                val b = file.readBytes()
+                var i = 0
+                while (i <= b.size - needle.size) {
+                    var matched = true
+                    for (j in needle.indices) {
+                        if (b[i + j] != needle[j]) { matched = false; break }
+                    }
+                    if (matched) return@runCatching true
+                    i++
+                }
+                false
+            }.getOrDefault(false)
         }
 
         fun rewriteSymlinksInDir(targetDir: File, prefixDir: File) {
@@ -1080,8 +1166,13 @@ class BootstrapManager(private val context: Context) {
                 |      echo "Usage: pkg install [-y] <package...>" >&2
                 |      exit 1
                 |    fi
-                |    URIS="${'$'}(apt-get install --print-uris -y ${'$'}PKGS 2>/dev/null | sed -n "s/^'\([^']*\)'.*/\1/p")"
+                |    APT_ERR_LOG="$p/tmp/fc-apt-err.log"
+                |    : > "${'$'}APT_ERR_LOG"
+                |    URIS="${'$'}(apt-get install --print-uris -y ${'$'}PKGS 2>"${'$'}APT_ERR_LOG" | sed -n "s/^'\([^']*\)'.*/\1/p")"
                 |    if [ -z "${'$'}URIS" ]; then
+                |      if [ -s "${'$'}APT_ERR_LOG" ]; then
+                |        cat "${'$'}APT_ERR_LOG" >&2
+                |      fi
                 |      echo "FREE-CODE: no packages resolved — try 'pkg update' first." >&2
                 |      exit 1
                 |    fi
@@ -1150,12 +1241,25 @@ class BootstrapManager(private val context: Context) {
             val aptConfOk = aptConf.exists() && runCatching {
                 val txt = aptConf.readText()
                 txt.contains("Dir::Etc::sourcelist") &&
+                    txt.contains("Dir::Bin::apt-key") &&
                     txt.contains("Acquire::https::CaInfo") &&
                     txt.contains("DPkg::Path")
             }.getOrDefault(false)
+            val aptKeyFile = File(prefixDir, "bin/apt-key")
+            val aptKeyOk = !aptKeyFile.exists() || !aptKeyFile.isFile || runCatching {
+                !aptKeyFile.readText(Charsets.UTF_8).contains(TERMUX_PREFIX_STR)
+            }.getOrDefault(false)
+            val bashFile = File(prefixDir, "bin/bash")
+            val bashPatched = !bashFile.exists() || !bashFile.isFile || !fileContainsBytes(
+                bashFile,
+                OLD_BASH_RC_STR.toByteArray(Charsets.UTF_8),
+            )
             val sourcesText = runCatching { if (sourcesList.exists()) sourcesList.readText() else "" }.getOrDefault("")
-            val sourcesListOk = sourcesText.contains("https://") && !sourcesText.contains("/data/data/com.termux")
             val trustedKeyring = sourcesText.contains("signed-by=")
+            val gpgvReady = File(prefixDir, "bin/gpgv").exists() || File(prefixDir, "bin/gpgv2").exists()
+            val sourcesListOk = sourcesText.contains("https://") &&
+                !sourcesText.contains("/data/data/com.termux") &&
+                ((trustedKeyring && aptKeyFile.exists() && aptKeyOk && gpgvReady) || sourcesText.contains("trusted=yes"))
             val statusDbOk = statusDb.exists()
             val pkgWrapperOk = fcPkg.exists() && pkgBin.exists() && runCatching {
                 pkgBin.readText().contains("FREE-CODE relocating package manager")
@@ -1169,28 +1273,14 @@ class BootstrapManager(private val context: Context) {
                 val f = File(binDir, name)
                 if (!f.exists() || !f.isFile) continue
                 dpkgTotal++
-                val hasOld = runCatching {
-                    val b = f.readBytes()
-                    var found = false
-                    var i = 0
-                    while (i <= b.size - oldBytes.size) {
-                        var m = true
-                        for (j in oldBytes.indices) {
-                            if (b[i + j] != oldBytes[j]) { m = false; break }
-                        }
-                        if (m) { found = true; break }
-                        i++
-                    }
-                    found
-                }.getOrDefault(true)
-                if (!hasOld) dpkgPatched++
+                if (!fileContainsBytes(f, oldBytes)) dpkgPatched++
             }
             val cfgDirOk = File(dataDir, "f/etc/dpkg/dpkg.cfg.d").exists()
-            val ready = aptConfOk && sourcesListOk && statusDbOk && pkgWrapperOk && cfgDirOk && (dpkgTotal == 0 || dpkgPatched == dpkgTotal)
+            val ready = aptConfOk && aptKeyOk && bashPatched && sourcesListOk && statusDbOk && pkgWrapperOk && cfgDirOk && (dpkgTotal == 0 || dpkgPatched == dpkgTotal)
             val detail = if (ready) {
-                "Ready ($arch · $dpkgPatched/$dpkgTotal dpkg binaries isolated)"
+                "Ready ($arch · $dpkgPatched/$dpkgTotal dpkg · apt-key & bash isolated)"
             } else {
-                "Needs repair (apt=${if (aptConfOk) "ok" else "missing"}, pkg=${if (pkgWrapperOk) "ok" else "missing"}, dpkg=$dpkgPatched/$dpkgTotal)"
+                "Needs repair (apt=${if (aptConfOk) "ok" else "fix"}, apt-key=${if (aptKeyOk) "ok" else "fix"}, bash=${if (bashPatched) "ok" else "fix"}, src=${if (sourcesListOk) "ok" else "fix"}, pkg=${if (pkgWrapperOk) "ok" else "fix"}, dpkg=$dpkgPatched/$dpkgTotal)"
             }
             return PackageManagerHealth(
                 ready = ready,
@@ -1203,6 +1293,8 @@ class BootstrapManager(private val context: Context) {
                 dpkgTotalCount = dpkgTotal,
                 trustedKeyring = trustedKeyring,
                 detail = detail,
+                aptKeyOk = aptKeyOk,
+                bashPatched = bashPatched,
             )
         }
 
@@ -1236,21 +1328,27 @@ class BootstrapManager(private val context: Context) {
                 statusDb.writeText("")
             }
 
+            // Rewrite hardcoded Termux paths inside $PREFIX/bin/apt-key BEFORE writing sources.list
+            patchAptKeyScript(prefixDir, homeDir)
+
             // Write exact apt.conf & ensure apt.conf-local exists
             val aptConf = File(prefixDir, "etc/apt/apt.conf")
             aptConf.writeText(buildAptConfigText(prefixDir, arch), Charsets.UTF_8)
             val aptConfLocal = File(prefixDir, "etc/apt/apt.conf-local")
             if (!aptConfLocal.exists()) aptConfLocal.writeText("")
 
-            // Write sources.list only if missing or pointing to com.termux
+            // Write or repair sources.list (also downgrade signed-by -> [trusted=yes] if apt-key/gpgv unavailable)
             val sourcesList = File(prefixDir, "etc/apt/sources.list")
+            val (desiredSourcesLine, canUseSignedBy) = buildSourcesListLine(prefixDir)
             val shouldWriteSources = !sourcesList.exists() || runCatching {
                 val txt = sourcesList.readText()
-                txt.isBlank() || txt.contains("/data/data/com.termux")
+                txt.isBlank() ||
+                    txt.contains("/data/data/com.termux") ||
+                    (!txt.contains("signed-by=") && !txt.contains("trusted=yes")) ||
+                    (txt.contains("signed-by=") && !canUseSignedBy)
             }.getOrDefault(true)
             if (shouldWriteSources) {
-                val (line, _) = buildSourcesListLine(prefixDir)
-                sourcesList.writeText(line, Charsets.UTF_8)
+                sourcesList.writeText(desiredSourcesLine, Charsets.UTF_8)
             }
 
             // Ensure apt methods stay executable
@@ -1262,8 +1360,9 @@ class BootstrapManager(private val context: Context) {
                 }
             }
 
-            // Atomically binary-patch dpkg* cfg.d path (idempotent, ETXTBSY-safe)
+            // Atomically binary-patch dpkg* cfg.d path & bash SYS_BASHRC/SYS_PROFILE (idempotent, ETXTBSY-safe)
             patchDpkgBinaries(prefixDir, dataDir)
+            patchBashBinary(prefixDir, dataDir)
 
             // Provision relocating freecode-pkg & smart pkg wrapper
             ensureFreecodePkgTools(prefixDir, homeDir, dataDir)

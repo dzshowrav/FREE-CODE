@@ -39,20 +39,43 @@ class BootstrapManagerUnitTest {
             File(binDir, "sh").writeText("#!/system/bin/sh\n")
             File(binDir, "bash").writeText("#!/system/bin/sh\n")
 
-            // Verify exact 41-byte dev.freecode.app NUL-padded replacement length
+            // Verify exact 41-byte dpkg, 48-byte bash.bashrc & 44-byte profile NUL-padded lengths
             val oldBytes = "/data/data/com.termux/files/usr/etc/dpkg\u0000".toByteArray(Charsets.UTF_8)
             val prodNew = "/data/data/dev.freecode.app/f/etc/dpkg\u0000\u0000\u0000".toByteArray(Charsets.UTF_8)
             assertEquals(41, oldBytes.size)
             assertEquals(41, prodNew.size)
 
+            val oldBashRc = "/data/data/com.termux/files/usr/etc/bash.bashrc\u0000".toByteArray(Charsets.UTF_8)
+            val prodBashRc = "/data/data/dev.freecode.app/f/etc/bash.bashrc\u0000\u0000\u0000".toByteArray(Charsets.UTF_8)
+            assertEquals(48, oldBashRc.size)
+            assertEquals(48, prodBashRc.size)
+
+            val oldBashProfile = "/data/data/com.termux/files/usr/etc/profile\u0000".toByteArray(Charsets.UTF_8)
+            val prodBashProfile = "/data/data/dev.freecode.app/f/etc/profile\u0000\u0000\u0000".toByteArray(Charsets.UTF_8)
+            assertEquals(44, oldBashProfile.size)
+            assertEquals(44, prodBashProfile.size)
+
             // Seed pre-existing dpkg status record -> MUST NOT be wiped!
             val statusDb = File(prefixDir, "var/lib/dpkg/status").apply { parentFile?.mkdirs() }
             statusDb.writeText("Package: bash\nStatus: install ok installed\n\n")
 
-            // Seed mock dpkg binary containing exact 41-byte com.termux cfg path
+            // Seed mock dpkg & bash ELF binaries containing compiled-in com.termux paths
             val mockDpkg = File(binDir, "dpkg")
             val header = byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 0, 0)
             mockDpkg.writeBytes(header + oldBytes + byteArrayOf(1, 2, 3))
+
+            val mockBash = File(binDir, "bash")
+            val origBashBytes = header + oldBashRc + byteArrayOf(0x00) + oldBashProfile + byteArrayOf(4, 5)
+            mockBash.writeBytes(origBashBytes)
+
+            // Seed mock apt-key script with hardcoded com.termux paths + mock gpgv binary
+            val mockAptKey = File(binDir, "apt-key")
+            mockAptKey.writeText("#!/data/data/com.termux/files/usr/bin/sh\nTRUSTEDPARTS=\"/data/data/com.termux/files/usr/etc/apt/trusted.gpg.d\"\n")
+            File(binDir, "gpgv").writeText("#!/system/bin/sh\n")
+
+            // Seed stale sources.list with unsigned https line -> MUST be repaired!
+            val sourcesFile = File(prefixDir, "etc/apt/sources.list").apply { parentFile?.mkdirs() }
+            sourcesFile.writeText("deb https://packages-cf.termux.dev/apt/termux-main/ stable main\n")
 
             // Seed mock pkg script with in-body Termux references
             val origPkg = File(binDir, "pkg")
@@ -60,17 +83,38 @@ class BootstrapManagerUnitTest {
 
             val health = BootstrapManager.ensurePackageManagerReady(prefixDir, homeDir, dataDir, "x86_64")
             assertTrue("Expected package manager ready: ${health.detail}", health.ready)
+            assertTrue(health.aptKeyOk)
+            assertTrue(health.bashPatched)
             assertEquals("x86_64", health.arch)
             assertEquals(1, health.dpkgPatchedCount)
             assertEquals(1, health.dpkgTotalCount)
 
-            // Verify apt.conf correctness (Dir::Etc::main != Dir::Etc::sourcelist)
+            // Verify apt.conf correctness (Dir::Etc::main != Dir::Etc::sourcelist, Dir::Bin::apt-key, gpgv)
             val aptConf = File(prefixDir, "etc/apt/apt.conf").readText()
             assertTrue(aptConf.contains("APT::Architecture \"x86_64\""))
             assertTrue(aptConf.contains("Acquire::https::CaInfo"))
             assertTrue(aptConf.contains("DPkg::Path"))
+            assertTrue(aptConf.contains("Dir::Bin::apt-key \"${prefixDir.absolutePath}/bin/apt-key\""))
+            assertTrue(aptConf.contains("Dir::Bin::gzip \"${prefixDir.absolutePath}/bin/gzip\""))
+            assertTrue(aptConf.contains("Dir::Etc::trustedparts \"${prefixDir.absolutePath}/etc/apt/trusted.gpg.d/\""))
+            assertTrue(aptConf.contains("Apt::Key::gpgvcommand \"${prefixDir.absolutePath}/bin/gpgv\""))
             assertTrue(aptConf.contains("Dir::Etc::main \"${prefixDir.absolutePath}/etc/apt/apt.conf-local\""))
             assertTrue(aptConf.contains("Dir::Etc::sourcelist \"${prefixDir.absolutePath}/etc/apt/sources.list\""))
+
+            // Verify apt-key body rewritten & backup saved
+            assertFalse(mockAptKey.readText().contains("/data/data/com.termux/files/usr"))
+            assertTrue(File(binDir, "apt-key.freecode-orig").exists())
+
+            // Verify stale sources.list was repaired
+            assertTrue(sourcesFile.readText().contains("[trusted=yes]"))
+
+            // Verify bash binary length preserved & SYS_BASHRC/SYS_PROFILE patched
+            assertEquals(origBashBytes.size, mockBash.readBytes().size)
+            val bashStr = String(mockBash.readBytes(), Charsets.ISO_8859_1)
+            assertFalse(bashStr.contains("/data/data/com.termux/files/usr/etc/bash.bashrc"))
+            assertFalse(bashStr.contains("/data/data/com.termux/files/usr/etc/profile"))
+            assertTrue(File(dataDir, "f/etc/bash.bashrc").exists())
+            assertTrue(File(dataDir, "f/etc/profile").exists())
 
             // Verify existing dpkg status was preserved
             assertTrue(statusDb.readText().contains("Package: bash"))
@@ -79,10 +123,12 @@ class BootstrapManagerUnitTest {
             assertEquals((header + oldBytes + byteArrayOf(1, 2, 3)).size, mockDpkg.readBytes().size)
             assertFalse(String(mockDpkg.readBytes(), Charsets.ISO_8859_1).contains("/data/data/com.termux/files/usr/etc/dpkg"))
 
-            // Verify pkg.termux-orig body rewritten & freecode-pkg wrapper created
+            // Verify pkg.termux-orig body rewritten & freecode-pkg wrapper surfaces apt-get errors
             val savedOrig = File(binDir, "pkg.termux-orig").readText()
             assertFalse(savedOrig.contains("/data/data/com.termux/files/usr"))
-            assertTrue(File(binDir, "freecode-pkg").readText().contains("relocate_deb"))
+            val fcPkgText = File(binDir, "freecode-pkg").readText()
+            assertTrue(fcPkgText.contains("relocate_deb"))
+            assertTrue(fcPkgText.contains("fc-apt-err.log"))
 
             // Verify freecode-shell exports APT_CONFIG, DPKG_ADMINDIR, GIT_EXEC_PATH & unsets LD_PRELOAD
             BootstrapManager.ensureFreecodeShell(prefixDir, homeDir)
@@ -97,7 +143,7 @@ class BootstrapManagerUnitTest {
     }
 
     @Test
-    fun buildSourcesListPrefersSignedKeyringWhenPresent() {
+    fun buildSourcesListPrefersSignedKeyringOnlyWhenAptKeyAndGpgvReady() {
         val tmpRoot = Files.createTempDirectory("fc-src-test").toFile()
         try {
             val (fallbackLine, fallbackSigned) = BootstrapManager.buildSourcesListLine(tmpRoot)
@@ -107,6 +153,23 @@ class BootstrapManagerUnitTest {
             val keyring = File(tmpRoot, "etc/apt/trusted.gpg.d/termux-keyring.gpg")
             keyring.parentFile?.mkdirs()
             keyring.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+            // Without apt-key & gpgv -> MUST fall back to [trusted=yes]
+            val (noToolsLine, noToolsSigned) = BootstrapManager.buildSourcesListLine(tmpRoot)
+            assertFalse(noToolsSigned)
+            assertTrue(noToolsLine.contains("[trusted=yes]"))
+
+            // With unclean apt-key -> MUST fall back to [trusted=yes]
+            val binDir = File(tmpRoot, "bin").apply { mkdirs() }
+            val aptKey = File(binDir, "apt-key")
+            aptKey.writeText("#!/data/data/com.termux/files/usr/bin/sh\n")
+            File(binDir, "gpgv").writeText("#!/system/bin/sh\n")
+            val (dirtyLine, dirtySigned) = BootstrapManager.buildSourcesListLine(tmpRoot)
+            assertFalse(dirtySigned)
+            assertTrue(dirtyLine.contains("[trusted=yes]"))
+
+            // With clean apt-key + gpgv + keyring -> uses signed-by!
+            aptKey.writeText("#!${binDir.absolutePath}/sh\n")
             val (signedLine, isSigned) = BootstrapManager.buildSourcesListLine(tmpRoot)
             assertTrue(isSigned)
             assertTrue(signedLine.contains("signed-by=${keyring.absolutePath}"))
