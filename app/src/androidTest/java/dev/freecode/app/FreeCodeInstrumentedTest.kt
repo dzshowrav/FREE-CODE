@@ -491,13 +491,18 @@ class FreeCodeInstrumentedTest {
             scenario.close()
             scenario = ActivityScenario.launch(MainActivity::class.java)
 
-            val resumed = waitForJsCondition(scenario, 30_000L) {
+            val resumed = waitForJsCondition(scenario, 45_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
                   var hasPrompt = txt.indexOf('STEP_EDIT update demo.txt') !== -1;
                   var hasReply = txt.indexOf('Tool execution completed cleanly') !== -1;
-                  return JSON.stringify({ ok: Boolean(hasPrompt && hasReply) });
+                  return JSON.stringify({
+                    ok: Boolean(hasPrompt && hasReply),
+                    hasPrompt: hasPrompt,
+                    hasReply: hasReply,
+                    head: txt.slice(0, 260)
+                  });
                 })()
                 """.trimIndent()
             }

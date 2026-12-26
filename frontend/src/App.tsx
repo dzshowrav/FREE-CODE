@@ -844,6 +844,32 @@ export const App: React.FC = () => {
           return;
         }
 
+        if (!cancelled) {
+          // Connect SSE immediately once /api/info responds so warm relaunch dismisses LaunchSplash without blocking
+          unsubscribeSse = opencodeClient.subscribeEvents(
+            (ev: OpencodeEvent) => handleOpencodeEvent(ev),
+            (connected) => {
+              setSseConnected(connected);
+              if (connected && wasSseConnectedRef.current === false) {
+                syncDebouncerRef.current.schedule("reconnect-sync", () => {
+                  void refreshMetadata(false);
+                  if (activeSessionRef.current) {
+                    void loadSessionMessages(activeSessionRef.current);
+                    void loadWorkspaceArtifacts(activeSessionRef.current);
+                  }
+                });
+              }
+              wasSseConnectedRef.current = connected;
+            },
+          );
+          // Best-effort workspace config watches so external edits emit filesystem.changed immediately
+          void Promise.allSettled([
+            opencodeClient.watchFile("mcp.json"),
+            opencodeClient.watchFile(".mcp.json"),
+            opencodeClient.watchFile("opencode.json"),
+          ]);
+        }
+
         const sessList = await refreshMetadata();
         let targetId = activeSessionRef.current;
         if (!targetId || !sessList.some((s) => s.id === targetId)) {
@@ -861,32 +887,7 @@ export const App: React.FC = () => {
           if (chosen?.agent) setActiveAgentId(chosen.agent);
           if (chosen?.model?.variant) setActiveVariant(chosen.model.variant);
           await loadSessionMessages(targetId);
-          await loadWorkspaceArtifacts(targetId, "");
-        }
-
-        if (!cancelled) {
-          // Best-effort workspace config watches so external edits emit filesystem.changed immediately
-          void Promise.allSettled([
-            opencodeClient.watchFile("mcp.json"),
-            opencodeClient.watchFile(".mcp.json"),
-            opencodeClient.watchFile("opencode.json"),
-          ]);
-          unsubscribeSse = opencodeClient.subscribeEvents(
-            (ev: OpencodeEvent) => handleOpencodeEvent(ev),
-            (connected) => {
-              setSseConnected(connected);
-              if (connected && wasSseConnectedRef.current === false) {
-                syncDebouncerRef.current.schedule("reconnect-sync", () => {
-                  void refreshMetadata(false);
-                  if (activeSessionRef.current) {
-                    void loadSessionMessages(activeSessionRef.current);
-                    void loadWorkspaceArtifacts(activeSessionRef.current);
-                  }
-                });
-              }
-              wasSseConnectedRef.current = connected;
-            },
-          );
+          void loadWorkspaceArtifacts(targetId, "");
         }
       } catch (err) {
         if (!cancelled) pushToast(`Agent connection error: ${(err as Error).message}`, "danger");
