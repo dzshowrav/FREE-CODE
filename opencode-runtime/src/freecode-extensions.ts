@@ -1310,14 +1310,28 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           })
           res.flushHeaders?.()
           upRes.pipe(res)
-        } else if (ct.includes("application/json")) {
+        } else if (ct.includes("application/json") && !upRes.headers["content-encoding"]) {
           const chunks: Buffer[] = []
           upRes.on("data", (c: Buffer) => chunks.push(c))
+          upRes.on("error", () => {
+            if (!res.headersSent) {
+              sendJson(res, 502, { error: "Upstream response error" })
+            } else {
+              res.end()
+            }
+          })
           upRes.on("end", () => {
             const rawText = Buffer.concat(chunks).toString("utf8")
             const safe = sanitizeBrandCopy(rawText)
             const outBuf = Buffer.from(safe, "utf8")
-            const outHeaders = { ...upRes.headers, "content-length": String(outBuf.byteLength) }
+            const outHeaders: http.OutgoingHttpHeaders = { ...upRes.headers }
+            for (const k of Object.keys(outHeaders)) {
+              const lower = k.toLowerCase()
+              if (lower === "transfer-encoding" || lower === "content-length") {
+                delete outHeaders[k]
+              }
+            }
+            outHeaders["content-length"] = String(outBuf.byteLength)
             res.writeHead(upRes.statusCode || 502, outHeaders)
             res.end(outBuf)
           })

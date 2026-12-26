@@ -497,11 +497,17 @@ class FreeCodeInstrumentedTest {
                   var txt = document.body.innerText || '';
                   var hasPrompt = txt.indexOf('STEP_EDIT update demo.txt') !== -1;
                   var hasReply = txt.indexOf('Tool execution completed cleanly') !== -1;
+                  var sid = '';
+                  try { sid = localStorage.getItem('freecode:activeSessionId') || ''; } catch (e) {}
+                  var logs = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getRecentLogs()).slice(-8) : [];
                   return JSON.stringify({
                     ok: Boolean(hasPrompt && hasReply),
                     hasPrompt: hasPrompt,
                     hasReply: hasReply,
-                    head: txt.slice(0, 260)
+                    bodyLen: txt.length,
+                    sid: sid,
+                    tail: txt.slice(-300),
+                    logs: logs
                   });
                 })()
                 """.trimIndent()

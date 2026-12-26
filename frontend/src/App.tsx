@@ -98,6 +98,12 @@ export const App: React.FC = () => {
   const [serviceStatus, setServiceStatus] = useState<ServiceStatusInfo>(() => nativeBridge.getServiceStatus());
   const prevServiceStatusRef = useRef<ServiceStatusInfo["status"]>(serviceStatus.status);
   const [sseConnected, setSseConnected] = useState(false);
+  const [initialHydrated, setInitialHydrated] = useState(false);
+  const [launchSplashDismissed, setLaunchSplashDismissed] = useState(false);
+
+  useEffect(() => {
+    if (sseConnected && initialHydrated) setLaunchSplashDismissed(true);
+  }, [sseConnected, initialHydrated]);
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     const saved = localStorage.getItem(STORAGE_THEME);
@@ -840,7 +846,11 @@ export const App: React.FC = () => {
         }
         if (cancelled || !serverUp) {
           setLogs(nativeBridge.getRecentLogs());
-          if (!cancelled) pushToast("Timed out waiting for FREE-CODE local engine", "danger");
+          if (!cancelled) {
+            setInitialHydrated(true);
+            setLaunchSplashDismissed(true);
+            pushToast("Timed out waiting for FREE-CODE local engine", "danger");
+          }
           return;
         }
 
@@ -889,8 +899,13 @@ export const App: React.FC = () => {
           await loadSessionMessages(targetId);
           void loadWorkspaceArtifacts(targetId, "");
         }
+        if (!cancelled) setInitialHydrated(true);
       } catch (err) {
-        if (!cancelled) pushToast(`Agent connection error: ${(err as Error).message}`, "danger");
+        if (!cancelled) {
+          setInitialHydrated(true);
+          setLaunchSplashDismissed(true);
+          pushToast(`Agent connection error: ${(err as Error).message}`, "danger");
+        }
       }
     };
 
@@ -1980,7 +1995,7 @@ export const App: React.FC = () => {
   const showLaunchSplash =
     !showBootstrap &&
     nativeBridge.isAndroidHost() &&
-    !sseConnected &&
+    !launchSplashDismissed &&
     serviceStatus.status !== "error" &&
     serviceStatus.status !== "stopped" &&
     serviceStatus.status !== "restarting";
