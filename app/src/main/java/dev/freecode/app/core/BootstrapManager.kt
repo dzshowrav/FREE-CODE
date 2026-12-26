@@ -790,6 +790,10 @@ class BootstrapManager(private val context: Context) {
                 |- `/usr/bin/env` does **not** exist on Android. Invoke scripts via `node <script>`, `python3 <script>`, or rewrite shebangs to `${prefixDir.absolutePath}/bin/...`.
                 |- Do **not** assume Docker, systemd, or native X11/Wayland GUI apps work locally. Use remote servers or GitHub Actions CI for heavy builds (Gradle/APK/Docker).
                 |- Never hardcode `/data/data/com.termux/...` paths — always use `${'$'}PREFIX` (`${prefixDir.absolutePath}`) and `${'$'}HOME` (`${homeDir.absolutePath}`).
+                |
+                |## Rich Diagrams & Interactive UI
+                |- Use ` ```mermaid ` fences for flowcharts, sequence, class, state, or ER diagrams (rendered inline with Source/Diagram toggle).
+                |- Use ` ```freecode-ui ` fences with declarative XML tags (`Card`, `Stack`, `Grid`, `RadioCards`, `CheckboxGroup`, `Slider`, `Toggle`, `Select`, `Input`, `Button`, `Table`, `BarChart`, `LineChart`, `FolderTree`, `ArchFlow`, `GeoCard`, `Tabs`, `Callout`) for interactive pickers or calculators.
                 |""".trimMargin() + "\n"
             envFile.writeText(content)
 

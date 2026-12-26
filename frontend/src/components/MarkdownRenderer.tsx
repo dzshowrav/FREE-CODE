@@ -2,10 +2,12 @@ import React, { useMemo, useState } from "react";
 import { Lexer, type Token, type Tokens } from "marked";
 import { Check, Copy, ExternalLink, Sparkles } from "lucide-react";
 import { MermaidBlock } from "./MermaidBlock";
+import { GenerativeUIBlock } from "../generative/GenerativeUIBlock";
 
 interface MarkdownRendererProps {
   text: string;
   onOpenCodeAsArtifact?: (code: string, lang: string) => void;
+  onSubmitGenerativeUI?: (summary: string) => void;
 }
 
 const FencedCodeBlock: React.FC<{
@@ -155,6 +157,7 @@ function renderBlocks(
   tokens: Token[],
   keyPrefix: string,
   onOpenCodeAsArtifact?: (code: string, lang: string) => void,
+  onSubmitGenerativeUI?: (summary: string) => void,
 ): React.ReactNode {
   return tokens.map((tok, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -203,6 +206,9 @@ function renderBlocks(
         if (langName === "mermaid") {
           return <MermaidBlock key={key} code={c.text} />;
         }
+        if (langName === "freecode-ui" || langName === "dil" || langName === "openui") {
+          return <GenerativeUIBlock key={key} code={c.text} onSubmit={onSubmitGenerativeUI} />;
+        }
         return (
           <FencedCodeBlock
             key={key}
@@ -220,7 +226,7 @@ function renderBlocks(
             key={key}
             className="my-2 pl-3.5 border-l-2 border-[var(--fc-accent)]/60 text-[var(--fc-text-secondary)] italic space-y-1"
           >
-            {renderBlocks(bq.tokens, key, onOpenCodeAsArtifact)}
+            {renderBlocks(bq.tokens, key, onOpenCodeAsArtifact, onSubmitGenerativeUI)}
           </blockquote>
         );
       }
@@ -248,7 +254,7 @@ function renderBlocks(
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
-                  {renderBlocks(item.tokens, `${key}-item-${j}`, onOpenCodeAsArtifact)}
+                  {renderBlocks(item.tokens, `${key}-item-${j}`, onOpenCodeAsArtifact, onSubmitGenerativeUI)}
                 </div>
               </li>
             ))}
@@ -324,6 +330,7 @@ function renderBlocks(
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   text,
   onOpenCodeAsArtifact,
+  onSubmitGenerativeUI,
 }) => {
   const tokens = useMemo(() => {
     try {
@@ -335,7 +342,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 
   return (
     <div className="fc-markdown text-[14.5px] leading-relaxed text-[var(--fc-text-primary)] space-y-0.5">
-      {renderBlocks(tokens, "md", onOpenCodeAsArtifact)}
+      {renderBlocks(tokens, "md", onOpenCodeAsArtifact, onSubmitGenerativeUI)}
     </div>
   );
 };

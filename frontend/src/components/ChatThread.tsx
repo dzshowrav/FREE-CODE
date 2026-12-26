@@ -609,6 +609,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                             key={idx}
                             text={part.text}
                             onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+                            onSubmitGenerativeUI={onSend}
                           />
                         );
                       })}

@@ -1681,4 +1681,29 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText(/A\[Start\] --> B\[Done\]/)).toBeInTheDocument();
     expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
   });
+
+  it("renders Phase 5 GenerativeUIBlock (zero-eval DIL parser, interactive controls & submit callback)", () => {
+    const onSubmit = vi.fn();
+    const dil = [
+      "```freecode-ui",
+      '<Card title="Deploy Config">',
+      '  <RadioCards name="env" label="Target" options={["Staging","Production"]} value="Staging" />',
+      '  <Slider name="replicas" label="Replicas" min={1} max={10} step={1} value={3} />',
+      '  <Toggle name="canary" label="Canary rollout" />',
+      '  <BarChart title="Latency" data={[{"label":"p50","value":20},{"label":"p99","value":80}]} />',
+      '  <Button label="Apply Config" action="Apply deployment" />',
+      "</Card>",
+      "```",
+    ].join("\n");
+    const { container } = render(
+      <MarkdownRenderer text={dil} onSubmitGenerativeUI={onSubmit} />,
+    );
+    expect(screen.getByText("Interactive UI")).toBeInTheDocument();
+    expect(screen.getByText("Deploy Config")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /Production/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply Config" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toContain("Production");
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
 });
