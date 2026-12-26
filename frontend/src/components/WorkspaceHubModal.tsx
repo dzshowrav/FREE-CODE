@@ -12,6 +12,7 @@ import {
   Power,
   RefreshCw,
   Server,
+  Store,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -27,8 +28,9 @@ import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { opencodeClient } from "../api/opencodeClient";
+import { MarketplaceView } from "./MarketplaceView";
 
-export type HubTab = "tools" | "mcp" | "skills" | "plugins" | "agents";
+export type HubTab = "tools" | "mcp" | "skills" | "plugins" | "agents" | "marketplace";
 
 export interface RegisteredToolInfo {
   name: string;
@@ -199,13 +201,14 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
 
   const body = (
     <div className="space-y-4">
-      <div className="grid grid-cols-5 gap-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)]">
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)]">
         {[
           { value: "tools" as const, label: "Tools", count: tools.length, Icon: Wrench },
           { value: "mcp" as const, label: "MCP", count: mcpServers.length, Icon: Server },
           { value: "skills" as const, label: "Skills", count: skills.length, Icon: BookOpen },
           { value: "plugins" as const, label: "Plugins", count: plugins.length, Icon: Plug },
           { value: "agents" as const, label: "Agents", count: agents.length, Icon: Bot },
+          { value: "marketplace" as const, label: "Library", count: undefined, Icon: Store },
         ].map(({ value, label, count, Icon }) => {
           const active = tab === value;
           return (
@@ -223,7 +226,11 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
               <span className="truncate max-w-full">
                 {label}
               </span>
-              <span className="text-[10px] opacity-75 fc-mono">{count}</span>
+              {typeof count === "number" ? (
+                <span className="text-[10px] opacity-75 fc-mono">{count}</span>
+              ) : (
+                <span className="text-[10px] opacity-75 fc-mono">live</span>
+              )}
             </button>
           );
         })}
@@ -939,6 +946,14 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
               })
           )}
         </div>
+      )}
+
+      {tab === "marketplace" && (
+        <MarketplaceView
+          mcpServers={mcpServers}
+          onRefreshHub={onRefresh}
+          onToast={onToast}
+        />
       )}
     </div>
   );

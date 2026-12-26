@@ -2279,6 +2279,88 @@ export class OpencodeApiClient {
       controller.abort();
     };
   }
+
+  // Marketplace aggregator (Phase 6)
+  async getMarketplaceCatalog(params: { kind?: string; q?: string; limit?: number } = {}) {
+    const qs = new URLSearchParams();
+    if (params.kind) qs.set("kind", params.kind);
+    if (params.q) qs.set("q", params.q);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const res = await this.request<{
+      data: {
+        items: Array<{
+          id: string;
+          name: string;
+          description: string;
+          kind: "mcp" | "skill" | "plugin";
+          source: string;
+          url: string;
+          compatibility: "native" | "reusable-only" | "directory-only";
+          compatNote?: string;
+          installCommand?: string;
+          mcpConfig?: Record<string, unknown>;
+          verified?: boolean;
+          envHints?: string[];
+        }>;
+        directories: Array<{
+          id: string;
+          name: string;
+          kind: "mcp" | "skill" | "plugin";
+          url: string;
+          notes: string;
+          compatibility: "native" | "reusable-only" | "directory-only";
+        }>;
+        liveRegistryConnected: boolean;
+        totalMcpRegistry?: number;
+      };
+    }>(`/api/experimental/marketplace/catalog?${qs.toString()}`, {}, true);
+    return res.data;
+  }
+
+  async inspectMarketplaceItem(url: string) {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        url: string;
+        warning: string;
+        envHints: string[];
+        readmePreview?: string;
+      };
+    }>(
+      "/api/experimental/marketplace/inspect",
+      { method: "POST", body: JSON.stringify({ url }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async installMarketplaceItem(payload: {
+    id: string;
+    kind: "mcp" | "skill" | "plugin";
+    url?: string;
+    installCommand?: string;
+    mcpConfig?: Record<string, unknown>;
+  }) {
+    return this.request<{
+      ok: boolean;
+      kind: string;
+      id: string;
+      installCommand?: string;
+      note?: string;
+    }>(
+      "/api/experimental/marketplace/install",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async uninstallMarketplaceItem(id: string) {
+    return this.request<{ ok: boolean; removed: string }>(
+      "/api/experimental/marketplace/uninstall",
+      { method: "POST", body: JSON.stringify({ id }) },
+      true,
+    );
+  }
 }
 
 export const opencodeClient = new OpencodeApiClient();

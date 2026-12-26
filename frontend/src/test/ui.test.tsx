@@ -16,6 +16,7 @@ import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
 import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
+import { MarketplaceView } from "../components/MarketplaceView";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { TerminalDrawer } from "../components/TerminalDrawer";
@@ -1705,5 +1706,89 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit.mock.calls[0][0]).toContain("Production");
     expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
+
+  it("supports Phase 6 MarketplaceView, Security Review modal & zero-buffered SSE proxy guard", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "..");
+
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(extSrc).toContain("res.flushHeaders?.()");
+    expect(extSrc).toContain("/api/experimental/marketplace/catalog");
+
+    const mktSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-marketplace.ts"), "utf8");
+    expect(mktSrc).toContain("registry.modelcontextprotocol.io/v0/servers");
+    expect(mktSrc).toContain("Oct 31, 2026");
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/marketplace/catalog")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              items: [
+                {
+                  id: "mcp-seq",
+                  name: "Sequential Thinking",
+                  description: "Reasoning MCP server",
+                  kind: "mcp",
+                  source: "Official MCP Registry",
+                  url: "https://github.com/modelcontextprotocol/servers",
+                  compatibility: "native",
+                  installCommand: "npx -y @modelcontextprotocol/server-sequential-thinking",
+                  mcpConfig: { type: "local", command: ["npx", "-y", "@modelcontextprotocol/server-sequential-thinking"] },
+                },
+              ],
+              directories: [
+                {
+                  id: "dir-smithery",
+                  name: "Smithery",
+                  kind: "mcp",
+                  url: "https://smithery.ai",
+                  notes: "Directory only — hosted proxy ended Oct 31, 2026",
+                  compatibility: "directory-only",
+                },
+              ],
+              liveRegistryConnected: true,
+              totalMcpRegistry: 1200,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            ok: true,
+            url: "https://github.com/modelcontextprotocol/servers",
+            warning: "Review before installing.",
+            envHints: ["DEMO_API_KEY"],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const { container } = render(
+        <MarketplaceView
+          mcpServers={[
+            { name: "nararouter", status: { status: "needs_auth", error: "Unauthorized" } },
+          ]}
+          onRefreshHub={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      );
+      expect(await screen.findByText("Sequential Thinking")).toBeInTheDocument();
+      expect(screen.getByText(/Needs attention/i)).toBeInTheDocument();
+      expect(screen.getByText("Smithery")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Review & Install/i }));
+      expect(await screen.findByText("Security Review Before Install")).toBeInTheDocument();
+      expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });

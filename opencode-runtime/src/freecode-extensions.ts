@@ -4,6 +4,10 @@ import http from "node:http"
 import net from "node:net"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import {
+  inspectMarketplaceItem,
+  queryMarketplaceCatalog,
+} from "./freecode-marketplace"
 
 export interface ExtensionServerOptions {
   hostname: string
@@ -26,6 +30,10 @@ const CUSTOM_PROVIDER_KEY_RE = /^\/api\/experimental\/provider\/custom\/key\/?$/
 const CUSTOM_PROVIDER_KEY_ITEM_RE = /^\/api\/experimental\/provider\/custom\/key\/([^/]+)\/?$/
 const CUSTOM_PROVIDER_ITEM_RE = /^\/api\/experimental\/provider\/custom\/([^/]+)\/?$/
 const NARAROUTER_SETUP_RE = /^\/api\/experimental\/nararouter\/setup\/?$/
+const MARKETPLACE_CATALOG_RE = /^\/api\/experimental\/marketplace\/catalog\/?$/
+const MARKETPLACE_INSPECT_RE = /^\/api\/experimental\/marketplace\/inspect\/?$/
+const MARKETPLACE_INSTALL_RE = /^\/api\/experimental\/marketplace\/install\/?$/
+const MARKETPLACE_UNINSTALL_RE = /^\/api\/experimental\/marketplace\/uninstall\/?$/
 
 // In-memory live key cache synced from Android Keystore bridge (never persisted to disk or returned to clients)
 const runtimeKeys = new Map<string, string>()
@@ -897,6 +905,121 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       }
     }
 
+    // 12. GET /api/experimental/marketplace/catalog
+    if (method === "GET" && MARKETPLACE_CATALOG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const kind = parsedUrl.searchParams.get("kind") || "all"
+        const q = parsedUrl.searchParams.get("q") || ""
+        const limit = Number(parsedUrl.searchParams.get("limit") || "30")
+        const catalog = await queryMarketplaceCatalog({ kind, q, limit })
+        return sendJson(res, 200, { data: catalog })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Marketplace fetch failed" })
+      }
+    }
+
+    // 13. POST /api/experimental/marketplace/inspect
+    if (method === "POST" && MARKETPLACE_INSPECT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const targetUrl = typeof body.url === "string" ? body.url.trim() : ""
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          return sendJson(res, 400, { error: "Valid http(s) url required" })
+        }
+        const info = await inspectMarketplaceItem(targetUrl)
+        return sendJson(res, 200, { data: info })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Inspect failed" })
+      }
+    }
+
+    // 14. POST /api/experimental/marketplace/install
+    if (method === "POST" && MARKETPLACE_INSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const kind = body.kind === "mcp" || body.kind === "skill" || body.kind === "plugin" ? body.kind : "mcp"
+        const rawId = typeof body.id === "string" ? body.id : ""
+        const key = normalizeProviderId(rawId.replace(/^(mcp|reg|skill|plugin)-/, "") || rawId)
+        if (!key) return sendJson(res, 400, { error: "Item id required" })
+        const { path: cfgPath, data } = readGlobalConfig()
+        const nextData: Record<string, unknown> = { ...data }
+
+        if (kind === "mcp" && typeof body.mcpConfig === "object" && body.mcpConfig !== null) {
+          const mcpObj = typeof nextData.mcp === "object" && nextData.mcp !== null
+            ? { ...(nextData.mcp as Record<string, unknown>) }
+            : {}
+          const servers = typeof mcpObj.servers === "object" && mcpObj.servers !== null
+            ? { ...(mcpObj.servers as Record<string, unknown>) }
+            : {}
+          servers[key] = body.mcpConfig as Record<string, unknown>
+          mcpObj.servers = servers
+          nextData.mcp = mcpObj
+          writeGlobalConfig(cfgPath, nextData)
+          await triggerUpstreamReload(opts)
+          return sendJson(res, 200, { ok: true, kind, id: key, appliedTo: "mcp.servers" })
+        }
+
+        if (kind === "skill" || kind === "plugin") {
+          const field = kind === "skill" ? "skills" : "plugins"
+          const currentList = Array.isArray(nextData[field]) ? [...(nextData[field] as unknown[])] : []
+          const target = typeof body.installCommand === "string" && body.installCommand.trim()
+            ? body.installCommand.trim()
+            : typeof body.url === "string" ? body.url.trim() : key
+          if (kind === "plugin" && !currentList.includes(target)) {
+            currentList.push(target)
+            nextData[field] = currentList
+            writeGlobalConfig(cfgPath, nextData)
+            await triggerUpstreamReload(opts)
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            kind,
+            id: key,
+            installCommand: body.installCommand || undefined,
+            note:
+              kind === "skill"
+                ? "Run the reviewed install command in Terminal or approve execution."
+                : "Registered in FREE-CODE plugin config.",
+          })
+        }
+
+        return sendJson(res, 400, { error: "No installable payload provided for item" })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Install failed" })
+      }
+    }
+
+    // 15. POST /api/experimental/marketplace/uninstall
+    if (method === "POST" && MARKETPLACE_UNINSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const key = normalizeProviderId(typeof body.id === "string" ? body.id : "")
+        if (!key) return sendJson(res, 400, { error: "id required" })
+        const { path: cfgPath, data } = readGlobalConfig()
+        const mcpObj = typeof data.mcp === "object" && data.mcp !== null
+          ? { ...(data.mcp as Record<string, unknown>) }
+          : {}
+        const servers = typeof mcpObj.servers === "object" && mcpObj.servers !== null
+          ? { ...(mcpObj.servers as Record<string, unknown>) }
+          : {}
+        if (servers[key]) {
+          delete servers[key]
+          mcpObj.servers = servers
+          writeGlobalConfig(cfgPath, { ...data, mcp: mcpObj })
+          await triggerUpstreamReload(opts)
+          return sendJson(res, 200, { ok: true, removed: key })
+        }
+        return sendJson(res, 404, { error: "Installed MCP entry not found" })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Uninstall failed" })
+      }
+    }
+
     // Transparent guard for POST /api/pty so Android PTY sessions always use freecode-shell + terminfo
     if (method === "POST" && /^\/api\/pty\/?$/.test(urlPath)) {
       try {
@@ -973,15 +1096,26 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       },
       (upRes) => {
         const ct = String(upRes.headers["content-type"] || "")
-        if (ct.includes("application/json") || ct.includes("text/event-stream")) {
-          const outHeaders = { ...upRes.headers }
-          if (ct.includes("application/json")) delete outHeaders["content-length"]
-          res.writeHead(upRes.statusCode || 502, outHeaders)
-          upRes.setEncoding("utf8")
-          upRes.on("data", (text: string) => {
-            res.write(sanitizeBrandCopy(text))
+        if (ct.includes("text/event-stream")) {
+          // Pure zero-buffering pass-through for SSE streams so WebView connects immediately
+          res.writeHead(upRes.statusCode || 200, {
+            ...upRes.headers,
+            "cache-control": "no-cache, no-transform",
+            "x-accel-buffering": "no",
           })
-          upRes.on("end", () => res.end())
+          res.flushHeaders?.()
+          upRes.pipe(res)
+        } else if (ct.includes("application/json")) {
+          const chunks: Buffer[] = []
+          upRes.on("data", (c: Buffer) => chunks.push(c))
+          upRes.on("end", () => {
+            const rawText = Buffer.concat(chunks).toString("utf8")
+            const safe = sanitizeBrandCopy(rawText)
+            const outBuf = Buffer.from(safe, "utf8")
+            const outHeaders = { ...upRes.headers, "content-length": String(outBuf.byteLength) }
+            res.writeHead(upRes.statusCode || 502, outHeaders)
+            res.end(outBuf)
+          })
         } else {
           res.writeHead(upRes.statusCode || 502, upRes.headers)
           upRes.pipe(res)
