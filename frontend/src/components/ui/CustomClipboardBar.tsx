@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Clipboard, Copy, Scissors, TextSelect } from "lucide-react";
 import { nativeBridge } from "../../bridge/nativeBridge";
 
@@ -15,6 +15,7 @@ interface MenuState {
  * stock ActionMode floating bar (Cut / Copy / Paste / Select all).
  */
 export const CustomClipboardBar: React.FC = () => {
+  const barRef = useRef<HTMLDivElement | null>(null);
   const [menu, setMenu] = useState<MenuState>({
     open: false,
     x: 0,
@@ -22,6 +23,19 @@ export const CustomClipboardBar: React.FC = () => {
     target: null,
     selectedText: "",
   });
+
+  // Clamp toolbar strictly inside viewport after measuring actual rendered width
+  useLayoutEffect(() => {
+    if (!menu.open || !barRef.current) return;
+    const width = barRef.current.offsetWidth || 240;
+    const half = width / 2;
+    const minX = half + 8;
+    const maxX = Math.max(minX, window.innerWidth - half - 8);
+    const clamped = Math.min(maxX, Math.max(minX, menu.x));
+    if (Math.abs(clamped - menu.x) > 0.5) {
+      setMenu((prev) => ({ ...prev, x: clamped }));
+    }
+  }, [menu.open, menu.x, menu.target]);
 
   useEffect(() => {
     const openForElement = (el: EventTarget | null, clientX?: number, clientY?: number) => {
@@ -35,10 +49,11 @@ export const CustomClipboardBar: React.FC = () => {
       const sel = window.getSelection()?.toString() ?? "";
       if (!editable && !sel) return;
       const rect = editable?.getBoundingClientRect();
-      const x = Math.min(
-        window.innerWidth - 150,
-        Math.max(12, clientX ?? (rect ? rect.left + rect.width / 2 : window.innerWidth / 2)),
-      );
+      const approxHalf = 140;
+      const rawX = clientX ?? (rect ? rect.left + rect.width / 2 : window.innerWidth / 2);
+      const minX = approxHalf + 8;
+      const maxX = Math.max(minX, window.innerWidth - approxHalf - 8);
+      const x = Math.min(maxX, Math.max(minX, rawX));
       const y = Math.max(52, (clientY ?? (rect ? rect.top : window.innerHeight / 2)) - 52);
       setMenu({ open: true, x, y, target: editable, selectedText: sel });
     };
@@ -149,6 +164,7 @@ export const CustomClipboardBar: React.FC = () => {
 
   return (
     <div
+      ref={barRef}
       data-fc-clipboard-bar="1"
       role="toolbar"
       aria-label="FREE-CODE clipboard actions"

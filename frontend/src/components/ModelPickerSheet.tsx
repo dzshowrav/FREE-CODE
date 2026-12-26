@@ -45,8 +45,14 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
     return () => clearTimeout(timer);
   }, [open]);
 
+  const formatProviderLabel = (id: string, rawName?: string): string => {
+    const clean = (rawName || id).trim();
+    if (id.toLowerCase() === "opencode" || /^opencode$/i.test(clean)) return "FREE-CODE";
+    return clean;
+  };
+
   const providerNames = useMemo(
-    () => new Map(providers.map((p) => [p.id, p.name || p.id])),
+    () => new Map(providers.map((p) => [p.id, formatProviderLabel(p.id, p.name)])),
     [providers],
   );
 
@@ -67,7 +73,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
     }
     return Array.from(counts.entries()).map(([id, count]) => ({
       id,
-      name: providerNames.get(id) || id,
+      name: formatProviderLabel(id, providerNames.get(id)),
       count,
     }));
   }, [chatModels, providerNames]);
@@ -119,7 +125,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
       </div>
 
       {(availableProviders.length > 1 || freeCount > 0) && (
-        <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="shrink-0 min-h-[42px] py-1 mb-0.5 flex items-center gap-1.5 overflow-x-auto fc-scroll-x">
           <button
             type="button"
             onClick={() => setProviderFilter("all")}
@@ -176,7 +182,7 @@ export const ModelPickerSheet: React.FC<ModelPickerSheetProps> = ({
           filtered.map((m) => {
             const ref = `${m.providerID}/${m.id}`;
             const active = ref === activeModelRef;
-            const pName = providerNames.get(m.providerID) || m.providerID;
+            const pName = formatProviderLabel(m.providerID, providerNames.get(m.providerID));
             const free = isFreeModel(m);
             const priceLabel = formatModelPrice(m);
             return (

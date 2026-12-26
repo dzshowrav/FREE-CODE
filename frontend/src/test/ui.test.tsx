@@ -15,6 +15,7 @@ import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
 import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { RetryStatusBanner } from "../components/RetryStatusBanner";
+import { LaunchSplash } from "../components/LaunchSplash";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
 import { TerminalDrawer } from "../components/TerminalDrawer";
@@ -215,7 +216,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       />,
     );
     assertZeroNativeStockChrome(document.body);
-    fireEvent.click(screen.getByRole("button", { name: /OpenCode \(1\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: /FREE-CODE \(1\)/ }));
     expect(screen.queryByText("Nemotron 3.5 Super")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: /SubQ Savant 1\.4 Free/ }));
     expect(onSelectModel).toHaveBeenCalledWith("opencode/big-pickle");
@@ -1599,5 +1600,70 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     expect(svcSrc).toContain('getMethod("pid")');
     expect(svcSrc).not.toContain("return proc.pid()");
+  });
+
+  it("renders Phase 3 LaunchSplash prototype cleanly & respects split bootstrap/splash", () => {
+    const { container } = render(
+      <LaunchSplash
+        serviceStatus={{
+          status: "starting",
+          label: "Starting",
+          detail: "Starting local engine...",
+          port: 4096,
+          wakeLockHeld: false,
+        }}
+        connected={false}
+      />,
+    );
+    expect(screen.getByText("FREE CODE")).toBeInTheDocument();
+    expect(screen.getByText("Starting local engine...")).toBeInTheDocument();
+    expect(container.querySelector(".fc-launch-aura")).toBeTruthy();
+    expect(container.querySelectorAll(".fc-launch-loop-line")).toHaveLength(2);
+    expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
+
+  it("enforces Phase 3 screenshot fixes: clipboard clamp, single SessionDrawer logo & ModelPickerSheet FREE-CODE label", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "..");
+
+    const drawerSrc = fs.readFileSync(path.join(root, "frontend/src/components/SessionDrawer.tsx"), "utf8");
+    expect(drawerSrc).toContain("<BrandMark size={26} showWordmark={false} />");
+
+    const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");
+    expect(clipSrc).toContain("useLayoutEffect");
+    expect(clipSrc).toContain("window.innerWidth - half - 8");
+
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    expect(appSrc).toContain("<LaunchSplash");
+
+    render(
+      <ModelPickerSheet
+        open={true}
+        onClose={vi.fn()}
+        providers={[{ id: "opencode", name: "OpenCode" }]}
+        models={[
+          {
+            id: "big-pickle",
+            modelID: "big-pickle",
+            providerID: "opencode",
+            name: "Big Pickle",
+            status: "active",
+            enabled: true,
+          },
+          {
+            id: "glm-5",
+            modelID: "glm-5",
+            providerID: "nararouter",
+            name: "GLM 5",
+            status: "active",
+            enabled: true,
+          },
+        ]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "FREE-CODE (1)" })).toBeInTheDocument();
   });
 });

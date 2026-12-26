@@ -396,7 +396,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           className="fc-focus-ring w-full min-h-[56px] border-t border-[var(--fc-border)] flex items-center gap-2.5 px-3.5 text-left hover:bg-[var(--fc-bg-hover)] transition-colors"
           style={isMobileDrawer ? { paddingBottom: "var(--fc-safe-bottom)" } : undefined}
         >
-          <BrandMark size={26} />
+          <BrandMark size={26} showWordmark={false} />
           <div className="min-w-0 flex-1">
             <div className="text-[13.5px] font-semibold text-[var(--fc-text-primary)] truncate">
               FREE-CODE Workspace

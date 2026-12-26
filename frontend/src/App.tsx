@@ -43,6 +43,7 @@ import type {
   UsageLimitsInfo,
 } from "./types/opencode";
 import { BootstrapSplash } from "./components/BootstrapSplash";
+import { LaunchSplash } from "./components/LaunchSplash";
 import { CustomClipboardBar } from "./components/ui/CustomClipboardBar";
 import { isFreeModel } from "./utils/modelPricing";
 import { ChatThread } from "./components/ChatThread";
@@ -1939,33 +1940,27 @@ export const App: React.FC = () => {
     [sessions, activeSessionId, runningSessions],
   );
 
-  const showSplash =
-    !bootstrap.ready ||
-    (nativeBridge.isAndroidHost() &&
-      !sseConnected &&
-      serviceStatus.status !== "error" &&
-      serviceStatus.status !== "stopped" &&
-      serviceStatus.status !== "restarting");
+  const showBootstrap = !bootstrap.ready || Boolean(bootstrap.error);
+  const showLaunchSplash =
+    !showBootstrap &&
+    nativeBridge.isAndroidHost() &&
+    !sseConnected &&
+    serviceStatus.status !== "error" &&
+    serviceStatus.status !== "stopped" &&
+    serviceStatus.status !== "restarting";
 
-  if (showSplash) {
+  if (showBootstrap) {
     return (
       <BootstrapSplash
-        state={
-          !bootstrap.ready
-            ? bootstrap
-            : {
-                step: "ready",
-                stepLabel: "Connecting",
-                message: "Connecting to FREE-CODE local engine...",
-                progress: 96,
-                ready: false,
-                error: null,
-              }
-        }
+        state={bootstrap}
         connected={sseConnected}
         onRetry={() => nativeBridge.startBootstrap()}
       />
     );
+  }
+
+  if (showLaunchSplash) {
+    return <LaunchSplash serviceStatus={serviceStatus} connected={sseConnected} />;
   }
 
   return (
