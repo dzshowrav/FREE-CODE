@@ -62,6 +62,7 @@ interface WorkspaceHubModalProps {
   onSelectAgent: (agentId: string) => Promise<void>;
   onMentionAgent: (agentName: string) => void;
   onAgentsChanged?: () => void;
+  onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
 export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
@@ -87,6 +88,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   onSelectAgent,
   onMentionAgent,
   onAgentsChanged,
+  onToast,
 }) => {
   const [tab, setTab] = useState<HubTab>(initialTab);
   const [agentFormOpen, setAgentFormOpen] = useState(false);
@@ -958,7 +960,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
           <MarketplaceView
             mcpServers={Array.isArray(mcpServers) ? mcpServers : []}
             onRefreshHub={onRefresh}
-            onToast={onToast}
+            onToast={onToast ?? (() => {})}
           />
         </ErrorBoundary>
       )}

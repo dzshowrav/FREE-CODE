@@ -2688,6 +2688,7 @@ export const App: React.FC = () => {
         agents={agents}
         activeAgentId={activeAgentId}
         onRefresh={() => void loadCapabilities()}
+        onToast={pushToast}
         onSyncMcpJson={() => syncMcpJsonConfigs(mcpServers, true)}
         onAddMcp={async (name, cfg) => {
           await persistMcpToConfig(name, cfg);

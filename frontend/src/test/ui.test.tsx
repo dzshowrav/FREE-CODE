@@ -2049,6 +2049,37 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(svcSrc).toContain("FREECODE_ANDROID_BRIDGE");
     expect(svcSrc).toContain("ACTION_VIEW");
     expect(termSrc).not.toContain('h-[100dvh]');
+    // Regression guard: opening Marketplace tab inside WorkspaceHubModal must never throw ReferenceError: onToast is not defined
+    const hubSrc = fs.readFileSync(path.join(root, "frontend/src/components/WorkspaceHubModal.tsx"), "utf8");
+    expect(hubSrc).toContain("onToast?:");
+    expect(hubSrc).toContain("onToast ?? (() => {})");
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    expect(appSrc).toMatch(/<WorkspaceHubModal[\s\S]{0,600}onToast=\{pushToast\}/);
+    const hubView = render(
+      <WorkspaceHubModal
+        open={true}
+        initialTab="marketplace"
+        onClose={vi.fn()}
+        mcpServers={[]}
+        mcpResources={{} as never}
+        skills={[]}
+        plugins={[]}
+        agents={[]}
+        activeAgentId=""
+        onRefresh={vi.fn()}
+        onAddMcp={vi.fn()}
+        onToggleMcp={vi.fn()}
+        onRemoveMcp={vi.fn()}
+        onRunSkill={vi.fn()}
+        onCheckPluginUpdates={vi.fn()}
+        onUpdatePlugins={vi.fn()}
+        onAddPluginPackage={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onMentionAgent={vi.fn()}
+      />,
+    );
+    expect(hubView.getAllByPlaceholderText(/Search live MCP registry/i).length).toBeGreaterThanOrEqual(2);
+    expect(hubView.queryByText(/onToast is not defined/i)).toBeNull();
     expect(termSrc).not.toMatch(/setTimeout\(\(\) => \{\s*if \(!touchStateRef\.current\.moved\) \{\s*setMoreOpen\(true\);/);
     const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");
     expect(clipSrc).toContain("handleDeleteSelected");

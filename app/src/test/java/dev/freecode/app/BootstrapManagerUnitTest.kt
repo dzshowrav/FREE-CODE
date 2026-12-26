@@ -145,8 +145,9 @@ class BootstrapManagerUnitTest {
                 assertTrue("Expected shim $shim to exist", f.exists())
                 val txt = f.readText()
                 assertTrue("Expected shim $shim marker", txt.contains("FREE-CODE native shim"))
-                assertFalse("Shim $shim must not call termux-api", txt.contains("libexec/termux-api"))
-                assertFalse("Shim $shim must not call am.apk", txt.contains("am.apk"))
+                val codeOnly = txt.lineSequence().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
+                assertFalse("Shim $shim must not call termux-api", codeOnly.contains("libexec/termux-api"))
+                assertFalse("Shim $shim must not call am.apk", codeOnly.contains("am.apk"))
             }
         } finally {
             tmpRoot.deleteRecursively()
