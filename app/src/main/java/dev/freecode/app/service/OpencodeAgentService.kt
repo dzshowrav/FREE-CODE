@@ -291,6 +291,21 @@ class OpencodeAgentService : Service() {
                 dirty = true
             }
 
+            // Backfill Authorization header template on existing nararouter MCP entry (zero plaintext key on disk)
+            val mcpRoot = root.optJSONObject("mcp")
+            val mcpServers = mcpRoot?.optJSONObject("servers")
+            val naraMcp = mcpServers?.optJSONObject("nararouter")
+            if (naraMcp != null) {
+                val headersObj = naraMcp.optJSONObject("headers") ?: org.json.JSONObject().also {
+                    naraMcp.put("headers", it)
+                    dirty = true
+                }
+                if (!headersObj.has("Authorization") && !headersObj.has("authorization")) {
+                    headersObj.put("Authorization", "Bearer {env:NARAROUTER_API_KEY}")
+                    dirty = true
+                }
+            }
+
             // Phase 7: Non-destructive token-efficiency defaults (only set when missing, never overwrite user edits)
             val compaction = root.optJSONObject("compaction") ?: org.json.JSONObject().also {
                 root.put("compaction", it)
@@ -427,10 +442,20 @@ class OpencodeAgentService : Service() {
                 appendSanitizedLog("opencode process launched on :$launchPort")
 
                 val readerJob = launch(Dispatchers.IO) {
-                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                        var line: String?
-                        while (reader.readLine().also { line = it } != null) {
-                            appendSanitizedLog(line!!)
+                    try {
+                        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                            var line: String?
+                            while (isActive && reader.readLine().also { line = it } != null) {
+                                appendSanitizedLog(line!!)
+                            }
+                        }
+                    } catch (_: java.io.InterruptedIOException) {
+                        // Normal cancellation during engine stop/restart
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        // Normal coroutine cancellation
+                    } catch (err: java.io.IOException) {
+                        if (isActive && proc.isAlive) {
+                            appendSanitizedLog("Log reader ended: ${err.message ?: err.javaClass.simpleName}")
                         }
                     }
                 }

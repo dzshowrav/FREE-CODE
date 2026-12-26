@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import Alpine from "alpinejs";
 import "./styles/tokens.css";
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 
 declare global {
   interface Window {
@@ -15,6 +16,8 @@ Alpine.start();
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary fallbackTitle="FREE-CODE encountered a display error">
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>,
 );

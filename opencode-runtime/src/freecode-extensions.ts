@@ -216,20 +216,26 @@ function buildModelsUrl(baseURL: string): string {
   return `${clean}/v1/models`
 }
 
+function sanitizeApiKey(raw: string | undefined): string {
+  if (!raw) return ""
+  return raw.trim().replace(/^Bearer\s+/i, "").trim()
+}
+
 async function fetchGatewayModels(input: {
   baseURL: string
   protocol: CustomProtocol
   apiKey?: string
   headers?: Record<string, string>
-}): Promise<{ ok: boolean; status: number; url: string; latencyMs: number; models: Array<{ id: string; name?: string }>; error?: string }> {
+}): Promise<{ ok: boolean; status: number; url: string; latencyMs: number; models: Array<{ id: string; name?: string }>; error?: string; warning?: string }> {
   const url = buildModelsUrl(input.baseURL)
   const started = Date.now()
   try {
-    const hdrs: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       Accept: "application/json",
       ...(input.headers ?? {}),
     }
-    const key = input.apiKey?.trim()
+    const hdrs: Record<string, string> = { ...baseHeaders }
+    const key = sanitizeApiKey(input.apiKey)
     if (key) {
       if (input.protocol === "anthropic-messages") {
         if (!hdrs["x-api-key"] && !hdrs["X-API-Key"]) hdrs["x-api-key"] = key
@@ -238,21 +244,38 @@ async function fetchGatewayModels(input: {
         hdrs.Authorization = `Bearer ${key}`
       }
     }
-    const resp = await fetch(url, {
+    let resp = await fetch(url, {
       method: "GET",
       headers: hdrs,
       signal: AbortSignal.timeout(12000),
     })
+    let warning: string | undefined
+    if (resp.status === 401 && key && input.protocol !== "anthropic-messages") {
+      // Retry without Authorization so gateways with public /v1/models (e.g. NaraRouter) still populate catalog metadata
+      const pubResp = await fetch(url, {
+        method: "GET",
+        headers: baseHeaders,
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null)
+      if (pubResp && pubResp.ok) {
+        resp = pubResp
+        warning = "API key rejected (401) — verify/rotate your key. Loaded public model list only; a valid key is required for chat & MCP."
+      }
+    }
     const latencyMs = Date.now() - started
     const text = await resp.text()
     if (!resp.ok) {
+      const cleanErr =
+        resp.status === 401
+          ? "API key rejected (401) — verify or rotate your API key from the provider dashboard."
+          : `HTTP ${resp.status}: ${text.slice(0, 180)}`
       return {
         ok: false,
         status: resp.status,
         url,
         latencyMs,
         models: [],
-        error: `HTTP ${resp.status}: ${text.slice(0, 180)}`,
+        error: cleanErr,
       }
     }
     let parsed: unknown = null
@@ -289,7 +312,7 @@ async function fetchGatewayModels(input: {
         models.push(name ? { id, name } : { id })
       }
     }
-    return { ok: true, status: resp.status, url, latencyMs, models }
+    return { ok: true, status: warning ? 401 : resp.status, url, latencyMs, models, ...(warning ? { warning } : {}) }
   } catch (err) {
     return {
       ok: false,
@@ -724,7 +747,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
             )
           : undefined
         const result = await fetchGatewayModels({ baseURL, protocol, apiKey, headers })
-        return sendJson(res, result.ok ? 200 : 502, result)
+        return sendJson(res, 200, result)
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: (err as Error).message || "Discovery failed" })
       }
@@ -754,13 +777,14 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         }
         const apiKey = await resolveGatewayApiKey(opts.dbPath, providerId || undefined, body.apiKey)
         const result = await fetchGatewayModels({ baseURL, protocol, apiKey })
+        const authRejected = Boolean(result.warning)
         return sendJson(res, 200, {
-          ok: result.ok,
+          ok: result.ok && !authRejected,
           status: result.status,
           latencyMs: result.latencyMs,
           modelCount: result.models.length,
           url: result.url,
-          error: result.error,
+          error: authRejected ? result.warning : result.error,
         })
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: (err as Error).message || "Connection test failed" })

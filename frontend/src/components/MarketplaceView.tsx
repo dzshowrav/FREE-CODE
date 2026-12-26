@@ -107,18 +107,20 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         limit: 30,
         cursor,
       });
+      const safeItems = Array.isArray(data?.items) ? data.items : [];
+      const safeDirs = Array.isArray(data?.directories) ? data.directories : [];
       if (cursor) {
         setItems((prev) => {
           const seen = new Set(prev.map((p) => p.id));
-          return [...prev, ...(data.items || []).filter((it) => !seen.has(it.id))];
+          return [...prev, ...safeItems.filter((it) => it && !seen.has(it.id))];
         });
       } else {
-        setItems(data.items || []);
+        setItems(safeItems);
       }
-      setDirectories(data.directories || []);
-      setLiveConnected(Boolean(data.liveRegistryConnected || data.githubLiveConnected));
-      setTotalRegistry(data.totalMcpRegistry ?? data.totalItems);
-      setNextCursor(data.nextCursor);
+      setDirectories(safeDirs);
+      setLiveConnected(Boolean(data?.liveRegistryConnected || data?.githubLiveConnected));
+      setTotalRegistry(data?.totalMcpRegistry ?? data?.totalItems);
+      setNextCursor(data?.nextCursor);
     } catch (err) {
       onToast(`Marketplace unavailable: ${(err as Error).message}`, "caution");
     } finally {
@@ -134,16 +136,33 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     return () => window.clearTimeout(t);
   }, [kind, query, loadCatalog]);
 
-  const needsAttention = useMemo(
-    () =>
-      mcpServers.filter(
-        (m) => m.status.status === "needs_auth" || m.status.status === "failed",
-      ),
+  const safeMcpServers = useMemo(
+    () => (Array.isArray(mcpServers) ? mcpServers.filter((m) => m && typeof m === "object") : []),
     [mcpServers],
   );
+  const readMcpStatus = (srv: McpServerInfo): { status: string; error?: string } => {
+    const raw = (srv as { status?: unknown }).status;
+    if (typeof raw === "string") return { status: raw };
+    if (raw && typeof raw === "object") {
+      const obj = raw as { status?: unknown; error?: unknown };
+      return {
+        status: typeof obj.status === "string" ? obj.status : "unknown",
+        error: typeof obj.error === "string" ? obj.error : undefined,
+      };
+    }
+    return { status: "unknown" };
+  };
+  const needsAttention = useMemo(
+    () =>
+      safeMcpServers.filter((m) => {
+        const st = readMcpStatus(m).status;
+        return st === "needs_auth" || st === "failed";
+      }),
+    [safeMcpServers],
+  );
   const activeMcps = useMemo(
-    () => mcpServers.filter((m) => m.status.status === "connected"),
-    [mcpServers],
+    () => safeMcpServers.filter((m) => readMcpStatus(m).status === "connected"),
+    [safeMcpServers],
   );
 
   const filteredItems = useMemo(() => {
@@ -295,8 +314,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                   <div className="text-[13px] font-semibold text-[var(--fc-text-primary)] truncate">
                     {srv.name}
                   </div>
-                  <div className="text-[11.5px] text-[var(--fc-text-secondary)] truncate">
-                    {"error" in srv.status && srv.status.error ? srv.status.error : srv.status.status}
+                  <div className="text-[11.5px] text-[var(--fc-text-secondary)] break-words">
+                    {(() => {
+                      const st = readMcpStatus(srv);
+                      return st.error || st.status;
+                    })()}
                   </div>
                 </div>
                 <button

@@ -126,8 +126,9 @@ class ApiKeyVault(context: Context) {
 
     fun saveProviderKey(providerId: String, apiKey: String) {
         val normalizedId = sanitizeProviderId(providerId)
-        if (normalizedId.isBlank() || apiKey.isBlank()) return
-        writeString(KEY_PREFIX_PROVIDER + normalizedId, apiKey.trim())
+        val cleanKey = apiKey.trim().replace(Regex("^Bearer\\s+", RegexOption.IGNORE_CASE), "").trim()
+        if (normalizedId.isBlank() || cleanKey.isBlank()) return
+        writeString(KEY_PREFIX_PROVIDER + normalizedId, cleanKey)
     }
 
     fun getProviderKey(providerId: String): String? {

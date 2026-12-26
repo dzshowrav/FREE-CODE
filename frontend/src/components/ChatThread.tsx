@@ -834,7 +834,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       )}
 
       {/* Composer + Live Token HUD */}
-      <div className="fc-composer-shell border-t border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 pt-2 pb-2.5">
+      <div className="fc-composer-shell bg-transparent px-3 pt-1.5 pb-2.5">
         <div className="max-w-3xl mx-auto">
           <SlashCommandSheet
             mode={trigger.mode}

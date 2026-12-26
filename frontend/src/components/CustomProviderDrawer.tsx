@@ -117,11 +117,17 @@ export const CustomProviderDrawer: React.FC<CustomProviderDrawerProps> = ({
       if (res.ok) {
         const discovered = res.models.map((m) => m.id);
         setModelIds((prev) => Array.from(new Set([...prev, ...discovered])));
+        const warn = (res as { warning?: string }).warning;
         setTestResult({
-          ok: true,
-          detail: `Found ${discovered.length} model(s) in ${res.latencyMs}ms`,
+          ok: !warn,
+          detail: warn
+            ? `${warn} (${discovered.length} public model(s) loaded)`
+            : `Found ${discovered.length} model(s) in ${res.latencyMs}ms`,
         });
-        onToast(`Fetched ${discovered.length} live model(s)`, "success");
+        onToast(
+          warn ? warn : `Fetched ${discovered.length} live model(s)`,
+          warn ? "caution" : "success",
+        );
       } else {
         setTestResult({ ok: false, detail: res.error || `HTTP ${res.status}` });
         onToast(res.error || "Could not fetch models", "danger");
@@ -399,14 +405,18 @@ export const CustomProviderDrawer: React.FC<CustomProviderDrawerProps> = ({
 
         {testResult && (
           <div
-            className={`px-3 py-2 rounded-[var(--fc-radius-md)] border text-[12px] flex items-center gap-2 ${
+            className={`px-3 py-2 rounded-[var(--fc-radius-md)] border text-[12px] flex items-start gap-2 overflow-hidden ${
               testResult.ok
                 ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/40 text-[var(--fc-text-primary)]"
                 : "bg-[var(--fc-danger-soft)] border-[var(--fc-danger)]/40 text-[var(--fc-danger)]"
             }`}
           >
-            {testResult.ok ? <Check className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" /> : <X className="w-3.5 h-3.5 shrink-0" />}
-            <span>{testResult.detail}</span>
+            {testResult.ok ? (
+              <Check className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0 mt-0.5" />
+            ) : (
+              <X className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            )}
+            <span className="min-w-0 flex-1 break-words">{testResult.detail}</span>
           </div>
         )}
 

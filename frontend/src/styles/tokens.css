@@ -601,3 +601,21 @@ button:not(:disabled):active,
 [data-motion="reduced"] *::after {
   transition-duration: 0.01ms !important;
 }
+
+/* Smooth Android WebView touch scrollback & hidden stock scrollbar inside xterm */
+.xterm,
+.xterm-screen,
+.xterm-viewport {
+  touch-action: pan-y !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+.xterm-viewport {
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.xterm-viewport::-webkit-scrollbar {
+  display: none;
+}

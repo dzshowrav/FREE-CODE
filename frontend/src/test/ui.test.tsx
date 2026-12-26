@@ -18,6 +18,7 @@ import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
 import { QueueTray, loadPersistedTrayToasts, STORAGE_TRAY_TOASTS } from "../components/composer/QueueTray";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ComposerMetaBar } from "../components/composer/ComposerMetaBar";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
@@ -1970,5 +1971,71 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     fireEvent.click(screen.getByRole("button", { name: /Token Budget/i }));
     expect(screen.getByText("Compaction summary model (optional)")).toBeInTheDocument();
     expect(screen.getByText("Session default")).toBeInTheDocument();
+  });
+
+  it("fixes v1.0.36: ErrorBoundary, Marketplace safe guards, transparent composer, NaraRouter 401 fallback, InterruptedIOException & Terminal actions menu", async () => {
+    const root = path.resolve(process.cwd(), "..");
+
+    // 1. Composer outer strip is transparent
+    const chatSrc = fs.readFileSync(path.join(root, "frontend/src/components/ChatThread.tsx"), "utf8");
+    expect(chatSrc).toContain("fc-composer-shell bg-transparent");
+
+    // 2. Marketplace ErrorBoundary catches runtime crash cleanly with Back/Retry
+    const Crasher: React.FC = () => {
+      throw new Error("Simulated marketplace crash");
+    };
+    const spyErr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onBack = vi.fn();
+    render(
+      <ErrorBoundary fallbackTitle="Marketplace could not render" onBack={onBack}>
+        <Crasher />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText("Marketplace could not render")).toBeInTheDocument();
+    expect(screen.getByText("Simulated marketplace crash")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    spyErr.mockRestore();
+
+    // 3. MarketplaceView survives malformed status (no TypeError blank screen)
+    const { container } = render(
+      <MarketplaceView
+        mcpServers={[{ name: "broken", status: undefined as never }]}
+        onRefreshHub={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByPlaceholderText(/Search live MCP registry/i)).toBeInTheDocument();
+    assertZeroNativeStockChrome(container);
+
+    // 4. NaraRouter 401 public catalog fallback + key sanitization + overflow guard
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(extSrc).toContain("sanitizeApiKey");
+    expect(extSrc).toContain("Loaded public model list only");
+    const drawerSrc = fs.readFileSync(path.join(root, "frontend/src/components/CustomProviderDrawer.tsx"), "utf8");
+    expect(drawerSrc).toContain("min-w-0 flex-1 break-words");
+
+    // 5. Kotlin InterruptedIOException catch + MCP Authorization backfill + Bearer strip
+    const svcSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/service/OpencodeAgentService.kt"),
+      "utf8",
+    );
+    expect(svcSrc).toContain("java.io.InterruptedIOException");
+    expect(svcSrc).toContain("Bearer {env:NARAROUTER_API_KEY}");
+    const vaultSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/security/ApiKeyVault.kt"),
+      "utf8",
+    );
+    expect(vaultSrc).toContain("^Bearer\\\\s+");
+
+    // 6. Terminal touch scrolling CSS + Copy/Paste/More actions menu
+    const cssSrc = fs.readFileSync(path.join(root, "frontend/src/styles/tokens.css"), "utf8");
+    expect(cssSrc).toContain(".xterm-viewport");
+    render(<TerminalDrawer open={true} onClose={vi.fn()} onToast={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal actions menu" }));
+    expect(screen.getByText("Select URL")).toBeInTheDocument();
+    expect(screen.getByText("Share transcript")).toBeInTheDocument();
+    expect(screen.getByText("Kill process")).toBeInTheDocument();
+    expect(screen.getByText("Keep screen on")).toBeInTheDocument();
   });
 });

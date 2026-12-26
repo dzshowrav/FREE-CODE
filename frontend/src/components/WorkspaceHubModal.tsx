@@ -29,6 +29,7 @@ import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { opencodeClient } from "../api/opencodeClient";
 import { MarketplaceView } from "./MarketplaceView";
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 
 export type HubTab = "tools" | "mcp" | "skills" | "plugins" | "agents" | "marketplace";
 
@@ -949,11 +950,17 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
       )}
 
       {tab === "marketplace" && (
-        <MarketplaceView
-          mcpServers={mcpServers}
-          onRefreshHub={onRefresh}
-          onToast={onToast}
-        />
+        <ErrorBoundary
+          fallbackTitle="Marketplace could not render"
+          onBack={() => setTab("mcp")}
+          onReset={() => void onRefresh()}
+        >
+          <MarketplaceView
+            mcpServers={Array.isArray(mcpServers) ? mcpServers : []}
+            onRefreshHub={onRefresh}
+            onToast={onToast}
+          />
+        </ErrorBoundary>
       )}
     </div>
   );

@@ -4,12 +4,19 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import {
+  Clipboard,
+  Copy,
   Keyboard,
   Layers,
+  Link2,
+  MoreVertical,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings,
+  Share2,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -83,9 +90,23 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<PtyItem | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [urlPickerOpen, setUrlPickerOpen] = useState(false);
+  const [detectedUrls, setDetectedUrls] = useState<string[]>([]);
+  const [keepScreenOn, setKeepScreenOn] = useState(false);
   const [prefs, setPrefs] = useState<TerminalPreferences>(() =>
     nativeBridge.getTerminalPreferences(),
   );
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStateRef = useRef<{
+    active: boolean;
+    lastY: number;
+    accumPx: number;
+    moved: boolean;
+    velocityY: number;
+    lastTs: number;
+    rafId: number | null;
+  }>({ active: false, lastY: 0, accumPx: 0, moved: false, velocityY: 0, lastTs: 0, rafId: null });
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -245,6 +266,102 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       term.loadAddon(fit);
       term.loadAddon(new WebLinksAddon());
       term.open(hostRef.current);
+      // Enable smooth single-finger touch scrollback + long-press Copy/Paste/More menu on Android WebView
+      const hostEl = hostRef.current;
+      const linePx = Math.max(14, Math.round(13 * 1.25));
+      const clearLongPress = () => {
+        if (longPressTimerRef.current !== null) {
+          window.clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+      };
+      const stopInertia = () => {
+        if (touchStateRef.current.rafId !== null) {
+          window.cancelAnimationFrame(touchStateRef.current.rafId);
+          touchStateRef.current.rafId = null;
+        }
+      };
+      const onTouchStart = (e: TouchEvent) => {
+        if (e.touches.length !== 1) return;
+        stopInertia();
+        const y = e.touches[0].clientY;
+        touchStateRef.current = {
+          active: true,
+          lastY: y,
+          accumPx: 0,
+          moved: false,
+          velocityY: 0,
+          lastTs: performance.now(),
+          rafId: null,
+        };
+        clearLongPress();
+        longPressTimerRef.current = window.setTimeout(() => {
+          if (!touchStateRef.current.moved) {
+            setMoreOpen(true);
+          }
+        }, 550);
+      };
+      const onTouchMove = (e: TouchEvent) => {
+        if (!touchStateRef.current.active || e.touches.length !== 1) return;
+        const y = e.touches[0].clientY;
+        const now = performance.now();
+        const dy = touchStateRef.current.lastY - y;
+        const dt = Math.max(1, now - touchStateRef.current.lastTs);
+        touchStateRef.current.lastY = y;
+        touchStateRef.current.lastTs = now;
+        if (Math.abs(dy) > 3) {
+          touchStateRef.current.moved = true;
+          clearLongPress();
+        }
+        touchStateRef.current.velocityY = dy / dt;
+        touchStateRef.current.accumPx += dy;
+        const lines = Math.trunc(touchStateRef.current.accumPx / linePx);
+        if (lines !== 0) {
+          term?.scrollLines(lines);
+          touchStateRef.current.accumPx -= lines * linePx;
+        }
+        if (touchStateRef.current.moved && e.cancelable) {
+          e.preventDefault();
+        }
+      };
+      const onTouchEnd = () => {
+        clearLongPress();
+        if (!touchStateRef.current.active) return;
+        touchStateRef.current.active = false;
+        let v = touchStateRef.current.velocityY;
+        if (Math.abs(v) < 0.08) return;
+        let accum = 0;
+        let prev = performance.now();
+        const step = (ts: number) => {
+          const dt = Math.min(32, Math.max(1, ts - prev));
+          prev = ts;
+          v *= Math.pow(0.92, dt / 16);
+          if (Math.abs(v) < 0.04) {
+            touchStateRef.current.rafId = null;
+            return;
+          }
+          accum += v * dt;
+          const lines = Math.trunc(accum / linePx);
+          if (lines !== 0) {
+            term?.scrollLines(lines);
+            accum -= lines * linePx;
+          }
+          touchStateRef.current.rafId = window.requestAnimationFrame(step);
+        };
+        touchStateRef.current.rafId = window.requestAnimationFrame(step);
+      };
+      hostEl.addEventListener("touchstart", onTouchStart, { passive: true });
+      hostEl.addEventListener("touchmove", onTouchMove, { passive: false });
+      hostEl.addEventListener("touchend", onTouchEnd, { passive: true });
+      hostEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
+      (hostEl as unknown as { __fcCleanupTouch?: () => void }).__fcCleanupTouch = () => {
+        clearLongPress();
+        stopInertia();
+        hostEl.removeEventListener("touchstart", onTouchStart);
+        hostEl.removeEventListener("touchmove", onTouchMove);
+        hostEl.removeEventListener("touchend", onTouchEnd);
+        hostEl.removeEventListener("touchcancel", onTouchEnd);
+      };
       term.onData((data) => {
         let outgoing = data;
         if (ctrlRef.current && data.length === 1) {
@@ -278,6 +395,9 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     return () => {
       window.removeEventListener("resize", onResize);
       ro?.disconnect();
+      const hostCleanup = (hostRef.current as unknown as { __fcCleanupTouch?: () => void } | null)
+        ?.__fcCleanupTouch;
+      hostCleanup?.();
       wsRef.current?.close();
       wsRef.current = null;
       setConnected(false);
@@ -286,6 +406,91 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       fitRef.current = null;
     };
   }, [open, fitAndSyncSize, loadPtys, sendRawToPty]);
+
+  const readTerminalTranscript = (): string => {
+    const term = termRef.current;
+    if (!term) return "";
+    const buf = term.buffer.active;
+    const lines: string[] = [];
+    for (let i = 0; i < buf.length; i++) {
+      const line = buf.getLine(i);
+      if (line) lines.push(line.translateToString(true));
+    }
+    return lines.join("\n").trimEnd();
+  };
+
+  const handleCopySelection = async () => {
+    const sel = termRef.current?.getSelection() || "";
+    const text = sel || readTerminalTranscript().slice(-2000);
+    if (!text) {
+      onToast("Nothing to copy yet", "caution");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast(sel ? "Copied selected text" : "Copied recent terminal output", "success");
+    } catch {
+      onToast("Clipboard unavailable", "danger");
+    }
+    setMoreOpen(false);
+  };
+
+  const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) {
+        onToast("Clipboard is empty", "caution");
+      } else {
+        sendRawToPty(text);
+        onToast("Pasted to terminal", "success");
+      }
+    } catch {
+      onToast("Clipboard read unavailable", "danger");
+    }
+    setMoreOpen(false);
+  };
+
+  const handleSelectUrls = () => {
+    const transcript = readTerminalTranscript();
+    const matches = Array.from(
+      new Set(transcript.match(/https?:\/\/[^\s"'<>)\]]+/g) || []),
+    );
+    setDetectedUrls(matches.slice(-20).reverse());
+    setMoreOpen(false);
+    setUrlPickerOpen(true);
+  };
+
+  const handleShareText = async (mode: "transcript" | "selection") => {
+    const text =
+      mode === "selection"
+        ? termRef.current?.getSelection() || ""
+        : readTerminalTranscript();
+    if (!text) {
+      onToast(mode === "selection" ? "Select text first" : "Transcript is empty", "caution");
+      return;
+    }
+    try {
+      if (typeof navigator.share === "function") {
+        await navigator.share({ text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        onToast(
+          mode === "selection" ? "Copied selected text" : "Copied full transcript",
+          "success",
+        );
+      }
+    } catch {
+      // User cancelled share sheet
+    }
+    setMoreOpen(false);
+  };
+
+  const handleResetTerminal = () => {
+    termRef.current?.reset();
+    sendRawToPty("reset\r");
+    onToast("Terminal reset", "info");
+    setMoreOpen(false);
+  };
 
   const handleCreatePty = async () => {
     try {
@@ -437,6 +642,14 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white"
           >
             <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="Terminal actions menu"
+            onClick={() => setMoreOpen(true)}
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white"
+          >
+            <MoreVertical className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -670,6 +883,150 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             Save Name
           </button>
         </form>
+      </Modal>
+
+      {/* Termux-style Copy / Paste / More Actions Modal */}
+      <Modal
+        open={moreOpen}
+        title="Terminal Actions"
+        subtitle={(() => {
+          const active = ptys.find((p) => p.id === activePtyId);
+          return active ? `${active.title}${active.pid ? ` (PID ${active.pid})` : ""}` : "Shell controls";
+        })()}
+        onClose={() => setMoreOpen(false)}
+      >
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2 pb-1">
+            <button
+              type="button"
+              onClick={() => void handleCopySelection()}
+              className="fc-tap-target fc-focus-ring flex items-center justify-center gap-2 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)] text-[13px] font-semibold"
+            >
+              <Copy className="w-4 h-4" />
+              Copy
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePasteClipboard()}
+              className="fc-tap-target fc-focus-ring flex items-center justify-center gap-2 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] text-[13px] font-semibold"
+            >
+              <Clipboard className="w-4 h-4" />
+              Paste
+            </button>
+          </div>
+
+          <div className="divide-y divide-[var(--fc-border-subtle)] rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] overflow-hidden">
+            {[
+              { label: "Select URL", Icon: Link2, onClick: handleSelectUrls },
+              {
+                label: "Share transcript",
+                Icon: Share2,
+                onClick: () => void handleShareText("transcript"),
+              },
+              {
+                label: "Share selected text",
+                Icon: Copy,
+                onClick: () => void handleShareText("selection"),
+              },
+              { label: "Reset", Icon: RotateCcw, onClick: handleResetTerminal },
+              {
+                label: (() => {
+                  const active = ptys.find((p) => p.id === activePtyId);
+                  return active?.pid ? `Kill process (${active.pid})` : "Kill process";
+                })(),
+                Icon: Square,
+                danger: true,
+                onClick: () => {
+                  const active = ptys.find((p) => p.id === activePtyId);
+                  if (active) void handleKillPty(active);
+                  setMoreOpen(false);
+                },
+              },
+              {
+                label: "Settings",
+                Icon: Settings,
+                onClick: () => {
+                  setMoreOpen(false);
+                  setSettingsOpen(true);
+                },
+              },
+            ].map((item) => {
+              const Icon = item.Icon;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.onClick}
+                  className={`fc-tap-target fc-focus-ring w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] font-medium hover:bg-[var(--fc-bg-hover)] ${
+                    item.danger ? "text-[var(--fc-danger)]" : "text-[var(--fc-text-primary)]"
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0 opacity-85" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+            <div className="px-3.5 py-2.5">
+              <CustomSwitch
+                label="Keep screen on"
+                description="Hold WakeLock while working in terminal"
+                checked={keepScreenOn}
+                onChange={(v) => {
+                  setKeepScreenOn(v);
+                  nativeBridge.setWakeLockEnabled(v);
+                  onToast(v ? "WakeLock enabled" : "WakeLock released", "info");
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* URL Picker Modal */}
+      <Modal
+        open={urlPickerOpen}
+        title="Detected URLs"
+        subtitle={`${detectedUrls.length} URL(s) found in terminal buffer`}
+        onClose={() => setUrlPickerOpen(false)}
+      >
+        {detectedUrls.length === 0 ? (
+          <div className="py-4 text-center text-[13px] text-[var(--fc-text-muted)]">
+            No URLs found in terminal scrollback.
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-[55dvh] overflow-y-auto fc-scroll">
+            {detectedUrls.map((u) => (
+              <div
+                key={u}
+                className="flex items-center gap-2 p-2.5 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)]"
+              >
+                <a
+                  href={u}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="fc-mono text-[11.5px] text-[var(--fc-accent)] break-all flex-1 min-w-0 underline"
+                >
+                  {u}
+                </a>
+                <button
+                  type="button"
+                  aria-label="Copy URL"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(u);
+                      onToast("URL copied", "success");
+                    } catch {
+                      onToast("Copy failed", "danger");
+                    }
+                  }}
+                  className="fc-focus-ring p-2 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </Modal>
     </div>
   );
