@@ -718,6 +718,6 @@ class FreeCodeBridge(
         private const val TERMINAL_PREFS_NAME = "freecode_terminal_prefs"
         private const val KEY_TERMINAL_PREFS_JSON = "prefs_json"
         private const val DEFAULT_TERMINAL_PREFS_JSON =
-            """{"logLevel":"normal","keyLogging":false,"pluginErrorNotifications":true,"crashReportNotifications":true,"softKeyboardEnabled":true,"softKeyboardOnlyIfNoHardware":false,"marginAdjustment":true}"""
+            """{"logLevel":"normal","keyLogging":false,"pluginErrorNotifications":true,"crashReportNotifications":true,"softKeyboardEnabled":true,"softKeyboardOnlyIfNoHardware":false,"marginAdjustment":true,"fontSize":7,"themePreset":"ember-dark","cursorStyle":"underline","cursorBlink":true}"""
     }
 }

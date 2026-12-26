@@ -2028,11 +2028,38 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
     expect(vaultSrc).toContain("^Bearer\\\\s+");
 
-    // 6. Terminal touch scrolling CSS + Copy/Paste/More actions menu
+    // 6. Terminal touch scrolling CSS + compact clamped Copy/Paste bar + >=40% smaller font (7px <= 7.8px)
     const cssSrc = fs.readFileSync(path.join(root, "frontend/src/styles/tokens.css"), "utf8");
     expect(cssSrc).toContain(".xterm-viewport");
+    expect(cssSrc).toContain("--fc-type-terminal: 7px;");
+    expect(cssSrc).toContain("-webkit-touch-callout: none;");
+    const termSrc = fs.readFileSync(path.join(root, "frontend/src/components/TerminalDrawer.tsx"), "utf8");
+    expect(termSrc).toContain("const TERMINAL_FONT_SIZE = 7;");
+    expect(termSrc).toContain("setQuickBarAnchor");
+    expect(termSrc).toContain("handleEnterSelectMode");
+    expect(termSrc).toContain("handleDeleteSelected");
+    expect(termSrc).toContain("nativeBridge.writeClipboard");
+    expect(termSrc).toContain("nativeBridge.readClipboard");
+    expect(termSrc).toContain("TERMINAL_THEMES");
+    expect(termSrc).toContain("EXTRA_KEYS_PAGE_2_ROW_1");
+    expect(termSrc).toContain("Terminal status strip");
+    expect(termSrc).toContain("window.visualViewport");
+    expect(termSrc).toContain("data-ime-open");
+    expect(termSrc).not.toContain('h-[100dvh]');
+    expect(termSrc).not.toMatch(/setTimeout\(\(\) => \{\s*if \(!touchStateRef\.current\.moved\) \{\s*setMoreOpen\(true\);/);
+    const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");
+    expect(clipSrc).toContain("handleDeleteSelected");
+    expect(clipSrc).toContain("calc(100vw - 16px)");
+    const bridgeSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/bridge/FreeCodeBridge.kt"),
+      "utf8",
+    );
+    expect(bridgeSrc).toContain('"themePreset":"ember-dark"');
     render(<TerminalDrawer open={true} onClose={vi.fn()} onToast={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Terminal actions menu" }));
+    expect(screen.getByText("Select text (drag)")).toBeInTheDocument();
+    expect(screen.getByText("Select all")).toBeInTheDocument();
+    expect(screen.getByText("Delete selected")).toBeInTheDocument();
     expect(screen.getByText("Select URL")).toBeInTheDocument();
     expect(screen.getByText("Share transcript")).toBeInTheDocument();
     expect(screen.getByText("Kill process")).toBeInTheDocument();

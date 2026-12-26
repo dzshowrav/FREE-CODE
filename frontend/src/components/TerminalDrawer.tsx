@@ -1,14 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import {
+  ArrowDown,
+  Check,
   Clipboard,
   Copy,
   Keyboard,
   Layers,
   Link2,
+  Minus,
   MoreVertical,
   Pencil,
   Plus,
@@ -17,6 +20,7 @@ import {
   Settings,
   Share2,
   Square,
+  TextSelect,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,6 +30,9 @@ import { CustomSwitch } from "./ui/CustomSwitch";
 import { Modal } from "./ui/Modal";
 import { SlideOverDrawer } from "./ui/SlideOverDrawer";
 
+export type TerminalThemePreset = "ember-dark" | "oled" | "ember-light" | "catppuccin";
+export type TerminalCursorStyle = "underline" | "block" | "bar";
+
 export interface TerminalPreferences {
   logLevel: "off" | "normal" | "debug" | "verbose";
   keyLogging: boolean;
@@ -34,6 +41,10 @@ export interface TerminalPreferences {
   softKeyboardEnabled: boolean;
   softKeyboardOnlyIfNoHardware: boolean;
   marginAdjustment: boolean;
+  fontSize: number;
+  themePreset: TerminalThemePreset;
+  cursorStyle: TerminalCursorStyle;
+  cursorBlink: boolean;
 }
 
 interface PtyItem {
@@ -78,6 +89,202 @@ const LOG_LEVELS: Array<{ value: TerminalPreferences["logLevel"]; label: string 
   { value: "verbose", label: "Verbose" },
 ];
 
+const EXTRA_KEYS_PAGE_2_ROW_1 = [
+  { label: "|", seq: "|" },
+  { label: "~", seq: "~" },
+  { label: "&&", seq: "&&" },
+  { label: ">", seq: ">" },
+  { label: '"', seq: '"' },
+  { label: "'", seq: "'" },
+  { label: "^C", seq: "\x03" },
+];
+
+const EXTRA_KEYS_PAGE_2_ROW_2 = [
+  { label: "`", seq: "`" },
+  { label: "$", seq: "$" },
+  { label: "=", seq: "=" },
+  { label: ":", seq: ":" },
+  { label: "\\", seq: "\\" },
+  { label: "^D", seq: "\x04" },
+  { label: "^L", seq: "\x0c" },
+];
+
+const TERMINAL_THEMES: Record<
+  TerminalThemePreset,
+  {
+    label: string;
+    surfaceBg: string;
+    chromeBg: string;
+    border: string;
+    text: string;
+    muted: string;
+    keyBg: string;
+    xterm: {
+      background: string;
+      foreground: string;
+      cursor: string;
+      cursorAccent: string;
+      selectionBackground: string;
+      black: string;
+      red: string;
+      green: string;
+      yellow: string;
+      blue: string;
+      magenta: string;
+      cyan: string;
+      white: string;
+      brightBlack: string;
+      brightRed: string;
+      brightGreen: string;
+      brightYellow: string;
+      brightBlue: string;
+      brightMagenta: string;
+      brightCyan: string;
+      brightWhite: string;
+    };
+  }
+> = {
+  "ember-dark": {
+    label: "Ember",
+    surfaceBg: "radial-gradient(ellipse at top, #1F1914 0%, #15110E 70%, #120E0B 100%)",
+    chromeBg: "rgba(27, 22, 18, 0.92)",
+    border: "#362D26",
+    text: "#F7F2EC",
+    muted: "#BFB5AA",
+    keyBg: "#2A231E",
+    xterm: {
+      background: "#171310",
+      foreground: "#F7F2EC",
+      cursor: "#E96824",
+      cursorAccent: "#FFFFFF",
+      selectionBackground: "rgba(233, 104, 36, 0.35)",
+      black: "#1F1A16",
+      red: "#DF665D",
+      green: "#4CA474",
+      yellow: "#E5AC48",
+      blue: "#6B9FD4",
+      magenta: "#C48BD4",
+      cyan: "#58B9B9",
+      white: "#EDE6DE",
+      brightBlack: "#756D64",
+      brightRed: "#F28B82",
+      brightGreen: "#7ED3A5",
+      brightYellow: "#F6C86E",
+      brightBlue: "#93C0EB",
+      brightMagenta: "#DCA8EB",
+      brightCyan: "#86D8D8",
+      brightWhite: "#FFFFFF",
+    },
+  },
+  oled: {
+    label: "OLED",
+    surfaceBg: "#000000",
+    chromeBg: "rgba(10, 10, 10, 0.95)",
+    border: "#26211E",
+    text: "#F5F2EE",
+    muted: "#A69B90",
+    keyBg: "#151210",
+    xterm: {
+      background: "#000000",
+      foreground: "#F5F2EE",
+      cursor: "#F47B32",
+      cursorAccent: "#000000",
+      selectionBackground: "rgba(244, 123, 50, 0.38)",
+      black: "#000000",
+      red: "#FF6E67",
+      green: "#5AF78E",
+      yellow: "#F4F99D",
+      blue: "#66A3FF",
+      magenta: "#FF92D0",
+      cyan: "#6EE7E7",
+      white: "#E8E2DA",
+      brightBlack: "#6E6760",
+      brightRed: "#FF948E",
+      brightGreen: "#8BFBB1",
+      brightYellow: "#FFFFB5",
+      brightBlue: "#99C2FF",
+      brightMagenta: "#FFB8E1",
+      brightCyan: "#A5F3FC",
+      brightWhite: "#FFFFFF",
+    },
+  },
+  "ember-light": {
+    label: "Ivory",
+    surfaceBg: "linear-gradient(180deg, #FAF7F2 0%, #F3EDE3 100%)",
+    chromeBg: "rgba(243, 238, 230, 0.94)",
+    border: "#DFD5C8",
+    text: "#29251F",
+    muted: "#756D64",
+    keyBg: "#FFFFFF",
+    xterm: {
+      background: "#FAF7F2",
+      foreground: "#29251F",
+      cursor: "#E96824",
+      cursorAccent: "#FAF7F2",
+      selectionBackground: "rgba(233, 104, 36, 0.24)",
+      black: "#29251F",
+      red: "#C94B43",
+      green: "#2F7A52",
+      yellow: "#B47A16",
+      blue: "#35649C",
+      magenta: "#8C4FA0",
+      cyan: "#23787B",
+      white: "#DCD0C3",
+      brightBlack: "#756D64",
+      brightRed: "#DF665D",
+      brightGreen: "#39845B",
+      brightYellow: "#D69A32",
+      brightBlue: "#527EAB",
+      brightMagenta: "#A96BBD",
+      brightCyan: "#35989B",
+      brightWhite: "#FFFFFF",
+    },
+  },
+  catppuccin: {
+    label: "Mocha",
+    surfaceBg: "radial-gradient(ellipse at top, #242130 0%, #1B1926 75%, #16141F 100%)",
+    chromeBg: "rgba(27, 25, 38, 0.92)",
+    border: "#363347",
+    text: "#CDD6F4",
+    muted: "#A6ADC8",
+    keyBg: "#282538",
+    xterm: {
+      background: "#1B1926",
+      foreground: "#CDD6F4",
+      cursor: "#FAB387",
+      cursorAccent: "#1B1926",
+      selectionBackground: "rgba(250, 179, 135, 0.30)",
+      black: "#45475A",
+      red: "#F38BA8",
+      green: "#A6E3A1",
+      yellow: "#F9E2AF",
+      blue: "#89B4FA",
+      magenta: "#F5C2E7",
+      cyan: "#94E2D5",
+      white: "#BAC2DE",
+      brightBlack: "#6C7086",
+      brightRed: "#F38BA8",
+      brightGreen: "#A6E3A1",
+      brightYellow: "#F9E2AF",
+      brightBlue: "#89B4FA",
+      brightMagenta: "#F5C2E7",
+      brightCyan: "#94E2D5",
+      brightWhite: "#FFFFFF",
+    },
+  },
+};
+
+const MIN_TERMINAL_FONT_SIZE = 6;
+const MAX_TERMINAL_FONT_SIZE = 16;
+
+// Minimum 40% smaller than previous 13px default (13 * 0.6 = 7.8px -> 7px crisp integer)
+const TERMINAL_FONT_SIZE = 7;
+const TERMINAL_LINE_HEIGHT = 1.25;
+const QUICK_BAR_MARGIN_PX = 8;
+
+const clampFontSize = (v: number) =>
+  Math.min(MAX_TERMINAL_FONT_SIZE, Math.max(MIN_TERMINAL_FONT_SIZE, Math.round(v)));
+
 export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, onToast }) => {
   const [ptys, setPtys] = useState<PtyItem[]>([]);
   const [activePtyId, setActivePtyId] = useState<string | null>(null);
@@ -91,13 +298,36 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
   const [renameTarget, setRenameTarget] = useState<PtyItem | null>(null);
   const [renameText, setRenameText] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
+  const [quickBarAnchor, setQuickBarAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [quickBarPos, setQuickBarPos] = useState<{ left: number; top: number } | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [copyFlash, setCopyFlash] = useState(false);
+  const [keyPage, setKeyPage] = useState<0 | 1>(0);
+  const [gridSize, setGridSize] = useState<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
+  const [scrollOffsetLines, setScrollOffsetLines] = useState(0);
+  const [vvMetrics, setVvMetrics] = useState<{
+    height: number | null;
+    offsetTop: number;
+    imeOpen: boolean;
+  }>({ height: null, offsetTop: 0, imeOpen: false });
   const [urlPickerOpen, setUrlPickerOpen] = useState(false);
   const [detectedUrls, setDetectedUrls] = useState<string[]>([]);
   const [keepScreenOn, setKeepScreenOn] = useState(false);
   const [prefs, setPrefs] = useState<TerminalPreferences>(() =>
     nativeBridge.getTerminalPreferences(),
   );
+  const activeTheme = TERMINAL_THEMES[prefs.themePreset] ?? TERMINAL_THEMES["ember-dark"];
+  const currentFontSize = clampFontSize(prefs.fontSize ?? TERMINAL_FONT_SIZE);
   const longPressTimerRef = useRef<number | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const quickBarRef = useRef<HTMLDivElement | null>(null);
+  const selectModeRef = useRef(false);
+  const selStartRef = useRef<{ col: number; row: number } | null>(null);
+  const pinchRef = useRef<{ startDist: number; startSize: number } | null>(null);
+  const fontSizeRef = useRef(currentFontSize);
+  selectModeRef.current = selectMode;
+  fontSizeRef.current = currentFontSize;
   const touchStateRef = useRef<{
     active: boolean;
     lastY: number;
@@ -162,12 +392,23 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     if (!fit || !term) return;
     try {
       fit.fit();
-      if (ptyId && term.cols > 0 && term.rows > 0) {
-        void opencodeClient.updatePty(ptyId, { size: { cols: term.cols, rows: term.rows } }).catch(() => {});
+      if (term.cols > 0 && term.rows > 0) {
+        setGridSize({ cols: term.cols, rows: term.rows });
+        if (ptyId) {
+          void opencodeClient.updatePty(ptyId, { size: { cols: term.cols, rows: term.rows } }).catch(() => {});
+        }
       }
     } catch {
       // Ignore layout fit errors during mount/unmount or jsdom tests
     }
+  }, []);
+
+  const updateScrollBadge = useCallback((term?: XTerm | null) => {
+    const t = term ?? termRef.current;
+    if (!t) return;
+    const buf = t.buffer.active;
+    const behind = Math.max(0, buf.baseY - buf.viewportY);
+    setScrollOffsetLines(behind);
   }, []);
 
   const connectPty = useCallback(
@@ -231,44 +472,28 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     let term: XTerm | null = null;
     try {
       term = new XTerm({
-        cursorBlink: true,
-        cursorStyle: "bar",
+        cursorBlink: prefs.cursorBlink ?? true,
+        cursorStyle: prefs.cursorStyle ?? "underline",
         fontFamily: '"Roboto Mono", ui-monospace, monospace',
-        fontSize: 13,
-        lineHeight: 1.25,
+        fontSize: fontSizeRef.current,
+        lineHeight: TERMINAL_LINE_HEIGHT,
         scrollback: 5000,
         convertEol: true,
-        theme: {
-          background: "#171310",
-          foreground: "#F7F2EC",
-          cursor: "#E96824",
-          cursorAccent: "#FFFFFF",
-          selectionBackground: "rgba(233, 104, 36, 0.35)",
-          black: "#1F1A16",
-          red: "#DF665D",
-          green: "#4CA474",
-          yellow: "#E5AC48",
-          blue: "#6B9FD4",
-          magenta: "#C48BD4",
-          cyan: "#58B9B9",
-          white: "#EDE6DE",
-          brightBlack: "#756D64",
-          brightRed: "#F28B82",
-          brightGreen: "#7ED3A5",
-          brightYellow: "#F6C86E",
-          brightBlue: "#93C0EB",
-          brightMagenta: "#DCA8EB",
-          brightCyan: "#86D8D8",
-          brightWhite: "#FFFFFF",
-        },
+        theme: activeTheme.xterm,
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.loadAddon(new WebLinksAddon());
       term.open(hostRef.current);
-      // Enable smooth single-finger touch scrollback + long-press Copy/Paste/More menu on Android WebView
+      // Enable smooth single-finger touch scrollback, 2-finger pinch-to-zoom + compact clamped quick bar
       const hostEl = hostRef.current;
-      const linePx = Math.max(14, Math.round(13 * 1.25));
+      const getLinePx = () => Math.max(8, Math.round(fontSizeRef.current * TERMINAL_LINE_HEIGHT));
+      const pinchDist = (e: TouchEvent) => {
+        if (e.touches.length < 2) return 0;
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        return Math.hypot(dx, dy);
+      };
       const clearLongPress = () => {
         if (longPressTimerRef.current !== null) {
           window.clearTimeout(longPressTimerRef.current);
@@ -281,10 +506,54 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
           touchStateRef.current.rafId = null;
         }
       };
+      const pointToCell = (clientX: number, clientY: number): { col: number; row: number } | null => {
+        if (!term) return null;
+        const screenEl = hostEl.querySelector(".xterm-screen") as HTMLElement | null;
+        const rect = (screenEl ?? hostEl).getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || term.cols <= 0 || term.rows <= 0) return null;
+        const col = Math.min(
+          term.cols - 1,
+          Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * term.cols)),
+        );
+        const vpRow = Math.min(
+          term.rows - 1,
+          Math.max(0, Math.floor(((clientY - rect.top) / rect.height) * term.rows)),
+        );
+        return { col, row: term.buffer.active.viewportY + vpRow };
+      };
+      const selectRange = (
+        a: { col: number; row: number },
+        b: { col: number; row: number },
+      ) => {
+        if (!term) return;
+        const aBeforeB = a.row < b.row || (a.row === b.row && a.col <= b.col);
+        const start = aBeforeB ? a : b;
+        const end = aBeforeB ? b : a;
+        const len = Math.max(1, (end.row - start.row) * term.cols + (end.col - start.col) + 1);
+        term.select(start.col, start.row, len);
+      };
       const onTouchStart = (e: TouchEvent) => {
+        if (e.touches.length === 2) {
+          clearLongPress();
+          stopInertia();
+          pinchRef.current = { startDist: pinchDist(e), startSize: fontSizeRef.current };
+          return;
+        }
         if (e.touches.length !== 1) return;
         stopInertia();
-        const y = e.touches[0].clientY;
+        const touch = e.touches[0];
+        const y = touch.clientY;
+        const x = touch.clientX;
+        if (selectModeRef.current) {
+          clearLongPress();
+          setQuickBarAnchor(null);
+          const cell = pointToCell(x, y);
+          if (cell) {
+            selStartRef.current = cell;
+            selectRange(cell, cell);
+          }
+          return;
+        }
         touchStateRef.current = {
           active: true,
           lastY: y,
@@ -297,12 +566,38 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         clearLongPress();
         longPressTimerRef.current = window.setTimeout(() => {
           if (!touchStateRef.current.moved) {
-            setMoreOpen(true);
+            const rect = viewportRef.current?.getBoundingClientRect();
+            const relX = rect ? x - rect.left : x;
+            const relY = rect ? y - rect.top : y;
+            setQuickBarAnchor({ x: relX, y: relY });
           }
         }, 550);
       };
       const onTouchMove = (e: TouchEvent) => {
-        if (!touchStateRef.current.active || e.touches.length !== 1) return;
+        if (e.touches.length === 2 && pinchRef.current) {
+          const dist = pinchDist(e);
+          if (pinchRef.current.startDist > 0) {
+            const delta = Math.round((dist - pinchRef.current.startDist) / 28);
+            const nextSize = clampFontSize(pinchRef.current.startSize + delta);
+            if (nextSize !== fontSizeRef.current && term) {
+              term.options.fontSize = nextSize;
+              updatePref("fontSize", nextSize);
+              setTimeout(fitAndSyncSize, 20);
+            }
+          }
+          if (e.cancelable) e.preventDefault();
+          return;
+        }
+        if (e.touches.length !== 1) return;
+        if (selectModeRef.current) {
+          if (selStartRef.current) {
+            const cell = pointToCell(e.touches[0].clientX, e.touches[0].clientY);
+            if (cell) selectRange(selStartRef.current, cell);
+          }
+          if (e.cancelable) e.preventDefault();
+          return;
+        }
+        if (!touchStateRef.current.active) return;
         const y = e.touches[0].clientY;
         const now = performance.now();
         const dy = touchStateRef.current.lastY - y;
@@ -312,20 +607,37 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         if (Math.abs(dy) > 3) {
           touchStateRef.current.moved = true;
           clearLongPress();
+          setQuickBarAnchor(null);
         }
         touchStateRef.current.velocityY = dy / dt;
         touchStateRef.current.accumPx += dy;
-        const lines = Math.trunc(touchStateRef.current.accumPx / linePx);
+        const stepPx = getLinePx();
+        const lines = Math.trunc(touchStateRef.current.accumPx / stepPx);
         if (lines !== 0) {
           term?.scrollLines(lines);
-          touchStateRef.current.accumPx -= lines * linePx;
+          updateScrollBadge(term);
+          touchStateRef.current.accumPx -= lines * stepPx;
         }
         if (touchStateRef.current.moved && e.cancelable) {
           e.preventDefault();
         }
       };
-      const onTouchEnd = () => {
+      const onTouchEnd = (e: TouchEvent) => {
+        if (e.touches.length < 2) pinchRef.current = null;
         clearLongPress();
+        if (selectModeRef.current) {
+          const hadDrag = Boolean(selStartRef.current);
+          selStartRef.current = null;
+          if (hadDrag && e.changedTouches.length > 0 && term?.hasSelection()) {
+            const t = e.changedTouches[0];
+            const rect = viewportRef.current?.getBoundingClientRect();
+            setQuickBarAnchor({
+              x: rect ? t.clientX - rect.left : t.clientX,
+              y: rect ? t.clientY - rect.top : t.clientY,
+            });
+          }
+          return;
+        }
         if (!touchStateRef.current.active) return;
         touchStateRef.current.active = false;
         let v = touchStateRef.current.velocityY;
@@ -341,10 +653,12 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             return;
           }
           accum += v * dt;
-          const lines = Math.trunc(accum / linePx);
+          const stepPx = getLinePx();
+          const lines = Math.trunc(accum / stepPx);
           if (lines !== 0) {
             term?.scrollLines(lines);
-            accum -= lines * linePx;
+            updateScrollBadge(term);
+            accum -= lines * stepPx;
           }
           touchStateRef.current.rafId = window.requestAnimationFrame(step);
         };
@@ -362,6 +676,15 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         hostEl.removeEventListener("touchend", onTouchEnd);
         hostEl.removeEventListener("touchcancel", onTouchEnd);
       };
+      term.onSelectionChange(() => {
+        setHasSelection(Boolean(term?.hasSelection()));
+      });
+      term.onScroll(() => {
+        updateScrollBadge(term);
+      });
+      term.onWriteParsed?.(() => {
+        updateScrollBadge(term);
+      });
       term.onData((data) => {
         let outgoing = data;
         if (ctrlRef.current && data.length === 1) {
@@ -382,7 +705,10 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       // jsdom / canvas-less fallback
     }
 
-    const onResize = () => fitAndSyncSize();
+    const onResize = () => {
+      setQuickBarAnchor(null);
+      fitAndSyncSize();
+    };
     window.addEventListener("resize", onResize);
     const ro =
       typeof ResizeObserver !== "undefined" && hostRef.current
@@ -407,6 +733,102 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     };
   }, [open, fitAndSyncSize, loadPtys, sendRawToPty]);
 
+  // Dynamically track soft keyboard (IME) space via visualViewport + Android data-ime-open
+  useEffect(() => {
+    if (!open) return;
+    const isAndroid = nativeBridge.isAndroidHost();
+    let lastImeOpen = false;
+    const syncViewport = () => {
+      const vv = typeof window !== "undefined" ? window.visualViewport : null;
+      const attrOpen =
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-ime-open") === "1";
+      const vvShrink = Boolean(vv && window.innerHeight - vv.height > 120);
+      const imeOpen = attrOpen || vvShrink;
+      setVvMetrics({
+        // Android MainActivity already resizes WebView root padding for IME; avoid double-shrinking
+        height: !isAndroid && vv ? Math.max(180, Math.round(vv.height)) : null,
+        offsetTop: !isAndroid && vv ? Math.max(0, Math.round(vv.offsetTop)) : 0,
+        imeOpen,
+      });
+      if (imeOpen !== lastImeOpen) {
+        lastImeOpen = imeOpen;
+        setQuickBarAnchor(null);
+      }
+      window.setTimeout(() => {
+        fitAndSyncSize();
+        if (imeOpen) termRef.current?.scrollToBottom();
+      }, 40);
+    };
+    syncViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(syncViewport)
+        : null;
+    mo?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-ime-open"],
+    });
+    return () => {
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+      mo?.disconnect();
+    };
+  }, [open, fitAndSyncSize]);
+
+  // Live-sync theme preset, font size, cursor style & blink without recreating PTY session
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    try {
+      term.options.fontSize = currentFontSize;
+      term.options.cursorStyle = prefs.cursorStyle ?? "underline";
+      term.options.cursorBlink = prefs.cursorBlink ?? true;
+      term.options.theme = activeTheme.xterm;
+      setTimeout(fitAndSyncSize, 20);
+    } catch {
+      // ignore in jsdom
+    }
+  }, [currentFontSize, prefs.cursorStyle, prefs.cursorBlink, activeTheme, fitAndSyncSize]);
+
+  // Strictly clamp compact Copy/Paste quick bar inside viewport bounds so it never leaves screen
+  useLayoutEffect(() => {
+    if (!quickBarAnchor) {
+      setQuickBarPos(null);
+      return;
+    }
+    const vp = viewportRef.current;
+    const bar = quickBarRef.current;
+    if (!vp || !bar) return;
+    const vpW = vp.clientWidth || window.innerWidth;
+    const vpH = vp.clientHeight || window.innerHeight;
+    const barW = bar.offsetWidth || 176;
+    const barH = bar.offsetHeight || 38;
+    const maxLeft = Math.max(QUICK_BAR_MARGIN_PX, vpW - barW - QUICK_BAR_MARGIN_PX);
+    const maxTop = Math.max(QUICK_BAR_MARGIN_PX, vpH - barH - QUICK_BAR_MARGIN_PX);
+    const desiredLeft = quickBarAnchor.x - barW / 2;
+    const desiredTop = quickBarAnchor.y - barH - 12;
+    const safeTop = desiredTop < QUICK_BAR_MARGIN_PX ? quickBarAnchor.y + 12 : desiredTop;
+    setQuickBarPos({
+      left: Math.min(maxLeft, Math.max(QUICK_BAR_MARGIN_PX, desiredLeft)),
+      top: Math.min(maxTop, Math.max(QUICK_BAR_MARGIN_PX, safeTop)),
+    });
+  }, [quickBarAnchor]);
+
+  useEffect(() => {
+    if (!quickBarAnchor) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setQuickBarAnchor(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [quickBarAnchor]);
+
   const readTerminalTranscript = (): string => {
     const term = termRef.current;
     if (!term) return "";
@@ -426,28 +848,84 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       onToast("Nothing to copy yet", "caution");
       return;
     }
-    try {
-      await navigator.clipboard.writeText(text);
-      onToast(sel ? "Copied selected text" : "Copied recent terminal output", "success");
-    } catch {
-      onToast("Clipboard unavailable", "danger");
+    const ok = await nativeBridge.writeClipboard(text);
+    if (ok) {
+      setCopyFlash(true);
+      window.setTimeout(() => setCopyFlash(false), 900);
     }
+    onToast(
+      ok
+        ? sel
+          ? "Copied selected text"
+          : "Copied recent terminal output"
+        : "Clipboard unavailable",
+      ok ? "success" : "danger",
+    );
     setMoreOpen(false);
+    setQuickBarAnchor(null);
   };
 
   const handlePasteClipboard = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text) {
-        onToast("Clipboard is empty", "caution");
-      } else {
-        sendRawToPty(text);
-        onToast("Pasted to terminal", "success");
-      }
-    } catch {
-      onToast("Clipboard read unavailable", "danger");
+    const text = await nativeBridge.readClipboard();
+    if (!text) {
+      onToast("Clipboard is empty", "caution");
+    } else {
+      sendRawToPty(text);
+      onToast("Pasted to terminal", "success");
     }
     setMoreOpen(false);
+    setQuickBarAnchor(null);
+  };
+
+  const handleSelectAll = () => {
+    const term = termRef.current;
+    if (!term) return;
+    term.selectAll();
+    setHasSelection(true);
+    setMoreOpen(false);
+    onToast("Selected all terminal text", "info");
+  };
+
+  const handleEnterSelectMode = () => {
+    setMoreOpen(false);
+    setQuickBarAnchor(null);
+    setSelectMode(true);
+    onToast("Select mode: drag text to select", "info");
+  };
+
+  const handleDeleteSelected = () => {
+    const term = termRef.current;
+    if (!term) return;
+    const sel = term.getSelection();
+    if (!sel) {
+      onToast("Select text first", "caution");
+      return;
+    }
+    const pos = term.getSelectionPosition?.();
+    const buf = term.buffer.active;
+    const activeRow = buf.viewportY + buf.cursorY;
+    if (pos && pos.start.y === activeRow && pos.end.y === activeRow && pos.end.x > pos.start.x) {
+      const startX = Math.max(0, pos.start.x);
+      const endX = Math.max(startX, pos.end.x);
+      const cursorX = buf.cursorX;
+      // Only delete characters up to the active cursor position when editing current prompt line
+      if (startX < cursorX) {
+        const clampedEnd = Math.min(endX, cursorX);
+        const delCount = clampedEnd - startX;
+        const moveRight = cursorX > clampedEnd ? "\x1b[D".repeat(cursorX - clampedEnd) : "";
+        sendRawToPty(moveRight + "\x7f".repeat(delCount));
+        term.clearSelection();
+        setHasSelection(false);
+        setQuickBarAnchor(null);
+        setSelectMode(false);
+        onToast(`Deleted ${delCount} selected char(s)`, "success");
+        return;
+      }
+    }
+    term.clearSelection();
+    setHasSelection(false);
+    setQuickBarAnchor(null);
+    onToast("Selection cleared (output is read-only)", "info");
   };
 
   const handleSelectUrls = () => {
@@ -473,7 +951,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       if (typeof navigator.share === "function") {
         await navigator.share({ text });
       } else {
-        await navigator.clipboard.writeText(text);
+        await nativeBridge.writeClipboard(text);
         onToast(
           mode === "selection" ? "Copied selected text" : "Copied full transcript",
           "success",
@@ -573,45 +1051,70 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       role="dialog"
       aria-modal="true"
       aria-label="FREE-CODE Terminal"
-      className="fixed inset-0 z-50 flex flex-col h-[100dvh] w-full bg-[#171310] text-[#F7F2EC] fc-slide-over-enter"
-      style={{ paddingTop: "var(--fc-safe-top, 0px)" }}
+      className="fixed left-0 right-0 z-50 flex flex-col w-full fc-slide-over-enter"
+      style={{
+        top: vvMetrics.offsetTop ? `${vvMetrics.offsetTop}px` : "0px",
+        height: vvMetrics.height !== null ? `${vvMetrics.height}px` : "100%",
+        paddingTop: "var(--fc-safe-top, 0px)",
+        background: activeTheme.surfaceBg,
+        color: activeTheme.text,
+        ["--fc-term-cursor" as string]: activeTheme.xterm.cursor,
+      }}
     >
-      {/* Terminal Top Bar */}
-      <header className="flex items-center justify-between gap-2 px-2.5 h-12 border-b border-[#362D26] bg-[#1B1612] shrink-0">
+      {/* Sleek Frosted Terminal Top Bar */}
+      <header
+        className="flex items-center justify-between gap-2 px-2 h-11 shrink-0 backdrop-blur-md"
+        style={{
+          background: activeTheme.chromeBg,
+          borderBottom: `1px solid ${activeTheme.border}`,
+        }}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             aria-label="Close terminal"
             onClick={onClose}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white hover:bg-white/10"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] opacity-80 hover:opacity-100 hover:bg-white/10"
+            style={{ color: activeTheme.muted }}
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
-              connected ? "bg-[#4CA474]" : "bg-[#E5AC48] animate-pulse"
+              connected
+                ? "bg-[#4CA474] shadow-[0_0_8px_rgba(76,164,116,0.75)]"
+                : "bg-[#E5AC48] shadow-[0_0_8px_rgba(229,172,72,0.6)] animate-pulse"
             }`}
           />
-          <span className="text-[13px] font-semibold fc-mono truncate">
+          <span className="text-[12px] font-semibold fc-mono truncate">
             {ptys.find((p) => p.id === activePtyId)?.title || "FREE-CODE Terminal"}
           </span>
         </div>
 
-        {/* Multi-session quick strip */}
-        <div className="flex items-center gap-1 overflow-x-auto max-w-[40%]">
+        {/* Multi-session pill strip */}
+        <div className="flex items-center gap-1 overflow-x-auto max-w-[38%]">
           {ptys.slice(0, 4).map((p, idx) => (
             <button
               key={p.id}
               type="button"
               aria-label={`Switch to terminal session ${idx + 1}`}
               onClick={() => void connectPty(p.id)}
-              className={`fc-focus-ring px-2 py-1 rounded-[6px] text-[11px] fc-mono font-semibold border shrink-0 ${
+              className="fc-focus-ring px-2 py-0.5 rounded-full text-[10px] fc-mono font-semibold border shrink-0 transition-colors"
+              style={
                 activePtyId === p.id
-                  ? "bg-[#E96824] border-[#E96824] text-white"
-                  : "bg-[#2A231E] border-[#362D26] text-[#BFB5AA]"
-              }`}
+                  ? {
+                      background: activeTheme.xterm.cursor,
+                      borderColor: activeTheme.xterm.cursor,
+                      color: "#FFFFFF",
+                    }
+                  : {
+                      background: activeTheme.keyBg,
+                      borderColor: activeTheme.border,
+                      color: activeTheme.muted,
+                    }
+              }
             >
-              [{idx + 1}]
+              {p.title ? p.title.slice(0, 8) : `[${idx + 1}]`}
             </button>
           ))}
         </div>
@@ -623,7 +1126,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             onClick={() => {
               if (prefs.softKeyboardEnabled) termRef.current?.focus();
             }}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] opacity-80 hover:opacity-100"
+            style={{ color: activeTheme.muted }}
           >
             <Keyboard className="w-4 h-4" />
           </button>
@@ -631,7 +1135,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             type="button"
             aria-label="Open terminal session switcher"
             onClick={() => setSwitcherOpen(true)}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] opacity-80 hover:opacity-100"
+            style={{ color: activeTheme.muted }}
           >
             <Layers className="w-4 h-4" />
           </button>
@@ -639,7 +1144,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             type="button"
             aria-label="Open terminal settings"
             onClick={() => setSettingsOpen(true)}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] opacity-80 hover:opacity-100"
+            style={{ color: activeTheme.muted }}
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -647,7 +1153,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             type="button"
             aria-label="Terminal actions menu"
             onClick={() => setMoreOpen(true)}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[#BFB5AA] hover:text-white"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] opacity-80 hover:opacity-100"
+            style={{ color: activeTheme.muted }}
           >
             <MoreVertical className="w-4 h-4" />
           </button>
@@ -656,46 +1163,266 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
 
       {/* xterm viewport */}
       <div
-        className={`flex-1 min-h-0 w-full overflow-hidden bg-[#171310] ${
+        ref={viewportRef}
+        className={`relative flex-1 min-h-0 w-full overflow-hidden ${
           prefs.marginAdjustment ? "px-2 py-1.5" : "p-0"
         }`}
+        style={{
+          background: activeTheme.surfaceBg,
+          boxShadow: "inset 0 1px 0 rgba(233, 104, 36, 0.14)",
+        }}
       >
         <div
           ref={hostRef}
           onClick={() => {
-            if (prefs.softKeyboardEnabled) termRef.current?.focus();
+            if (quickBarAnchor) {
+              setQuickBarAnchor(null);
+              return;
+            }
+            if (!selectMode && prefs.softKeyboardEnabled) termRef.current?.focus();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const rect = viewportRef.current?.getBoundingClientRect();
+            const relX = rect ? e.clientX - rect.left : e.clientX;
+            const relY = rect ? e.clientY - rect.top : e.clientY;
+            setQuickBarAnchor({ x: relX, y: relY });
           }}
           className="h-full w-full"
         />
+
+        {/* Compact touch Selection Mode toolbar (clamped inside viewport) */}
+        {selectMode && (
+          <div
+            role="toolbar"
+            aria-label="Terminal select mode"
+            style={{ maxWidth: "calc(100% - 16px)" }}
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#241E19]/95 border border-[#E96824]/60 shadow-lg backdrop-blur-sm overflow-x-auto"
+          >
+            <span className="text-[10px] font-medium text-[#F4B48B] whitespace-nowrap shrink-0 px-1">
+              Drag text
+            </span>
+            <button
+              type="button"
+              onClick={handleSelectAll}
+              className="fc-focus-ring px-2 py-1 rounded-full bg-[#322923] text-[#F7F2EC] border border-[#493D33] text-[10px] font-semibold whitespace-nowrap shrink-0"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopySelection()}
+              className="fc-focus-ring px-2 py-1 rounded-full bg-[#E96824] text-white text-[10px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Copy
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              disabled={!hasSelection}
+              className="fc-focus-ring px-2 py-1 rounded-full bg-[#C94B43]/20 border border-[#C94B43]/45 text-[#F28B82] text-[10px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-40"
+            >
+              Del
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode(false);
+                setQuickBarAnchor(null);
+              }}
+              className="fc-focus-ring px-2 py-1 rounded-full text-[#BFB5AA] hover:text-white text-[10px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Done
+            </button>
+          </div>
+        )}
+
+        {/* Compact viewport-clamped Copy / Paste / Select / Delete floating bar (never overflows screen) */}
+        {quickBarAnchor && (
+          <div
+            ref={quickBarRef}
+            role="toolbar"
+            aria-label="Terminal quick actions"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            style={{
+              left: quickBarPos ? `${quickBarPos.left}px` : `${QUICK_BAR_MARGIN_PX}px`,
+              top: quickBarPos ? `${quickBarPos.top}px` : `${QUICK_BAR_MARGIN_PX}px`,
+              maxWidth: `calc(100% - ${QUICK_BAR_MARGIN_PX * 2}px)`,
+              visibility: quickBarPos ? "visible" : "hidden",
+            }}
+            className="absolute z-30 inline-flex items-center gap-1 p-1 rounded-full bg-[#241E19]/95 border border-[#493D33] shadow-lg backdrop-blur-sm overflow-x-auto fc-term-pop"
+          >
+            <button
+              type="button"
+              onClick={() => void handleCopySelection()}
+              className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-1.5 rounded-full text-white text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                copyFlash ? "bg-[#39845B]" : "bg-[#E96824] active:bg-[#C94F16]"
+              }`}
+            >
+              {copyFlash ? (
+                <Check className="w-3 h-3 shrink-0" />
+              ) : (
+                <Copy className="w-3 h-3 shrink-0" />
+              )}
+              {copyFlash ? "Copied" : "Copy"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePasteClipboard()}
+              className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1.5 rounded-full bg-[#322923] text-[#F7F2EC] border border-[#493D33] text-[11px] font-semibold whitespace-nowrap shrink-0 active:bg-[#42362E]"
+            >
+              <Clipboard className="w-3 h-3 shrink-0" />
+              Paste
+            </button>
+            <button
+              type="button"
+              onClick={handleEnterSelectMode}
+              className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1.5 rounded-full bg-[#322923] text-[#F7F2EC] border border-[#493D33] text-[11px] font-semibold whitespace-nowrap shrink-0 active:bg-[#42362E]"
+            >
+              <TextSelect className="w-3 h-3 shrink-0" />
+              Select
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1.5 rounded-full bg-[#C94B43]/20 border border-[#C94B43]/45 text-[#F28B82] text-[11px] font-semibold whitespace-nowrap shrink-0 active:bg-[#C94B43]/35"
+            >
+              <Trash2 className="w-3 h-3 shrink-0" />
+              Del
+            </button>
+            <button
+              type="button"
+              aria-label="More terminal actions"
+              onClick={() => {
+                setQuickBarAnchor(null);
+                setMoreOpen(true);
+              }}
+              className="fc-focus-ring inline-flex items-center justify-center w-6 h-6 rounded-full text-[#BFB5AA] hover:text-white hover:bg-white/10 shrink-0"
+            >
+              <MoreVertical className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {/* Floating semi-transparent Scroll-to-Bottom pill */}
+        {scrollOffsetLines > 0 && (
+          <button
+            type="button"
+            aria-label="Scroll terminal to bottom"
+            onClick={() => {
+              termRef.current?.scrollToBottom();
+              setScrollOffsetLines(0);
+            }}
+            className="fc-focus-ring fc-term-pop absolute right-2.5 bottom-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E96824]/85 text-white text-[10px] font-semibold shadow-lg backdrop-blur-sm active:bg-[#C94F16]"
+          >
+            <ArrowDown className="w-3 h-3" />
+            <span>{scrollOffsetLines}L</span>
+          </button>
+        )}
       </div>
 
-      {/* Custom DZ Ember Extra-Keys Bar */}
+      {/* Live Mini Status Strip (grid size, font stepper, modifiers, page toggle) */}
+      <div
+        aria-label="Terminal status strip"
+        className="shrink-0 flex items-center justify-between gap-2 px-2 h-6 text-[10px] fc-mono select-none"
+        style={{
+          background: activeTheme.chromeBg,
+          borderTop: `1px solid ${activeTheme.border}`,
+          color: activeTheme.muted,
+        }}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="truncate">
+            {gridSize.cols > 0 ? `${gridSize.cols}×${gridSize.rows}` : "ready"}
+          </span>
+          {ctrlActive && (
+            <span className="px-1.5 py-0.2 rounded bg-[#E96824] text-white text-[9px] font-bold">
+              CTRL
+            </span>
+          )}
+          {altActive && (
+            <span className="px-1.5 py-0.2 rounded bg-[#E96824] text-white text-[9px] font-bold">
+              ALT
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            aria-label="Decrease terminal font size"
+            onClick={() => updatePref("fontSize", clampFontSize(currentFontSize - 1))}
+            className="fc-focus-ring w-5 h-4 inline-flex items-center justify-center rounded border hover:bg-white/10"
+            style={{ borderColor: activeTheme.border }}
+          >
+            <Minus className="w-2.5 h-2.5" />
+          </button>
+          <span className="min-w-[26px] text-center font-semibold" style={{ color: activeTheme.text }}>
+            {currentFontSize}px
+          </span>
+          <button
+            type="button"
+            aria-label="Increase terminal font size"
+            onClick={() => updatePref("fontSize", clampFontSize(currentFontSize + 1))}
+            className="fc-focus-ring w-5 h-4 inline-flex items-center justify-center rounded border hover:bg-white/10"
+            style={{ borderColor: activeTheme.border }}
+          >
+            <Plus className="w-2.5 h-2.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Toggle extra keys page"
+            onClick={() => setKeyPage((p) => (p === 0 ? 1 : 0))}
+            className="fc-focus-ring ml-1 px-1.5 h-4 inline-flex items-center justify-center rounded border text-[9px] font-bold"
+            style={{
+              borderColor: keyPage === 1 ? activeTheme.xterm.cursor : activeTheme.border,
+              color: keyPage === 1 ? activeTheme.xterm.cursor : activeTheme.muted,
+            }}
+          >
+            {keyPage === 0 ? "1/2" : "2/2"}
+          </button>
+        </div>
+      </div>
+
+      {/* Custom DZ Ember Sleek Extra-Keys Bar (2 pages) */}
       <div
         aria-label="Terminal extra keys"
-        className="shrink-0 bg-[#1B1612] border-t border-[#362D26] px-1 py-1 space-y-1 select-none"
-        style={{ paddingBottom: "max(4px, var(--fc-safe-bottom, 0px))" }}
+        className="fc-term-extra-keys shrink-0 px-1 py-1 space-y-1 select-none"
+        style={{
+          background: activeTheme.chromeBg,
+          borderTop: `1px solid ${activeTheme.border}`,
+          paddingBottom: vvMetrics.imeOpen ? "2px" : "max(4px, var(--fc-safe-bottom, 0px))",
+        }}
       >
-        {[EXTRA_KEYS_ROW_1, EXTRA_KEYS_ROW_2].map((row, rIdx) => (
+        {(keyPage === 0
+          ? [EXTRA_KEYS_ROW_1, EXTRA_KEYS_ROW_2]
+          : [EXTRA_KEYS_PAGE_2_ROW_1, EXTRA_KEYS_PAGE_2_ROW_2]
+        ).map((row, rIdx) => (
           <div key={rIdx} className="grid grid-cols-7 gap-1">
             {row.map((item) => {
-              const isActiveMod =
-                (item.modifier === "ctrl" && ctrlActive) ||
-                (item.modifier === "alt" && altActive);
+              const mod = "modifier" in item ? item.modifier : undefined;
+              const isActiveMod = (mod === "ctrl" && ctrlActive) || (mod === "alt" && altActive);
               return (
                 <button
                   key={item.label}
                   type="button"
                   aria-label={`Terminal key ${item.label}`}
-                  aria-pressed={item.modifier ? isActiveMod : undefined}
+                  aria-pressed={mod ? isActiveMod : undefined}
                   onPointerDown={(e) => {
                     e.preventDefault();
                     handleExtraKey(item);
                   }}
-                  className={`fc-focus-ring min-h-[40px] rounded-[7px] text-[11px] fc-mono font-semibold border transition-colors ${
-                    isActiveMod
-                      ? "bg-[#E96824] border-[#F47B32] text-white"
-                      : "bg-[#2A231E] border-[#362D26] text-[#F7F2EC] active:bg-[#E96824]/30"
+                  className={`fc-focus-ring min-h-[34px] rounded-[7px] text-[10.5px] fc-mono font-semibold border transition-colors ${
+                    isActiveMod ? "fc-term-key-active text-white" : "fc-term-key active:bg-[#E96824]/30"
                   }`}
+                  style={
+                    isActiveMod
+                      ? { background: activeTheme.xterm.cursor, borderColor: "#F47B32" }
+                      : {
+                          background: activeTheme.keyBg,
+                          borderColor: activeTheme.border,
+                          color: activeTheme.text,
+                        }
+                  }
                 >
                   {item.label}
                 </button>
@@ -796,6 +1523,95 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         onClose={() => setSettingsOpen(false)}
       >
         <div className="space-y-4 pb-6">
+          <div className="space-y-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5">
+            <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">Theme Preset</div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(Object.keys(TERMINAL_THEMES) as TerminalThemePreset[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={prefs.themePreset === key}
+                  onClick={() => updatePref("themePreset", key)}
+                  className={`fc-tap-target fc-focus-ring rounded-[var(--fc-radius-sm)] border text-[11.5px] font-semibold ${
+                    prefs.themePreset === key
+                      ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)] text-[var(--fc-accent)]"
+                      : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                  }`}
+                >
+                  {TERMINAL_THEMES[key].label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] font-semibold text-[var(--fc-text-primary)]">Font Size</span>
+              <span className="text-[12px] fc-mono font-semibold text-[var(--fc-accent)]">
+                {currentFontSize}px
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Smaller font"
+                onClick={() => updatePref("fontSize", clampFontSize(currentFontSize - 1))}
+                className="fc-tap-target fc-focus-ring px-3 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-primary)] font-semibold"
+              >
+                −
+              </button>
+              <div className="flex-1 h-2 rounded-full bg-[var(--fc-bg-tool)] overflow-hidden">
+                <div
+                  className="h-full bg-[var(--fc-accent)] transition-all"
+                  style={{
+                    width: `${((currentFontSize - MIN_TERMINAL_FONT_SIZE) / (MAX_TERMINAL_FONT_SIZE - MIN_TERMINAL_FONT_SIZE)) * 100}%`,
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="Larger font"
+                onClick={() => updatePref("fontSize", clampFontSize(currentFontSize + 1))}
+                className="fc-tap-target fc-focus-ring px-3 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-primary)] font-semibold"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5">
+            <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">Cursor Style</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { value: "underline", label: "Underscore _" },
+                  { value: "block", label: "Block █" },
+                  { value: "bar", label: "Bar |" },
+                ] as Array<{ value: TerminalCursorStyle; label: string }>
+              ).map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  aria-pressed={(prefs.cursorStyle ?? "underline") === c.value}
+                  onClick={() => updatePref("cursorStyle", c.value)}
+                  className={`fc-tap-target fc-focus-ring rounded-[var(--fc-radius-sm)] border text-[11px] font-semibold ${
+                    (prefs.cursorStyle ?? "underline") === c.value
+                      ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)] text-[var(--fc-accent)]"
+                      : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <CustomSwitch
+              label="Blink Cursor"
+              description="Subtle blink on active prompt cursor"
+              checked={prefs.cursorBlink ?? true}
+              onChange={(v) => updatePref("cursorBlink", v)}
+            />
+          </div>
+
           <div className="space-y-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5">
             <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">Log Level</div>
             <div className="grid grid-cols-4 gap-1.5">
@@ -885,10 +1701,11 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         </form>
       </Modal>
 
-      {/* Termux-style Copy / Paste / More Actions Modal */}
+      {/* Termux-style Copy / Paste / More Actions Modal (opened via top-bar button, not long-press) */}
       <Modal
         open={moreOpen}
         title="Terminal Actions"
+        maxWidthClass="max-w-sm"
         subtitle={(() => {
           const active = ptys.find((p) => p.id === activePtyId);
           return active ? `${active.title}${active.pid ? ` (PID ${active.pid})` : ""}` : "Shell controls";
@@ -917,6 +1734,17 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
 
           <div className="divide-y divide-[var(--fc-border-subtle)] rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] overflow-hidden">
             {[
+              { label: "Select text (drag)", Icon: TextSelect, onClick: handleEnterSelectMode },
+              { label: "Select all", Icon: TextSelect, onClick: handleSelectAll },
+              {
+                label: "Delete selected",
+                Icon: Trash2,
+                danger: true,
+                onClick: () => {
+                  handleDeleteSelected();
+                  setMoreOpen(false);
+                },
+              },
               { label: "Select URL", Icon: Link2, onClick: handleSelectUrls },
               {
                 label: "Share transcript",
@@ -1012,12 +1840,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
                   type="button"
                   aria-label="Copy URL"
                   onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(u);
-                      onToast("URL copied", "success");
-                    } catch {
-                      onToast("Copy failed", "danger");
-                    }
+                    const ok = await nativeBridge.writeClipboard(u);
+                    onToast(ok ? "URL copied" : "Copy failed", ok ? "success" : "danger");
                   }}
                   className="fc-focus-ring p-2 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
                 >

@@ -176,6 +176,10 @@ export const nativeBridge = {
     softKeyboardEnabled: boolean;
     softKeyboardOnlyIfNoHardware: boolean;
     marginAdjustment: boolean;
+    fontSize: number;
+    themePreset: "ember-dark" | "oled" | "ember-light" | "catppuccin";
+    cursorStyle: "underline" | "block" | "bar";
+    cursorBlink: boolean;
   }): boolean {
     const json = JSON.stringify(prefs);
     try {
@@ -198,6 +202,10 @@ export const nativeBridge = {
     softKeyboardEnabled: boolean;
     softKeyboardOnlyIfNoHardware: boolean;
     marginAdjustment: boolean;
+    fontSize: number;
+    themePreset: "ember-dark" | "oled" | "ember-light" | "catppuccin";
+    cursorStyle: "underline" | "block" | "bar";
+    cursorBlink: boolean;
   } {
     const fallback = {
       logLevel: "normal" as const,
@@ -207,6 +215,10 @@ export const nativeBridge = {
       softKeyboardEnabled: true,
       softKeyboardOnlyIfNoHardware: false,
       marginAdjustment: true,
+      fontSize: 7,
+      themePreset: "ember-dark" as const,
+      cursorStyle: "underline" as const,
+      cursorBlink: true,
     };
     const native = getNative();
     const raw = native?.getTerminalPreferences?.() ?? (() => {

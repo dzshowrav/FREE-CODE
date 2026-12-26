@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Clipboard, Copy, Scissors, TextSelect } from "lucide-react";
+import { Clipboard, Copy, Scissors, TextSelect, Trash2 } from "lucide-react";
 import { nativeBridge } from "../../bridge/nativeBridge";
 
 interface MenuState {
@@ -24,18 +24,22 @@ export const CustomClipboardBar: React.FC = () => {
     selectedText: "",
   });
 
-  // Clamp toolbar strictly inside viewport after measuring actual rendered width
+  // Clamp toolbar strictly inside viewport horizontally & vertically after measuring rendered size
   useLayoutEffect(() => {
     if (!menu.open || !barRef.current) return;
     const width = barRef.current.offsetWidth || 240;
+    const height = barRef.current.offsetHeight || 40;
     const half = width / 2;
     const minX = half + 8;
     const maxX = Math.max(minX, window.innerWidth - half - 8);
-    const clamped = Math.min(maxX, Math.max(minX, menu.x));
-    if (Math.abs(clamped - menu.x) > 0.5) {
-      setMenu((prev) => ({ ...prev, x: clamped }));
+    const minY = 8;
+    const maxY = Math.max(minY, window.innerHeight - height - 8);
+    const clampedX = Math.min(maxX, Math.max(minX, menu.x));
+    const clampedY = Math.min(maxY, Math.max(minY, menu.y));
+    if (Math.abs(clampedX - menu.x) > 0.5 || Math.abs(clampedY - menu.y) > 0.5) {
+      setMenu((prev) => ({ ...prev, x: clampedX, y: clampedY }));
     }
-  }, [menu.open, menu.x, menu.target]);
+  }, [menu.open, menu.x, menu.y, menu.target]);
 
   useEffect(() => {
     const openForElement = (el: EventTarget | null, clientX?: number, clientY?: number) => {
@@ -135,6 +139,17 @@ export const CustomClipboardBar: React.FC = () => {
     setMenu((prev) => ({ ...prev, open: false }));
   };
 
+  const handleDeleteSelected = () => {
+    if (!menu.target) return;
+    const { start, end, text } = getEditableSelection(menu.target);
+    if (text) {
+      replaceEditableRange(menu.target, start, end, "");
+    } else if (menu.target.value) {
+      replaceEditableRange(menu.target, 0, menu.target.value.length, "");
+    }
+    setMenu((prev) => ({ ...prev, open: false }));
+  };
+
   const handlePaste = async () => {
     if (!menu.target) return;
     const pasted = await nativeBridge.readClipboard();
@@ -168,8 +183,13 @@ export const CustomClipboardBar: React.FC = () => {
       data-fc-clipboard-bar="1"
       role="toolbar"
       aria-label="FREE-CODE clipboard actions"
-      style={{ left: menu.x, top: menu.y, transform: "translateX(-50%)" }}
-      className="fixed z-[90] inline-flex items-center gap-0.5 px-1.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-strong)] shadow-[var(--fc-shadow-lg)] fc-animate-enter"
+      style={{
+        left: menu.x,
+        top: menu.y,
+        transform: "translateX(-50%)",
+        maxWidth: "calc(100vw - 16px)",
+      }}
+      className="fixed z-[90] inline-flex items-center gap-0.5 px-1.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-strong)] shadow-[var(--fc-shadow-lg)] overflow-x-auto fc-animate-enter"
     >
       {menu.target && (
         <button
@@ -202,11 +222,21 @@ export const CustomClipboardBar: React.FC = () => {
       <button
         type="button"
         onClick={handleSelectAll}
-        className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-pill)] text-[12px] font-semibold text-[var(--fc-text-primary)] hover:bg-[var(--fc-accent-soft)] hover:text-[var(--fc-accent)]"
+        className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-pill)] text-[12px] font-semibold text-[var(--fc-text-primary)] hover:bg-[var(--fc-accent-soft)] hover:text-[var(--fc-accent)] whitespace-nowrap shrink-0"
       >
         <TextSelect className="w-3.5 h-3.5" />
         <span>All</span>
       </button>
+      {menu.target && (
+        <button
+          type="button"
+          onClick={handleDeleteSelected}
+          className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-pill)] text-[12px] font-semibold text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)] whitespace-nowrap shrink-0"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Delete</span>
+        </button>
+      )}
     </div>
   );
 };

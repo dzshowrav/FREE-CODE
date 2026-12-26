@@ -1550,7 +1550,13 @@ class BootstrapManager(private val context: Context) {
                 |fi
                 |if [ -n "${'$'}PS1" ] && [ -z "${'$'}FREECODE_BANNER_SHOWN" ]; then
                 |  export FREECODE_BANNER_SHOWN=1
-                |  printf '\033[38;5;208mFREE-CODE\033[0m local shell ready (%s)\n' "${'$'}PWD"
+                |  _FC_TOOLS=""
+                |  for _t in node git php python3 gh; do
+                |    command -v "${'$'}_t" >/dev/null 2>&1 && _FC_TOOLS="${'$'}_FC_TOOLS ${'$'}_t"
+                |  done
+                |  printf '\033[38;5;208m╭─ FREE-CODE\033[0m \033[38;5;244m%s\033[0m\n' "${'$'}PWD"
+                |  printf '\033[38;5;208m╰─\033[0m ready:%s\n' "${'$'}{_FC_TOOLS:- sh}"
+                |  unset _FC_TOOLS _t
                 |fi
                 """.trimMargin() + "\n"
             )
