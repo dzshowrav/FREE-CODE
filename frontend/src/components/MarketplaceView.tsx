@@ -86,6 +86,8 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [directories, setDirectories] = useState<DirectoryItem[]>([]);
   const [liveConnected, setLiveConnected] = useState(false);
   const [totalRegistry, setTotalRegistry] = useState<number | undefined>();
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const [loadingMore, setLoadingMore] = useState(false);
 
   // Mandatory security review modal state
   const [reviewItem, setReviewItem] = useState<MarketplaceItem | null>(null);
@@ -95,22 +97,33 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [reviewReadme, setReviewReadme] = useState<string | undefined>();
   const [installing, setInstalling] = useState(false);
 
-  const loadCatalog = useCallback(async (targetKind: string, search: string) => {
-    setLoading(true);
+  const loadCatalog = useCallback(async (targetKind: string, search: string, cursor?: string) => {
+    if (cursor) setLoadingMore(true);
+    else setLoading(true);
     try {
       const data = await opencodeClient.getMarketplaceCatalog({
         kind: targetKind,
         q: search,
-        limit: 40,
+        limit: 30,
+        cursor,
       });
-      setItems(data.items || []);
+      if (cursor) {
+        setItems((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...(data.items || []).filter((it) => !seen.has(it.id))];
+        });
+      } else {
+        setItems(data.items || []);
+      }
       setDirectories(data.directories || []);
-      setLiveConnected(Boolean(data.liveRegistryConnected));
-      setTotalRegistry(data.totalMcpRegistry);
+      setLiveConnected(Boolean(data.liveRegistryConnected || data.githubLiveConnected));
+      setTotalRegistry(data.totalMcpRegistry ?? data.totalItems);
+      setNextCursor(data.nextCursor);
     } catch (err) {
       onToast(`Marketplace unavailable: ${(err as Error).message}`, "caution");
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
   }, [onToast]);
 
@@ -402,6 +415,18 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                 </div>
               );
             })}
+          </div>
+        )}
+        {nextCursor && !loading && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadCatalog(kind, query, nextCursor)}
+              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[12px] font-semibold text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-60"
+            >
+              {loadingMore ? "Loading more..." : "Load more"}
+            </button>
           </div>
         )}
       </section>

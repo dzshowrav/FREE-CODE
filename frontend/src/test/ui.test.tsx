@@ -17,7 +17,7 @@ import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
-import { QueueTray } from "../components/composer/QueueTray";
+import { QueueTray, loadPersistedTrayToasts, STORAGE_TRAY_TOASTS } from "../components/composer/QueueTray";
 import { ComposerMetaBar } from "../components/composer/ComposerMetaBar";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
 import { RuntimeControlModal } from "../components/RuntimeControlModal";
@@ -1875,5 +1875,100 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     fireEvent.click(screen.getByRole("option", { name: "dev" }));
     expect(onBranch).toHaveBeenCalledWith("dev", false);
     expect(container.querySelectorAll("select, dialog, datalist")).toHaveLength(0);
+  });
+
+  it("closes Phase 6/7/8 gaps: GitHub live index + cursor, skill exec, compaction picker, $skill, dirty-tree modal & shell bridge", async () => {
+    const root = path.resolve(process.cwd(), "..");
+    const mktSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-marketplace.ts"), "utf8");
+    expect(mktSrc).toContain("api.github.com/repos/");
+    expect(mktSrc).toContain("nextCursor");
+    expect(mktSrc).toContain("githubLiveConnected");
+
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(extSrc).toContain("buildPermissionRulesForMode");
+    expect(extSrc).toContain("/api/experimental/shell/run");
+    expect(extSrc).toContain("/api/experimental/shell/kill");
+    expect(extSrc).toContain("patchNodeShebangsIfNeeded");
+
+    // QueueTray toast persistence
+    const now = Date.now();
+    render(
+      <QueueTray
+        shells={[]}
+        toasts={[{ id: "persist-1", message: "Persisted toast", createdAt: now, durationMs: 60_000 }]}
+      />,
+    );
+    expect(localStorage.getItem(STORAGE_TRAY_TOASTS)).toContain("Persisted toast");
+    const restored = loadPersistedTrayToasts();
+    expect(restored.some((t) => t.id === "persist-1")).toBe(true);
+
+    // $skill trigger in SlashCommandSheet
+    const onPickSkill = vi.fn();
+    render(
+      <SlashCommandSheet
+        mode="skill"
+        query="rev"
+        serverCommands={[]}
+        agents={[]}
+        skills={[{ name: "code-review", description: "Review diffs", location: "global" } as never]}
+        onPickSlash={vi.fn()}
+        onPickMention={vi.fn()}
+        onPickSkill={onPickSkill}
+      />,
+    );
+    fireEvent.click(screen.getByText("$code-review"));
+    expect(onPickSkill).toHaveBeenCalledWith("code-review");
+
+    // Dirty-tree confirmation modal before switching branches
+    const onBranch = vi.fn();
+    const { container } = render(
+      <ComposerMetaBar
+        environmentLabel="Local"
+        permissionMode="ask"
+        onChangePermissionMode={vi.fn()}
+        gitBranch="main"
+        gitBranches={["main", "feature"]}
+        gitIsRepo={true}
+        gitDirty={true}
+        onCheckoutBranch={onBranch}
+        onRefreshBranches={vi.fn()}
+        running={false}
+        activeShellCount={0}
+        onClickRadial={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch git branch" }));
+    fireEvent.click(screen.getByRole("option", { name: "feature" }));
+    expect(onBranch).not.toHaveBeenCalled();
+    expect(screen.getByText("Uncommitted changes detected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Switch anyway" }));
+    expect(onBranch).toHaveBeenCalledWith("feature", false);
+    assertZeroNativeStockChrome(container);
+
+    // Phase 7: live-catalog SelectCombobox compaction model picker
+    render(
+      <SystemInstructionsModal
+        open={true}
+        onClose={vi.fn()}
+        presets={[]}
+        activePresetId={null}
+        onSelectPreset={vi.fn()}
+        onUpsertPreset={vi.fn()}
+        onDeletePreset={vi.fn()}
+        models={[
+          {
+            id: "fast-mini",
+            providerID: "mock",
+            name: "Fast Mini",
+            enabled: true,
+            limit: { context: 64000, output: 4096 },
+            cost: { input: 0, output: 0 },
+          } as never,
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Token Budget/i }));
+    expect(screen.getByText("Compaction summary model (optional)")).toBeInTheDocument();
+    expect(screen.getByText("Session default")).toBeInTheDocument();
   });
 });

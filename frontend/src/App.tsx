@@ -80,7 +80,11 @@ import {
 } from "./sync/opencodeEvents";
 import type { RetryStateInfo } from "./components/RetryStatusBanner";
 import type { ComposerPermissionMode } from "./components/composer/ComposerMetaBar";
-import type { TrayShellItem, TrayToastItem } from "./components/composer/QueueTray";
+import {
+  loadPersistedTrayToasts,
+  type TrayShellItem,
+  type TrayToastItem,
+} from "./components/composer/QueueTray";
 
 type ActiveTab = "chat" | "settings";
 
@@ -138,6 +142,7 @@ export const App: React.FC = () => {
   const [confirmAction, setConfirmAction] = useState<
     | { kind: "delete"; messageId: string; role: "user" | "assistant" }
     | { kind: "undo"; messageId: string }
+    | { kind: "shell"; command: string }
     | null
   >(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -147,6 +152,8 @@ export const App: React.FC = () => {
   }>({ estimatedOutputTokens: 0, tokensPerSec: 0 });
   const [retryState, setRetryState] = useState<RetryStateInfo | null>(null);
   const [permissionMode, setPermissionMode] = useState<ComposerPermissionMode>("ask");
+  const permissionModeRef = useRef<ComposerPermissionMode>("ask");
+  permissionModeRef.current = permissionMode;
   const [gitState, setGitState] = useState<{
     isRepo: boolean;
     current: string;
@@ -154,7 +161,7 @@ export const App: React.FC = () => {
     dirty: boolean;
   }>({ isRepo: false, current: "", branches: [], dirty: false });
   const [trayShells, setTrayShells] = useState<TrayShellItem[]>([]);
-  const [trayToasts, setTrayToasts] = useState<TrayToastItem[]>([]);
+  const [trayToasts, setTrayToasts] = useState<TrayToastItem[]>(() => loadPersistedTrayToasts());
 
   const loadComposerMeta = useCallback(async () => {
     try {
@@ -982,6 +989,28 @@ export const App: React.FC = () => {
           source: ev.data.source,
           message: ev.data.message,
         };
+        const activeMode = permissionModeRef.current;
+        if (activeMode === "full") {
+          void opencodeClient
+            .replyPermission(req.sessionID, req.id, "once")
+            .then(() => pushToast(`Auto-approved ${req.action} (Full mode)`, "info"))
+            .catch(() => {
+              setPendingPermissions((prev) =>
+                prev.some((p) => p.id === req.id) ? prev : [...prev, req],
+              );
+            });
+          return;
+        }
+        if (
+          activeMode === "readonly" &&
+          /^(shell|bash|edit|write|patch|delete|remove)/i.test(req.action || "")
+        ) {
+          void opencodeClient
+            .replyPermission(req.sessionID, req.id, "reject", "Blocked by Read Only mode")
+            .then(() => pushToast(`Blocked ${req.action} (Read Only mode)`, "caution"))
+            .catch(() => {});
+          return;
+        }
         setPendingPermissions((prev) =>
           prev.some((p) => p.id === req.id) ? prev : [...prev, req],
         );
@@ -1711,13 +1740,66 @@ export const App: React.FC = () => {
     }
   };
 
+  const executeDirectShell = useCallback(
+    (cmd: string) => {
+      const jobId = `sh_${Date.now()}`;
+      setTrayShells((prev) => [...prev, { id: jobId, cmd }]);
+      setTrayToasts((prev) => [
+        { id: `t_${Date.now()}`, message: `Running: ${cmd}`, createdAt: Date.now(), durationMs: 2600 },
+        ...prev.slice(0, 10),
+      ]);
+      void opencodeClient
+        .runShellJob(cmd, jobId)
+        .then((res) => {
+          const outText = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `local_shell_${jobId}`,
+              type: "shell",
+              command: cmd,
+              output: outText || (res.killed ? "(stopped by user)" : "(no output)"),
+              exit: res.exitCode,
+              time: { created: Date.now() },
+            } as unknown as SessionMessage,
+          ]);
+          setTrayToasts((prev) => [
+            {
+              id: `t_done_${Date.now()}`,
+              message: `Exit ${res.exitCode}: ${cmd}`,
+              createdAt: Date.now(),
+              durationMs: 2600,
+            },
+            ...prev.slice(0, 10),
+          ]);
+        })
+        .catch((e) => pushToast(`Shell command failed: ${(e as Error).message}`, "danger"))
+        .finally(() => {
+          setTrayShells((prev) => prev.filter((s) => s.id !== jobId));
+        });
+    },
+    [pushToast],
+  );
+
   const handleInterrupt = async () => {
-    if (!activeSessionId) return;
+    const hadShells = trayShells.length > 0;
+    if (hadShells) {
+      await opencodeClient.killShellJob().catch(() => {});
+      setTrayShells([]);
+    }
+    if (!activeSessionId) {
+      if (hadShells) pushToast("Stopped running shell jobs", "caution");
+      return;
+    }
     try {
       await opencodeClient.interruptSession(activeSessionId);
-      pushToast("Stopped running task", "caution");
+      pushToast(hadShells ? "Stopped task & shell jobs" : "Stopped running task", "caution");
     } catch (err) {
-      pushToast(`Interrupt failed: ${(err as Error).message}`, "danger");
+      if (!hadShells) {
+        pushToast(`Interrupt failed: ${(err as Error).message}`, "danger");
+      } else {
+        pushToast("Stopped running shell jobs", "caution");
+      }
     }
   };
 
@@ -1990,6 +2072,34 @@ export const App: React.FC = () => {
         })),
     [sessions, activeSessionId, runningSessions],
   );
+
+  const combinedTrayShells = useMemo(() => {
+    const live: TrayShellItem[] = [...trayShells];
+    const seen = new Set(live.map((s) => s.id));
+    for (const m of messages) {
+      if (m.type !== "assistant") continue;
+      for (const part of m.content) {
+        if (
+          part.type === "tool" &&
+          /^(bash|shell)$/i.test(part.name) &&
+          (part.state.status === "running" || part.state.status === "streaming")
+        ) {
+          const id = `tool_${part.id || m.id}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const inp = part.state.input as Record<string, unknown> | undefined;
+          const cmd =
+            typeof inp?.command === "string" && inp.command.trim()
+              ? inp.command.trim()
+              : typeof inp?.cmd === "string" && inp.cmd.trim()
+                ? inp.cmd.trim()
+                : `${part.name}...`;
+          live.push({ id, cmd });
+        }
+      }
+    }
+    return live;
+  }, [trayShells, messages]);
 
   const showBootstrap = !bootstrap.ready || Boolean(bootstrap.error);
   const showLaunchSplash =
@@ -2308,9 +2418,10 @@ export const App: React.FC = () => {
                 }}
                 externalDraftInsert={externalDraftInsert}
                 onClearExternalDraftInsert={() => setExternalDraftInsert(undefined)}
-                trayShells={trayShells}
+                trayShells={combinedTrayShells}
                 trayToasts={trayToasts}
                 permissionMode={permissionMode}
+                environmentLabel={serviceStatus.status === "running" || serviceStatus.status === "idle" ? "Local" : "Offline"}
                 onChangePermissionMode={(mode) => {
                   setPermissionMode(mode);
                   void opencodeClient
@@ -2343,25 +2454,11 @@ export const App: React.FC = () => {
                     pushToast("Read Only mode blocks direct !shell commands", "caution");
                     return;
                   }
-                  if (!activeSessionId) {
-                    pushToast("Start or select a session first", "caution");
+                  if (permissionMode === "ask") {
+                    setConfirmAction({ kind: "shell", command: cmd });
                     return;
                   }
-                  const jobId = `sh_${Date.now()}`;
-                  setTrayShells((prev) => [...prev, { id: jobId, cmd }]);
-                  setTrayToasts((prev) => [
-                    { id: `t_${Date.now()}`, message: `Running: ${cmd}`, createdAt: Date.now(), durationMs: 2600 },
-                    ...prev.slice(0, 10),
-                  ]);
-                  void opencodeClient
-                    .sendPrompt(
-                      activeSessionId,
-                      `Run this shell command and report concisely: \`${cmd}\``,
-                    )
-                    .catch((e) => pushToast(`Shell command failed: ${(e as Error).message}`, "danger"))
-                    .finally(() => {
-                      setTrayShells((prev) => prev.filter((s) => s.id !== jobId));
-                    });
+                  executeDirectShell(cmd);
                 }}
                 onOpenTerminal={() => setTerminalOpen(true)}
                 onOpenEnvironment={() => setRemoteOpen(true)}
@@ -2676,6 +2773,7 @@ export const App: React.FC = () => {
           if (activeInstructionId === id) setActiveInstructionId(null);
           pushToast("Deleted instruction preset");
         }}
+        models={models}
       />
 
       {/* Phase 2 Control Panels */}
@@ -2744,20 +2842,41 @@ export const App: React.FC = () => {
         open={confirmAction !== null}
         busy={confirmBusy}
         tone={confirmAction?.kind === "delete" ? "danger" : "caution"}
-        title={confirmAction?.kind === "delete" ? "Delete message?" : "Undo from this message?"}
+        title={
+          confirmAction?.kind === "delete"
+            ? "Delete message?"
+            : confirmAction?.kind === "shell"
+              ? "Run shell command?"
+              : "Undo from this message?"
+        }
         description={
           confirmAction?.kind === "delete"
             ? `Permanently delete this ${confirmAction.role === "user" ? "user message" : "AI response"} from the session? This cannot be undone.`
-            : "Undo now permanently removes this turn and subsequent messages immediately. Or choose 'Undo (keep Redo)' to stage it with the restore banner."
+            : confirmAction?.kind === "shell"
+              ? `Execute directly in workspace: ${confirmAction.command}`
+              : "Undo now permanently removes this turn and subsequent messages immediately. Or choose 'Undo (keep Redo)' to stage it with the restore banner."
         }
-        primaryLabel={confirmAction?.kind === "delete" ? "Delete permanently" : "Undo now"}
+        primaryLabel={
+          confirmAction?.kind === "delete"
+            ? "Delete permanently"
+            : confirmAction?.kind === "shell"
+              ? "Run command"
+              : "Undo now"
+        }
         primaryTone={confirmAction?.kind === "delete" ? "danger" : "caution"}
         secondaryLabel={confirmAction?.kind === "undo" ? "Undo (keep Redo)" : undefined}
         onCancel={() => {
           if (!confirmBusy) setConfirmAction(null);
         }}
         onPrimary={() => {
-          if (!confirmAction || !activeSessionId) return;
+          if (!confirmAction) return;
+          if (confirmAction.kind === "shell") {
+            const cmd = confirmAction.command;
+            setConfirmAction(null);
+            executeDirectShell(cmd);
+            return;
+          }
+          if (!activeSessionId) return;
           setConfirmBusy(true);
           if (confirmAction.kind === "delete") {
             const target = confirmAction.messageId;

@@ -18,22 +18,60 @@ interface QueueTrayProps {
   toasts?: TrayToastItem[];
 }
 
+export const STORAGE_TRAY_TOASTS = "freecode:trayToasts";
+
+export function loadPersistedTrayToasts(): TrayToastItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_TRAY_TOASTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as TrayToastItem[];
+    if (!Array.isArray(parsed)) return [];
+    const now = Date.now();
+    return parsed.filter(
+      (t) =>
+        t &&
+        typeof t.id === "string" &&
+        typeof t.message === "string" &&
+        typeof t.createdAt === "number" &&
+        typeof t.durationMs === "number" &&
+        now - t.createdAt < t.durationMs,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function persistTrayToasts(toasts: TrayToastItem[]) {
+  try {
+    const now = Date.now();
+    const alive = toasts.filter((t) => now - t.createdAt < t.durationMs);
+    if (alive.length > 0) {
+      localStorage.setItem(STORAGE_TRAY_TOASTS, JSON.stringify(alive.slice(0, 12)));
+    } else {
+      localStorage.removeItem(STORAGE_TRAY_TOASTS);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 /**
  * Tucked tray perched behind the composer card (`ai_studio_code (9).html`).
  * Renders clock-countdown toasts on top and spinning running shell commands below.
+ * Persists remaining toast countdowns in localStorage across reloads.
  * Scrolls inside after 3 items with hidden scrollbar; collapses smoothly when empty.
  */
 export const QueueTray: React.FC<QueueTrayProps> = ({ shells, toasts = [] }) => {
   const [now, setNow] = useState(() => Date.now());
-  const visible = shells.length > 0 || toasts.length > 0;
+  const activeToasts = toasts.filter((t) => now - t.createdAt < t.durationMs);
+  const visible = shells.length > 0 || activeToasts.length > 0;
 
   useEffect(() => {
+    persistTrayToasts(toasts);
     if (toasts.length === 0) return;
     const id = window.setInterval(() => setNow(Date.now()), 120);
     return () => window.clearInterval(id);
-  }, [toasts.length]);
-
-  const activeToasts = toasts.filter((t) => now - t.createdAt < t.durationMs);
+  }, [toasts]);
 
   return (
     <div

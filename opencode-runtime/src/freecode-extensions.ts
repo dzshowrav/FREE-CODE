@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process"
+import { execFile, type ChildProcess } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import { homedir } from "node:os"
@@ -37,8 +37,60 @@ const MARKETPLACE_INSTALL_RE = /^\/api\/experimental\/marketplace\/install\/?$/
 const MARKETPLACE_UNINSTALL_RE = /^\/api\/experimental\/marketplace\/uninstall\/?$/
 const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
 const PERMISSION_MODE_RE = /^\/api\/experimental\/permission-mode\/?$/
+const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
+const SHELL_KILL_RE = /^\/api\/experimental\/shell\/kill\/?$/
 const GIT_BRANCHES_RE = /^\/api\/experimental\/git\/branches\/?$/
 const GIT_CHECKOUT_RE = /^\/api\/experimental\/git\/checkout\/?$/
+
+const activeShellJobs = new Map<string, ChildProcess>()
+
+function buildPermissionRulesForMode(mode: "full" | "ask" | "readonly") {
+  if (mode === "full") {
+    return [
+      { action: "shell", resource: "*", effect: "allow" },
+      { action: "edit", resource: "*", effect: "allow" },
+      { action: "write", resource: "*", effect: "allow" },
+    ]
+  }
+  if (mode === "readonly") {
+    return [
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "patch", resource: "*", effect: "deny" },
+      { action: "delete", resource: "*", effect: "deny" },
+    ]
+  }
+  return [
+    { action: "shell", resource: "rm *", effect: "ask" },
+    { action: "shell", resource: "*rm *", effect: "ask" },
+    { action: "shell", resource: "dd *", effect: "ask" },
+    { action: "shell", resource: "mkfs*", effect: "ask" },
+    { action: "shell", resource: "chmod -R*", effect: "ask" },
+  ]
+}
+
+function patchNodeShebangsIfNeeded(dir: string) {
+  const prefix = process.env.PREFIX || ""
+  if (!prefix) return
+  const nodeBin = join(prefix, "bin", "node")
+  if (!existsSync(nodeBin) || !existsSync(dir)) return
+  try {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      try {
+        const content = readFileSync(full, "utf8")
+        if (content.startsWith("#!/usr/bin/env node\n") || content.startsWith("#!/usr/bin/env node\r\n")) {
+          writeFileSync(full, content.replace(/^#!\/usr\/bin\/env node/, `#!${nodeBin}`), "utf8")
+        }
+      } catch {
+        // Skip directories / unreadable binaries
+      }
+    }
+  } catch {
+    // Best-effort shebang fix
+  }
+}
 
 function execGit(args: string[], cwd: string): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -942,7 +994,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const kind = parsedUrl.searchParams.get("kind") || "all"
         const q = parsedUrl.searchParams.get("q") || ""
         const limit = Number(parsedUrl.searchParams.get("limit") || "30")
-        const catalog = await queryMarketplaceCatalog({ kind, q, limit })
+        const cursor = parsedUrl.searchParams.get("cursor") || undefined
+        const catalog = await queryMarketplaceCatalog({ kind, q, limit, cursor })
         return sendJson(res, 200, { data: catalog })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Marketplace fetch failed" })
@@ -998,21 +1051,59 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           const target = typeof body.installCommand === "string" && body.installCommand.trim()
             ? body.installCommand.trim()
             : typeof body.url === "string" ? body.url.trim() : key
-          if (kind === "plugin" && !currentList.includes(target)) {
-            currentList.push(target)
-            nextData[field] = currentList
-            writeGlobalConfig(cfgPath, nextData)
-            await triggerUpstreamReload(opts)
+          if (kind === "plugin") {
+            if (!currentList.includes(target)) {
+              currentList.push(target)
+              nextData[field] = currentList
+              writeGlobalConfig(cfgPath, nextData)
+              await triggerUpstreamReload(opts)
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              kind,
+              id: key,
+              installCommand: body.installCommand || undefined,
+              note: "Registered in FREE-CODE plugin config.",
+            })
           }
+          // Skill install: validate strict owner/repo slug before invoking npx skills add
+          const slugMatch = target.match(/skills\s+add\s+([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)/)
+            || target.match(/github\.com\/([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)/)
+          const repoSlug = slugMatch ? slugMatch[1].replace(/\.git$/, "") : ""
+          if (!repoSlug || !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repoSlug)) {
+            return sendJson(res, 400, { error: "Valid GitHub owner/repo required for skill install" })
+          }
+          const prefix = process.env.PREFIX || ""
+          const npxBin = prefix && existsSync(join(prefix, "bin", "npx")) ? join(prefix, "bin", "npx") : "npx"
+          const execRes = await new Promise<{ ok: boolean; stdout: string; stderr: string }>((resolve) => {
+            execFile(
+              npxBin,
+              ["-y", "skills", "add", repoSlug],
+              { cwd: process.cwd(), timeout: 45_000, env: process.env },
+              (err, stdout, stderr) => {
+                resolve({
+                  ok: !err,
+                  stdout: String(stdout || "").trim().slice(-600),
+                  stderr: String(stderr || err?.message || "").trim().slice(-600),
+                })
+              },
+            )
+          })
+          if (prefix) patchNodeShebangsIfNeeded(join(prefix, "bin"))
+          if (!execRes.ok) {
+            return sendJson(res, 502, {
+              ok: false,
+              error: execRes.stderr || `Failed to run npx skills add ${repoSlug}`,
+              installCommand: `npx skills add ${repoSlug}`,
+            })
+          }
+          await triggerUpstreamReload(opts).catch(() => {})
           return sendJson(res, 200, {
             ok: true,
             kind,
             id: key,
-            installCommand: body.installCommand || undefined,
-            note:
-              kind === "skill"
-                ? "Run the reviewed install command in Terminal or approve execution."
-                : "Registered in FREE-CODE plugin config.",
+            installCommand: `npx skills add ${repoSlug}`,
+            note: `Installed skill pack ${repoSlug} and reloaded FREE-CODE.`,
           })
         }
 
@@ -1165,16 +1256,92 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           : {}
         if (method === "GET") {
           const mode = fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
-          return sendJson(res, 200, { data: { mode } })
+          return sendJson(res, 200, { data: { mode, rules: buildPermissionRulesForMode(mode) } })
         }
         const body = await readJsonBody(req)
         const mode = body.mode === "full" || body.mode === "readonly" ? body.mode : "ask"
         const nextFc = { ...fc, permissionMode: mode }
-        writeGlobalConfig(cfgPath, { ...data, freecode: nextFc })
+        const rules = buildPermissionRulesForMode(mode)
+        writeGlobalConfig(cfgPath, { ...data, freecode: nextFc, permissions: rules })
         await triggerUpstreamReload(opts).catch(() => {})
-        return sendJson(res, 200, { data: { mode } })
+        return sendJson(res, 200, { data: { mode, rules } })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Failed to update permission mode" })
+      }
+    }
+
+    // 17b. POST /api/experimental/shell/run (direct !command execution respecting permissionMode)
+    if (method === "POST" && SHELL_RUN_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const { data } = readGlobalConfig()
+        const fc = typeof data.freecode === "object" && data.freecode !== null
+          ? (data.freecode as Record<string, unknown>)
+          : {}
+        const mode = fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
+        if (mode === "readonly") {
+          return sendJson(res, 403, { error: "Read Only mode blocks direct shell commands" })
+        }
+        const body = await readJsonBody(req)
+        const cmd = typeof body.command === "string" ? body.command.trim() : ""
+        if (!cmd) return sendJson(res, 400, { error: "command required" })
+        const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : `sh_${Date.now()}`
+        const prefix = process.env.PREFIX || ""
+        const fcShell = prefix ? join(prefix, "bin", "freecode-shell") : ""
+        const shellBin = fcShell && existsSync(fcShell) ? fcShell : "/bin/sh"
+        const result = await new Promise<{ exitCode: number; stdout: string; stderr: string; killed: boolean }>((resolve) => {
+          const child = execFile(
+            shellBin,
+            ["-c", cmd],
+            { cwd: process.cwd(), timeout: 30_000, maxBuffer: 1024 * 1024, env: process.env },
+            (err, stdout, stderr) => {
+              activeShellJobs.delete(id)
+              const killed = Boolean((err as { killed?: boolean } | null)?.killed)
+              const code = err && typeof (err as { code?: unknown }).code === "number"
+                ? ((err as { code: number }).code)
+                : err
+                  ? 1
+                  : 0
+              resolve({
+                exitCode: code,
+                stdout: String(stdout || ""),
+                stderr: String(stderr || (err && !killed ? err.message : "") || ""),
+                killed,
+              })
+            },
+          )
+          activeShellJobs.set(id, child)
+        })
+        return sendJson(res, 200, { data: { id, command: cmd, ...result } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Shell execution failed" })
+      }
+    }
+
+    // 17c. POST /api/experimental/shell/kill (terminate one or all running !command jobs)
+    if (method === "POST" && SHELL_KILL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const targetId = typeof body.id === "string" ? body.id.trim() : ""
+        let killed = 0
+        if (targetId) {
+          const proc = activeShellJobs.get(targetId)
+          if (proc) {
+            proc.kill("SIGTERM")
+            activeShellJobs.delete(targetId)
+            killed++
+          }
+        } else {
+          for (const [id, proc] of activeShellJobs.entries()) {
+            proc.kill("SIGTERM")
+            activeShellJobs.delete(id)
+            killed++
+          }
+        }
+        return sendJson(res, 200, { data: { ok: true, killed } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to stop shell jobs" })
       }
     }
 

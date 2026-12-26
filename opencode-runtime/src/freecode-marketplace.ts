@@ -319,34 +319,131 @@ export async function fetchOfficialMcpRegistry(query: string, limit = 30): Promi
   }
 }
 
+async function fetchGithubDirEntries(
+  ownerRepo: string,
+  subPath: string,
+  kind: "mcp" | "skill" | "plugin",
+): Promise<{ items: MarketplaceEntry[]; live: boolean }> {
+  const cacheKey = `gh_dir_${ownerRepo.replace("/", "_")}_${subPath || "root"}_${kind}`
+  const cached = readCache(cacheKey)
+  if (cached) return { items: cached.items, live: true }
+  try {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 4500)
+    const apiPath = subPath
+      ? `https://api.github.com/repos/${ownerRepo}/contents/${subPath}`
+      : `https://api.github.com/repos/${ownerRepo}/contents`
+    const res = await fetch(apiPath, {
+      signal: ctrl.signal,
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "FREE-CODE-Android-App",
+      },
+    })
+    clearTimeout(timer)
+    if (!res.ok) return { items: [], live: false }
+    const raw = (await res.json()) as Array<{ name?: string; type?: string; html_url?: string }>
+    if (!Array.isArray(raw)) return { items: [], live: false }
+    const items: MarketplaceEntry[] = []
+    for (const entry of raw) {
+      if (entry.type !== "dir" || !entry.name || entry.name.startsWith(".")) continue
+      const safeName = entry.name.trim()
+      items.push({
+        id: `gh-${kind}-${ownerRepo.replace("/", "-")}-${safeName.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+        name: safeName,
+        description:
+          kind === "skill"
+            ? `Skill from ${ownerRepo}/${subPath}/${safeName}`
+            : `Reference ${kind.toUpperCase()} package from ${ownerRepo}`,
+        kind,
+        source: ownerRepo,
+        url: entry.html_url || `https://github.com/${ownerRepo}/tree/main/${subPath}/${safeName}`,
+        compatibility: "native",
+        installCommand:
+          kind === "skill"
+            ? `npx skills add ${ownerRepo}`
+            : kind === "mcp"
+              ? `npx -y @modelcontextprotocol/server-${safeName}`
+              : undefined,
+        mcpConfig:
+          kind === "mcp"
+            ? { type: "local", command: ["npx", "-y", `@modelcontextprotocol/server-${safeName}`], enabled: true }
+            : undefined,
+      })
+    }
+    writeCache(cacheKey, items, items.length)
+    return { items, live: items.length > 0 }
+  } catch {
+    return { items: [], live: false }
+  }
+}
+
+async function fetchGithubIndex(kind: "all" | "mcp" | "skill" | "plugin"): Promise<{ items: MarketplaceEntry[]; live: boolean }> {
+  const jobs: Array<Promise<{ items: MarketplaceEntry[]; live: boolean }>> = []
+  if (kind === "all" || kind === "mcp") {
+    jobs.push(fetchGithubDirEntries("modelcontextprotocol/servers", "src", "mcp"))
+  }
+  if (kind === "all" || kind === "skill") {
+    jobs.push(fetchGithubDirEntries("anthropics/skills", "skills", "skill"))
+    jobs.push(fetchGithubDirEntries("vercel-labs/agent-skills", "skills", "skill"))
+    jobs.push(fetchGithubDirEntries("openai/skills", "skills", "skill"))
+  }
+  const results = await Promise.all(jobs)
+  const items: MarketplaceEntry[] = []
+  let live = false
+  for (const r of results) {
+    if (r.live) live = true
+    items.push(...r.items)
+  }
+  return { items, live }
+}
+
 export async function queryMarketplaceCatalog(opts: {
   kind?: string
   q?: string
   limit?: number
+  cursor?: string
 }): Promise<{
   items: MarketplaceEntry[]
   directories: DirectorySource[]
   liveRegistryConnected: boolean
+  githubLiveConnected: boolean
   totalMcpRegistry?: number
+  totalItems: number
+  nextCursor?: string
 }> {
   const kind = opts.kind === "mcp" || opts.kind === "skill" || opts.kind === "plugin" ? opts.kind : "all"
   const q = (opts.q || "").trim().toLowerCase()
   const limit = Math.min(60, Math.max(10, opts.limit || 30))
+  const offset = Math.max(0, Number.parseInt(opts.cursor || "0", 10) || 0)
 
   let liveItems: MarketplaceEntry[] = []
+  let githubItems: MarketplaceEntry[] = []
   let liveRegistryConnected = false
+  let githubLiveConnected = false
   let totalMcpRegistry: number | undefined
 
+  const tasks: Array<Promise<void>> = []
   if (kind === "all" || kind === "mcp") {
-    const reg = await fetchOfficialMcpRegistry(q, limit)
-    liveItems = reg.items
-    liveRegistryConnected = reg.live
-    totalMcpRegistry = reg.total
+    tasks.push(
+      fetchOfficialMcpRegistry(q, Math.max(limit, 50)).then((reg) => {
+        liveItems = reg.items
+        liveRegistryConnected = reg.live
+        totalMcpRegistry = reg.total
+      }),
+    )
   }
+  tasks.push(
+    fetchGithubIndex(kind).then((gh) => {
+      githubItems = gh.items
+      githubLiveConnected = gh.live
+    }),
+  )
+  await Promise.all(tasks)
 
   const combined: MarketplaceEntry[] = []
   const seen = new Set<string>()
-  for (const item of [...SEED_ENTRIES, ...liveItems]) {
+  for (const item of [...SEED_ENTRIES, ...liveItems, ...githubItems]) {
     if (kind !== "all" && item.kind !== kind) continue
     if (q) {
       const hay = `${item.name} ${item.description} ${item.source} ${item.kind}`.toLowerCase()
@@ -363,11 +460,16 @@ export async function queryMarketplaceCatalog(opts: {
     return `${d.name} ${d.notes} ${d.url}`.toLowerCase().includes(q)
   })
 
+  const pageItems = combined.slice(offset, offset + limit)
+  const nextOffset = offset + pageItems.length
   return {
-    items: combined.slice(0, limit + SEED_ENTRIES.length),
+    items: pageItems,
     directories: dirs,
     liveRegistryConnected,
+    githubLiveConnected,
     totalMcpRegistry,
+    totalItems: combined.length,
+    nextCursor: nextOffset < combined.length ? String(nextOffset) : undefined,
   }
 }
 

@@ -2281,11 +2281,12 @@ export class OpencodeApiClient {
   }
 
   // Marketplace aggregator (Phase 6)
-  async getMarketplaceCatalog(params: { kind?: string; q?: string; limit?: number } = {}) {
+  async getMarketplaceCatalog(params: { kind?: string; q?: string; limit?: number; cursor?: string } = {}) {
     const qs = new URLSearchParams();
     if (params.kind) qs.set("kind", params.kind);
     if (params.q) qs.set("q", params.q);
     if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
     const res = await this.request<{
       data: {
         items: Array<{
@@ -2311,7 +2312,10 @@ export class OpencodeApiClient {
           compatibility: "native" | "reusable-only" | "directory-only";
         }>;
         liveRegistryConnected: boolean;
+        githubLiveConnected?: boolean;
         totalMcpRegistry?: number;
+        totalItems?: number;
+        nextCursor?: string;
       };
     }>(`/api/experimental/marketplace/catalog?${qs.toString()}`, {}, true);
     return res.data;
@@ -2444,6 +2448,29 @@ export class OpencodeApiClient {
     const res = await this.request<{ data: { ok: boolean; current: string } }>(
       "/api/experimental/git/checkout",
       { method: "POST", body: JSON.stringify({ branch, create }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async runShellJob(
+    command: string,
+    id?: string,
+  ): Promise<{ id: string; command: string; exitCode: number; stdout: string; stderr: string; killed: boolean }> {
+    const res = await this.request<{
+      data: { id: string; command: string; exitCode: number; stdout: string; stderr: string; killed: boolean };
+    }>(
+      "/api/experimental/shell/run",
+      { method: "POST", body: JSON.stringify({ command, id }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async killShellJob(id?: string): Promise<{ ok: boolean; killed: number }> {
+    const res = await this.request<{ data: { ok: boolean; killed: number } }>(
+      "/api/experimental/shell/kill",
+      { method: "POST", body: JSON.stringify(id ? { id } : {}) },
       true,
     );
     return res.data;

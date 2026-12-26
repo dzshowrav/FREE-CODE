@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Check, ChevronDown, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
+import type { ModelInfo } from "../types/opencode";
 import { CustomSwitch } from "./ui/CustomSwitch";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
+import { SelectCombobox } from "./ui/SelectCombobox";
 
 export interface SystemInstructionPreset {
   id: string;
@@ -20,6 +22,7 @@ interface SystemInstructionsModalProps {
   onSelectPreset: (id: string | null) => void;
   onUpsertPreset: (preset: SystemInstructionPreset) => void;
   onDeletePreset: (id: string) => void;
+  models?: ModelInfo[];
 }
 
 export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = ({
@@ -30,6 +33,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
   onSelectPreset,
   onUpsertPreset,
   onDeletePreset,
+  models = [],
 }) => {
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 768 : true,
@@ -315,13 +319,28 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
               <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
                 Compaction summary model (optional)
               </div>
-              <input
-                type="text"
+              <SelectCombobox
+                label="Compaction summary model"
                 value={effCompModel}
-                onChange={(e) => setEffCompModel(e.target.value)}
-                placeholder="provider/model-id (leave empty for session model)"
-                aria-label="Compaction summary model"
-                className="fc-focus-ring w-full px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] fc-mono placeholder:text-[var(--fc-text-muted)]"
+                onChange={setEffCompModel}
+                placeholder="Session default model"
+                emptyMessage="No models loaded — sync providers first"
+                options={[
+                  { value: "", label: "Session default", meta: "Use active chat model" },
+                  ...models
+                    .filter((m) => m.enabled && (!m.type || m.type === "chat"))
+                    .map((m) => ({
+                      value: `${m.providerID}/${m.id}`,
+                      label: m.name || m.id,
+                      group:
+                        m.providerID.toLowerCase() === "opencode" ? "FREE-CODE" : m.providerID,
+                      meta: `${m.providerID}/${m.id}`,
+                    })),
+                  ...(effCompModel &&
+                  !models.some((m) => `${m.providerID}/${m.id}` === effCompModel)
+                    ? [{ value: effCompModel, label: effCompModel, meta: "Current configured value" }]
+                    : []),
+                ]}
               />
             </div>
           </div>

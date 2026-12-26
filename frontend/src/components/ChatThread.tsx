@@ -99,6 +99,7 @@ interface ChatThreadProps {
   onRefreshBranches?: () => void;
   onOpenTerminal?: () => void;
   onOpenEnvironment?: () => void;
+  environmentLabel?: string;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -156,6 +157,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onRefreshBranches,
   onOpenTerminal,
   onOpenEnvironment,
+  environmentLabel = "Local",
 }) => {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -163,7 +165,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [trigger, setTrigger] = useState<{
-    mode: "slash" | "mention" | null;
+    mode: "slash" | "mention" | "skill" | null;
     query: string;
     atIndex: number;
   }>({ mode: null, query: "", atIndex: 0 });
@@ -316,6 +318,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     if (mentionMatch) {
       const idx = val.lastIndexOf("@");
       setTrigger({ mode: "mention", query: mentionMatch[1] || "", atIndex: idx });
+      return;
+    }
+    const skillMatch = val.match(/(?:^|\s)\$([a-zA-Z0-9_.-]*)$/);
+    if (skillMatch) {
+      const idx = val.lastIndexOf("$");
+      setTrigger({ mode: "skill", query: skillMatch[1] || "", atIndex: idx });
       return;
     }
     setTrigger({ mode: null, query: "", atIndex: 0 });
@@ -851,6 +859,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               setTrigger({ mode: null, query: "", atIndex: 0 });
               setTimeout(() => textareaRef.current?.focus(), 20);
             }}
+            onPickSkill={(skillName) => {
+              const next = `${draft.slice(0, trigger.atIndex)}$${skillName} `;
+              setDraft(next);
+              setTrigger({ mode: null, query: "", atIndex: 0 });
+              setTimeout(() => textareaRef.current?.focus(), 20);
+            }}
           />
 
           <div className="relative">
@@ -890,6 +904,21 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
                   <span>Command or skill (/)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    const next = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}$`;
+                    setDraft(next);
+                    detectTrigger(next);
+                    setTimeout(() => textareaRef.current?.focus(), 20);
+                  }}
+                  className="fc-focus-ring w-full flex items-center gap-2 px-2.5 py-2 rounded-[var(--fc-radius-sm)] text-[12px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] text-left"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--fc-caution)]" />
+                  <span>Use skill ($)</span>
                 </button>
                 <button
                   type="button"
@@ -962,7 +991,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                       setPlusMenuOpen(false);
                     }
                   }}
-                  placeholder="Ask anything... @files, /commands, !shell"
+                  placeholder="Ask anything... @agents, $skills, /commands, !shell"
                   aria-label="Message prompt"
                   className="flex-1 min-h-[40px] max-h-[140px] py-2 bg-transparent text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)] resize-none outline-none leading-snug"
                 />
@@ -1107,7 +1136,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             {/* Bottom Meta-Pills Bar: Environment | Permission Mode | Git Branch | Radial */}
             {onChangePermissionMode && onCheckoutBranch && onRefreshBranches && (
               <ComposerMetaBar
-                environmentLabel="Local"
+                environmentLabel={environmentLabel}
                 permissionMode={permissionMode}
                 onChangePermissionMode={onChangePermissionMode}
                 gitBranch={gitBranch}

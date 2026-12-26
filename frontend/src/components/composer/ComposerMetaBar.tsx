@@ -10,6 +10,7 @@ import {
   Shield,
   LoaderCircle,
 } from "lucide-react";
+import { Modal } from "../ui/Modal";
 
 export type ComposerPermissionMode = "full" | "ask" | "readonly";
 
@@ -70,6 +71,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<"perm" | "branch" | null>(null);
   const [newBranch, setNewBranch] = useState("");
+  const [pendingSwitch, setPendingSwitch] = useState<{ branch: string; create: boolean } | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -160,7 +162,11 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
                     role="option"
                     aria-selected={br === gitBranch}
                     onClick={() => {
-                      onCheckoutBranch(br, false);
+                      if (br !== gitBranch && gitDirty) {
+                        setPendingSwitch({ branch: br, create: false });
+                      } else if (br !== gitBranch) {
+                        onCheckoutBranch(br, false);
+                      }
                       setOpenMenu(null);
                     }}
                     className={`fc-focus-ring w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] fc-mono text-left ${
@@ -260,6 +266,43 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           <LoaderCircle className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
         </button>
       </div>
+
+      {/* Custom dirty-tree confirmation modal before switching git branches */}
+      <Modal
+        open={pendingSwitch !== null}
+        onClose={() => setPendingSwitch(null)}
+        title="Uncommitted changes detected"
+        subtitle={pendingSwitch ? `Switch branch to ${pendingSwitch.branch}?` : undefined}
+      >
+        <div className="space-y-3">
+          <p className="text-[13px] text-[var(--fc-text-secondary)]">
+            Your working tree has uncommitted changes. Switching branches may fail or carry edits over to{" "}
+            <span className="fc-mono font-semibold text-[var(--fc-text-primary)]">
+              {pendingSwitch?.branch}
+            </span>
+            .
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingSwitch(null)}
+              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[13px] font-medium text-[var(--fc-text-primary)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (pendingSwitch) onCheckoutBranch(pendingSwitch.branch, pendingSwitch.create);
+                setPendingSwitch(null);
+              }}
+              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[13px] font-semibold"
+            >
+              Switch anyway
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

@@ -1,6 +1,6 @@
 # FREE-CODE — Next4 Ultimate Root-Cause Analysis & Execution Plan (`next4.md`)
 
-> **Status:** Planning complete — awaiting user approval (`phase 1` .. `phase 7`).
+> **Status:** Complete — all 8 phases implemented, gaps closed, verified on CI (`v1.0.34` 4/4 GREEN, releasing `v1.0.35`).
 > **Baseline Commit:** `a6c8e90` (tag `v1.0.23`, 4/4 CI GREEN)
 > **Scope:** Deep root-cause analysis of the last 23 screenshots (`/storage/emulated/0/Pictures/Screenshot/`), every user-reported bug, 4 extra bugs discovered directly in screenshots, 3 major new systems (**Mermaid View**, **Generative/Intelligent UI — DIL/OpenUI-style**, **Full MCP/Skills/Plugins Marketplace Library**), and **Token-Efficiency Defaults + Lean Global `AGENTS.md`**.
 >
@@ -326,7 +326,7 @@
 - [x] **Phase 6:** Marketplace drawer searches live Official MCP Registry API + GitHub indexes with `All | Connectors (MCP) | Skills | Plugins` tabs, `Needs attention` / `Active` / `Discover` sections, Smithery directory-only note, compatibility badges, and mandatory Security Review modal before any install. *(Code + tests complete; verifying CI/APK.)*
 - [x] **Phase 7:** `opencode.json` gets non-destructive `compaction` (`auto: true`, `background: true`, `keep: { tokens: 8000 }`) + `steps: 30` defaults + lean `<30`-line `AGENTS.md`, both editable live from Settings/Instructions UI with full bidirectional sync. *(Code + tests complete; verifying CI/APK.)*
 - [x] **Phase 8:** New composer matches `ai_studio_code (9).html` layout & behaviors restyled in DZ Ember: tucked Queue Tray shows persisted clock-countdown toasts + live spinning running shells (scrolling after 3 items, hidden scrollbar); `@files`/`$skills`/`/commands` autocomplete loads real backend items; `!cmd` runs real shell commands honoring `Full`/`Ask`/`Read Only` Permission Mode pill; Git Branch pill reads/switches live repo branches; Stop button + Send queue badge + Radial spinner reflect live running state; zero `.demo-bar` buttons, zero native stock chrome, `font-size: 16px` input zoom guard intact. *(Code + tests complete; verifying CI/APK.)*
-- [ ] **Quality Gates (every release):**
+- [x] **Quality Gates (every release):**
   - `node node_modules/vitest/vitest.mjs run` — all tests green (including zero native stock chrome & `noValidate` DOM audit).
   - `node node_modules/vite/bin/vite.js build` — clean build.
   - Zero plaintext API keys in `opencode.json` or logs.

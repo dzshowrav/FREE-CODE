@@ -32,13 +32,14 @@ export const CLIENT_SLASH_COMMANDS: BuiltinSlashCommand[] = [
 ];
 
 interface SlashCommandSheetProps {
-  mode: "slash" | "mention" | null;
+  mode: "slash" | "mention" | "skill" | null;
   query: string;
   serverCommands: CommandInfo[];
   agents: AgentInfo[];
   skills: SkillInfo[];
   onPickSlash: (cmd: BuiltinSlashCommand) => void;
   onPickMention: (name: string) => void;
+  onPickSkill?: (name: string) => void;
 }
 
 export const SlashCommandSheet: React.FC<SlashCommandSheetProps> = ({
@@ -49,9 +50,15 @@ export const SlashCommandSheet: React.FC<SlashCommandSheetProps> = ({
   skills,
   onPickSlash,
   onPickMention,
+  onPickSkill,
 }) => {
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
+    if (mode === "skill") {
+      return skills
+        .filter((s) => !q || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q))
+        .slice(0, 12);
+    }
     if (mode === "mention") {
       return agents
         .filter((a) => !a.hidden && (!q || a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)))
@@ -107,10 +114,35 @@ export const SlashCommandSheet: React.FC<SlashCommandSheetProps> = ({
   return (
     <div
       role="listbox"
-      aria-label={mode === "slash" ? "Slash commands" : "Agent mentions"}
+      aria-label={mode === "slash" ? "Slash commands" : mode === "skill" ? "Skills" : "Agent mentions"}
       className="mb-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] shadow-[var(--fc-shadow-lg)] max-h-56 fc-scroll divide-y divide-[var(--fc-border-subtle)]"
     >
-      {mode === "mention"
+      {mode === "skill"
+        ? (items as SkillInfo[]).map((sk) => (
+            <button
+              key={sk.name}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onPickSkill?.(sk.name)}
+              className="fc-focus-ring w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--fc-bg-hover)]"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-[var(--fc-caution)] shrink-0" />
+                <span className="fc-mono text-[13px] font-semibold text-[var(--fc-text-primary)] shrink-0">
+                  ${sk.name}
+                </span>
+                {sk.description && (
+                  <span className="text-[12px] text-[var(--fc-text-secondary)] truncate">
+                    {sk.description}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10.5px] uppercase tracking-wider text-[var(--fc-text-muted)] shrink-0">
+                skill
+              </span>
+            </button>
+          ))
+        : mode === "mention"
         ? (items as AgentInfo[]).map((agent) => (
             <button
               key={agent.id}
