@@ -24,6 +24,7 @@ import type {
   PluginInfo,
   SkillInfo,
 } from "../types/opencode";
+import { CustomSwitch } from "./ui/CustomSwitch";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
@@ -91,6 +92,110 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   onToast,
 }) => {
   const [tab, setTab] = useState<HubTab>(initialTab);
+  const [deferredStatus, setDeferredStatus] = useState<{
+    deferredServers: Array<{
+      name: string;
+      type: "remote" | "local";
+      toolCount: number;
+      estTotalTokens: number;
+      updatedAt: number;
+    }>;
+    eagerServers: string[];
+    indexedToolCount: number;
+    loadedTools: Array<{ server: string; tool: string; summary: string; estTokens: number }>;
+    savedTokensEst: number;
+  } | null>(null);
+  const [deferredSearchResults, setDeferredSearchResults] = useState<
+    Array<{ server: string; tool: string; summary: string; estTokens: number }>
+  >([]);
+  const [deferredBusy, setDeferredBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const loadDeferred = () => {
+      void opencodeClient
+        .getToolSearchStatus()
+        .then((res) => {
+          if (active && res) setDeferredStatus(res);
+        })
+        .catch(() => {});
+    };
+    loadDeferred();
+    const onTsUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<typeof deferredStatus>).detail;
+      if (detail && typeof detail === "object" && "savedTokensEst" in detail) {
+        setDeferredStatus(detail);
+      } else {
+        loadDeferred();
+      }
+    };
+    window.addEventListener("freecode.tool_search.updated", onTsUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener("freecode.tool_search.updated", onTsUpdate);
+    };
+  }, [open]);
+
+  const handleSetDeferred = async (name: string, deferred: boolean) => {
+    setDeferredBusy(true);
+    try {
+      const res = await opencodeClient.setMcpServerDeferred(name, deferred);
+      const warning = typeof res?.warning === "string" ? res.warning : undefined;
+      onToast?.(
+        warning
+          ? `${name}: ${warning}`
+          : deferred
+            ? `Deferred ${name} (loaded on demand via tool_search)`
+            : `Restored ${name} to active eager tools`,
+        warning ? "caution" : "success",
+      );
+      const next = await opencodeClient.getToolSearchStatus().catch(() => null);
+      if (next) setDeferredStatus(next);
+      onRefresh();
+    } catch (err) {
+      onToast?.((err as Error).message || "Failed to update deferred mode", "danger");
+    } finally {
+      setDeferredBusy(false);
+    }
+  };
+
+  const handleRefreshDeferred = async (name?: string) => {
+    setDeferredBusy(true);
+    try {
+      await opencodeClient.refreshDeferredToolIndex(name);
+      const next = await opencodeClient.getToolSearchStatus().catch(() => null);
+      if (next) setDeferredStatus(next);
+      onToast?.("Re-indexed deferred MCP tools", "success");
+    } catch (err) {
+      onToast?.((err as Error).message || "Re-index failed", "danger");
+    } finally {
+      setDeferredBusy(false);
+    }
+  };
+
+  const handleQueryDeferred = async (q: string) => {
+    try {
+      const hits = await opencodeClient.queryDeferredTools(q);
+      setDeferredSearchResults(hits);
+    } catch {
+      setDeferredSearchResults([]);
+    }
+  };
+
+  const handleUnloadDeferred = async () => {
+    setDeferredBusy(true);
+    try {
+      await opencodeClient.unloadDeferredTools();
+      const next = await opencodeClient.getToolSearchStatus().catch(() => null);
+      if (next) setDeferredStatus(next);
+      onToast?.("Unloaded cached deferred tool schemas", "info");
+    } catch (err) {
+      onToast?.((err as Error).message || "Unload failed", "danger");
+    } finally {
+      setDeferredBusy(false);
+    }
+  };
+
   const [agentFormOpen, setAgentFormOpen] = useState(false);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentIdInput, setAgentIdInput] = useState("");
@@ -245,11 +350,59 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
           <input
             type="text"
             value={toolFilter}
-            onChange={(e) => setToolFilter(e.target.value)}
-            placeholder="Filter registered tools..."
+            onChange={(e) => {
+              setToolFilter(e.target.value);
+              if (deferredStatus && deferredStatus.indexedToolCount > 0) {
+                void handleQueryDeferred(e.target.value);
+              }
+            }}
+            placeholder="Filter registered & deferred tools..."
             aria-label="Filter registered tools"
             className="fc-focus-ring w-full min-h-[42px] px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
           />
+          {deferredStatus && (deferredStatus.indexedToolCount > 0 || deferredStatus.loadedTools.length > 0) && (
+            <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/30 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="font-semibold text-[var(--fc-accent)]">
+                  tool_search Index · {deferredStatus.indexedToolCount} deferred · ~{deferredStatus.savedTokensEst.toLocaleString()} tok saved/turn
+                </span>
+                {deferredStatus.loadedTools.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={deferredBusy}
+                    onClick={() => void handleUnloadDeferred()}
+                    className="fc-focus-ring px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[11px] font-semibold text-[var(--fc-text-primary)]"
+                  >
+                    Unload ({deferredStatus.loadedTools.length})
+                  </button>
+                )}
+              </div>
+              {deferredSearchResults.length > 0 && (
+                <div className="space-y-1 max-h-40 overflow-y-auto fc-scroll">
+                  {deferredSearchResults.map((hit) => (
+                    <div
+                      key={`${hit.server}:${hit.tool}`}
+                      className="px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-subtle)] text-[11.5px] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="fc-mono font-semibold text-[var(--fc-text-primary)]">
+                          {hit.server}:{hit.tool}
+                        </span>
+                        {hit.summary && (
+                          <div className="text-[11px] text-[var(--fc-text-secondary)] truncate">
+                            {hit.summary}
+                          </div>
+                        )}
+                      </div>
+                      <span className="fc-mono text-[10px] text-[var(--fc-text-muted)] shrink-0">
+                        ~{hit.estTokens}t
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {tools.length === 0 ? (
             <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-5 text-center space-y-1.5">
               <div className="text-[13.5px] font-medium text-[var(--fc-text-primary)]">
@@ -468,7 +621,82 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
             )}
           </div>
 
-          {mcpResources.resources.length > 0 && (
+          {/* Phase 2 (next7.md): Deferred MCP Servers (On-demand via tool_search) */}
+          <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">
+                  Deferred MCP Servers (tool_search)
+                </div>
+                <div className="text-[11px] text-[var(--fc-text-muted)]">
+                  Load large MCP schemas only when needed (~80–90% fewer tokens per turn)
+                </div>
+              </div>
+              {deferredStatus && deferredStatus.deferredServers.length > 0 && (
+                <button
+                  type="button"
+                  disabled={deferredBusy}
+                  onClick={() => void handleRefreshDeferred()}
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[11px] font-semibold text-[var(--fc-text-primary)]"
+                >
+                  <RefreshCw className={`w-3 h-3 ${deferredBusy ? "animate-spin" : ""}`} />
+                  Re-index
+                </button>
+              )}
+            </div>
+
+            {mcpServers
+              .filter((s) => s.name !== "freecode-core")
+              .map((s) => (
+                <div
+                  key={`defer-${s.name}`}
+                  className="pt-2 border-t border-[var(--fc-border-subtle)]"
+                >
+                  <CustomSwitch
+                    label={`Defer ${s.title || s.name}`}
+                    description="Move to tool_search index to avoid sending all schemas every turn"
+                    checked={false}
+                    onChange={(v) => {
+                      if (v) void handleSetDeferred(s.name, true);
+                    }}
+                  />
+                </div>
+              ))}
+
+            {deferredStatus && deferredStatus.deferredServers.length > 0 ? (
+              <div className="space-y-2 pt-1">
+                {deferredStatus.deferredServers.map((ds) => (
+                  <div
+                    key={ds.name}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/30"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)] truncate">
+                        {ds.name}
+                      </div>
+                      <div className="fc-mono text-[10.5px] text-[var(--fc-accent)]">
+                        {ds.toolCount} tools · ~{ds.estTotalTokens.toLocaleString()} tok saved
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deferredBusy}
+                      onClick={() => void handleSetDeferred(ds.name, false)}
+                      className="fc-focus-ring px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[11px] font-semibold text-[var(--fc-text-primary)] shrink-0"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[11.5px] text-[var(--fc-text-muted)]">
+                No deferred MCP servers yet. Toggle any server above to save tokens.
+              </div>
+            )}
+          </div>
+
+          {(mcpResources?.resources?.length ?? 0) > 0 && (
             <div className="space-y-1.5 pt-2 border-t border-[var(--fc-border-subtle)]">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fc-text-muted)]">
                 MCP Resources ({mcpResources.resources.length})

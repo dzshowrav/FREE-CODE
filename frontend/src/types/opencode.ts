@@ -57,11 +57,56 @@ export interface PickedAttachment {
 
 export interface StorageStatusInfo {
   granted: boolean;
+  readable?: boolean;
+  writable?: boolean;
+  error?: string;
   sharedPath: string;
   homeStoragePath: string;
   homeDir: string;
   workspaceDir: string;
+  workspaceName?: string;
+  sdCards?: string[];
+  osRestricted?: string[];
   apiLevel: number;
+}
+
+export interface WorkspaceEntry {
+  id: string;
+  name: string;
+  path: string;
+  source: "default" | "folder" | "clone";
+  repoUrl?: string;
+  lastOpenedAt: number;
+  pinned: boolean;
+  exists: boolean;
+  writable: boolean;
+}
+
+export interface WorkspaceState {
+  version: number;
+  activeRoot: string;
+  activeName: string;
+  firstRunCompleted: boolean;
+  lastSelectedAt: number;
+  workspaces: WorkspaceEntry[];
+}
+
+export interface CloneProgressEvent {
+  jobId: string;
+  repoName: string;
+  destDir: string;
+  percent: number;
+  line: string;
+  status: "running" | "done" | "error";
+  error?: string;
+}
+
+export interface DirectoryBrowseResult {
+  path: string;
+  parent: string | null;
+  canWrite: boolean;
+  dirs: Array<{ name: string; path: string }>;
+  quickRoots: Array<{ label: string; path: string }>;
 }
 
 export interface LocalDirEntry {

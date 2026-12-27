@@ -50,6 +50,9 @@ interface SettingsScreenProps {
   onRestartServer: () => void;
   onRebootstrap: () => void;
   onRequestStorageAccess: () => void;
+  activeWorkspaceName?: string;
+  activeWorkspacePath?: string;
+  onOpenWelcomeScreen?: () => void;
   onToggleWakeLock: (enabled: boolean) => void;
   providers: ProviderInfo[];
   models: ModelInfo[];
@@ -84,6 +87,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onRestartServer,
   onRebootstrap,
   onRequestStorageAccess,
+  activeWorkspaceName,
+  activeWorkspacePath,
+  onOpenWelcomeScreen,
   onToggleWakeLock,
   providers,
   models,
@@ -779,6 +785,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             Shared storage at <code className="fc-mono">{storageStatus.sharedPath}</code> and workspace symlinks at{" "}
             <code className="fc-mono">{storageStatus.homeStoragePath}</code>.
           </p>
+          <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
+                  Active Root Directory
+                </div>
+                <div className="text-[13px] font-semibold text-[var(--fc-text-primary)] truncate">
+                  {activeWorkspaceName || storageStatus.workspaceName || "workspace"}
+                </div>
+                <div className="text-[11px] fc-mono text-[var(--fc-text-secondary)] truncate">
+                  {activeWorkspacePath || storageStatus.workspaceDir}
+                </div>
+              </div>
+              {onOpenWelcomeScreen && (
+                <button
+                  type="button"
+                  onClick={onOpenWelcomeScreen}
+                  className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/45 bg-[var(--fc-accent-soft)] text-[11.5px] font-semibold text-[var(--fc-accent)] shrink-0"
+                >
+                  Change Root
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10.5px] fc-mono">
+              <span className="px-2 py-0.5 rounded-full bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-secondary)]">
+                API {storageStatus.apiLevel || "—"}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-secondary)]">
+                readable={String(storageStatus.readable ?? storageStatus.granted)}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-secondary)]">
+                writable={String(storageStatus.writable ?? storageStatus.granted)}
+              </span>
+              {(storageStatus.sdCards || []).map((sd) => (
+                <span key={sd} className="px-2 py-0.5 rounded-full bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)]">
+                  {sd}
+                </span>
+              ))}
+            </div>
+          </div>
           {!storageStatus.granted && (
             <button
               type="button"

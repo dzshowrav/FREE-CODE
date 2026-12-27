@@ -1,6 +1,6 @@
 import { execFile, type ChildProcess } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import { homedir } from "node:os"
@@ -9,6 +9,103 @@ import {
   inspectMarketplaceItem,
   queryMarketplaceCatalog,
 } from "./freecode-marketplace"
+import {
+  CORE_MCP_PATH,
+  CORE_MCP_PROTOCOL_VERSION,
+  CORE_MCP_SERVER_NAME,
+  buildCoreMcpServerEntry,
+  dispatchCoreMcpHttp,
+  listCoreMcpTools,
+} from "./freecode-core-mcp"
+import {
+  type DeferredStatusPayload,
+  clearLoadedDeferredTools,
+  getDeferredStatus,
+  invokeMcpServerRpc,
+  readToolIndex,
+  refreshServerToolIndex,
+  registerToolSearchMcpTools,
+  resolveMcpServerConfig,
+  searchDeferredTools,
+  writeToolIndex,
+} from "./freecode-tool-search"
+import {
+  appendMemoryFile,
+  deleteMemoryFile,
+  listMemoryFiles,
+  readMemoryFile,
+  registerMemoryMcpTools,
+  strReplaceMemoryFile,
+  writeMemoryFile,
+} from "./freecode-memory"
+import {
+  assertSafePresentableFile,
+  mapPresentedRow,
+  registerPresentFilesMcpTools,
+} from "./freecode-present-files"
+import {
+  answerPromptById,
+  dismissPromptById,
+  listPromptsForSession,
+  registerPromptsMcpTools,
+} from "./freecode-prompts"
+import {
+  deleteSuggestionById,
+  getUiGuideContent,
+  listSuggestionsForSession,
+  registerExtrasMcpTools,
+} from "./freecode-extras"
+import {
+  buildMemoryMcpSaveArgs,
+  buildMemoryPromptContext,
+  detectBengaliScript,
+  detectMemoryMcpAdapter,
+  exportMemoryBackup,
+  flushMcpOutbox,
+  getHardRules,
+  getLocalReviewSettings,
+  getMemoryBackupStatus,
+  getMemoryDbStatus,
+  getMemoryMcpConfig,
+  initMemoryDb,
+  linkMemoryEntries,
+  listMcpOutbox,
+  listMemoryEntries,
+  listMemoryHistory,
+  listMemoryProposals,
+  listRecentMemoryEvents,
+  logMemoryEvent,
+  maybeRunDailyMemoryBackup,
+  moveMemoryEntry,
+  parseRememberCommand,
+  parseSearchCommand,
+  probeMemoryMcpServer,
+  registerZeroTokenMemoryMcpTools,
+  rememberMemoryEntry,
+  resolveMemoryProposal,
+  restoreMemoryBackup,
+  reviewSessionWithLocalModel,
+  saveSkillFromSession,
+  searchMemoryAndHistory,
+  undoLastMemoryCommit,
+  updateLocalReviewSettings,
+  updateMemoryDbSettings,
+  updateMemoryMcpConfig,
+} from "./freecode-memory-db"
+import {
+  browseDirectories,
+  getActiveRootDir,
+  getStorageStatusSnapshot,
+  getWorkspaceState,
+  markWelcomeDismissed,
+  openOrCreateWorkspace,
+  removeWorkspaceEntry,
+  resolveRequestRootDir,
+  selectActiveWorkspace,
+  startGitCloneJob,
+  updateStorageStatusSnapshot,
+  updateWorkspaceEntry,
+} from "./freecode-workspaces"
 
 export interface ExtensionServerOptions {
   hostname: string
@@ -41,6 +138,185 @@ const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
 const SHELL_KILL_RE = /^\/api\/experimental\/shell\/kill\/?$/
 const GIT_BRANCHES_RE = /^\/api\/experimental\/git\/branches\/?$/
 const GIT_CHECKOUT_RE = /^\/api\/experimental\/git\/checkout\/?$/
+const CORE_MCP_RE = /^\/api\/experimental\/mcp\/core\/?$/
+const CORE_STATUS_RE = /^\/api\/experimental\/core\/status\/?$/
+const TOOL_SEARCH_STATUS_RE = /^\/api\/experimental\/tool-search\/status\/?$/
+const TOOL_SEARCH_DEFER_RE = /^\/api\/experimental\/tool-search\/defer\/?$/
+const TOOL_SEARCH_REFRESH_RE = /^\/api\/experimental\/tool-search\/refresh\/?$/
+const TOOL_SEARCH_QUERY_RE = /^\/api\/experimental\/tool-search\/query\/?$/
+const TOOL_SEARCH_LOADED_RE = /^\/api\/experimental\/tool-search\/loaded\/?$/
+
+async function persistDeferredStats(dbPath: string, status: DeferredStatusPayload): Promise<void> {
+  if (!existsSync(dbPath)) return
+  const db = await openSqlite(dbPath)
+  try {
+    db.prepare(
+      `INSERT INTO freecode_deferred_stats (id, deferred_count, loaded_count, saved_tokens_est, updated_at)
+       VALUES (1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         deferred_count = excluded.deferred_count,
+         loaded_count = excluded.loaded_count,
+         saved_tokens_est = excluded.saved_tokens_est,
+         updated_at = excluded.updated_at`,
+    ).run(status.indexedToolCount, status.loadedTools.length, status.savedTokensEst, Date.now())
+  } finally {
+    db.close()
+  }
+}
+
+registerToolSearchMcpTools({
+  readConfig: readGlobalConfig,
+  persistStats: persistDeferredStats,
+})
+registerMemoryMcpTools()
+registerZeroTokenMemoryMcpTools()
+registerPresentFilesMcpTools({ openDb: openSqlite })
+registerPromptsMcpTools({ openDb: openSqlite })
+registerExtrasMcpTools({ openDb: openSqlite })
+
+const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
+const MEMORY_DB_STATUS_RE = /^\/api\/experimental\/memory\/db\/status\/?$/
+const MEMORY_DB_SETTINGS_RE = /^\/api\/experimental\/memory\/db\/settings\/?$/
+const MEMORY_EVENTS_RE = /^\/api\/experimental\/memory\/events\/?$/
+const MEMORY_REMEMBER_RE = /^\/api\/experimental\/memory\/remember\/?$/
+const MEMORY_ENTRIES_RE = /^\/api\/experimental\/memory\/entries\/?$/
+const MEMORY_ENTRY_MOVE_RE = /^\/api\/experimental\/memory\/entries\/(\d+)\/move\/?$/
+const MEMORY_HARD_RULES_RE = /^\/api\/experimental\/memory\/hard-rules\/?$/
+const MEMORY_SEARCH_RE = /^\/api\/experimental\/memory\/search\/?$/
+const MEMORY_PROMPT_CTX_RE = /^\/api\/experimental\/memory\/prompt-context\/?$/
+const MEMORY_LINKS_RE = /^\/api\/experimental\/memory\/links\/?$/
+const MEMORY_CHECK_REPLY_RE = /^\/api\/experimental\/memory\/check-reply\/?$/
+const MEMORY_SKILL_SAVE_RE = /^\/api\/experimental\/memory\/skills\/save\/?$/
+const MEMORY_PROPOSALS_RE = /^\/api\/experimental\/memory\/proposals\/?$/
+const MEMORY_PROPOSAL_ACTION_RE = /^\/api\/experimental\/memory\/proposals\/(\d+)\/(approve|reject)\/?$/
+const MEMORY_HISTORY_RE = /^\/api\/experimental\/memory\/history\/?$/
+const MEMORY_UNDO_RE = /^\/api\/experimental\/memory\/undo\/?$/
+const MEMORY_BACKUP_STATUS_RE = /^\/api\/experimental\/memory\/backup\/status\/?$/
+const MEMORY_BACKUP_RE = /^\/api\/experimental\/memory\/backup\/?$/
+const MEMORY_RESTORE_RE = /^\/api\/experimental\/memory\/restore\/?$/
+const MEMORY_LOCAL_REVIEW_SETTINGS_RE = /^\/api\/experimental\/memory\/local-review\/settings\/?$/
+const MEMORY_LOCAL_REVIEW_RUN_RE = /^\/api\/experimental\/memory\/local-review\/run\/?$/
+const MEMORY_MCP_CONFIG_RE = /^\/api\/experimental\/memory\/mcp\/config\/?$/
+const MEMORY_MCP_STATUS_RE = /^\/api\/experimental\/memory\/mcp\/status\/?$/
+const MEMORY_MCP_OUTBOX_RE = /^\/api\/experimental\/memory\/mcp\/outbox\/?$/
+const MEMORY_MCP_FLUSH_RE = /^\/api\/experimental\/memory\/mcp\/flush\/?$/
+const MEMORY_APPEND_RE = /^\/api\/experimental\/memory\/([^/]+)\/append\/?$/
+const MEMORY_ITEM_RE = /^\/api\/experimental\/memory\/([^/]+)\/?$/
+const PRESENTED_LIST_RE = /^\/api\/experimental\/session\/([^/]+)\/presented-files\/?$/
+const PRESENTED_ITEM_RE = /^\/api\/experimental\/session\/([^/]+)\/presented-files\/([^/]+)\/?$/
+const FILE_DOWNLOAD_RE = /^\/api\/experimental\/file\/download\/?$/
+const SESSION_PROMPTS_RE = /^\/api\/experimental\/session\/([^/]+)\/prompts\/?$/
+const PROMPT_ANSWER_RE = /^\/api\/experimental\/prompt\/([^/]+)\/answer\/?$/
+const PROMPT_DISMISS_RE = /^\/api\/experimental\/prompt\/([^/]+)\/dismiss\/?$/
+const UI_GUIDE_RE = /^\/api\/experimental\/ui-guide\/?$/
+const SESSION_SUGGESTIONS_RE = /^\/api\/experimental\/session\/([^/]+)\/suggestions\/?$/
+const SUGGESTION_ITEM_RE = /^\/api\/experimental\/suggestions\/([^/]+)\/?$/
+const WORKSPACE_ROOT_RE = /^\/api\/experimental\/workspace\/?$/
+const WORKSPACE_OPEN_RE = /^\/api\/experimental\/workspace\/open\/?$/
+const WORKSPACE_SELECT_RE = /^\/api\/experimental\/workspace\/select\/?$/
+const WORKSPACE_BROWSE_RE = /^\/api\/experimental\/workspace\/browse\/?$/
+const WORKSPACE_CLONE_RE = /^\/api\/experimental\/workspace\/clone\/?$/
+const WORKSPACE_WELCOME_RE = /^\/api\/experimental\/workspace\/welcome-dismiss\/?$/
+const WORKSPACE_ITEM_RE = /^\/api\/experimental\/workspace\/([^/]+)\/?$/
+const STORAGE_STATUS_RE = /^\/api\/experimental\/storage\/status\/?$/
+
+const activeSseClients = new Set<http.ServerResponse>()
+const SESSION_TRACK_RE = /^\/api\/(?:experimental\/)?session\/([^/]+)(?:\/|$)/
+const NON_SESSION_SEGMENTS = new Set(["active", "stats", "import", "search", "list"])
+let lastActiveSessionId = ""
+
+export function emitCustomSseEvent(type: string, data: Record<string, unknown>): number {
+  const frame = `data: ${JSON.stringify({ type, data })}\n\n`
+  let sent = 0
+  for (const client of activeSseClients) {
+    if (client.writableEnded || client.destroyed) {
+      activeSseClients.delete(client)
+      continue
+    }
+    try {
+      client.write(frame)
+      ;(client as unknown as { flush?: () => void }).flush?.()
+      sent++
+    } catch {
+      activeSseClients.delete(client)
+    }
+  }
+  return sent
+}
+
+export async function ensureCoreTables(dbPath: string): Promise<void> {
+  if (!existsSync(dbPath)) return
+  const db = await openSqlite(dbPath)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS freecode_presented_files (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        title TEXT,
+        description TEXT,
+        mime TEXT,
+        size_bytes INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_fc_presented_session ON freecode_presented_files(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS freecode_prompts (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        questions_json TEXT NOT NULL,
+        answers_json TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_fc_prompts_session ON freecode_prompts(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS freecode_deferred_stats (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        deferred_count INTEGER DEFAULT 0,
+        loaded_count INTEGER DEFAULT 0,
+        saved_tokens_est INTEGER DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS freecode_suggestions (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        reason TEXT,
+        install_command TEXT,
+        mcp_config_json TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_fc_suggestions_session ON freecode_suggestions(session_id, created_at);
+    `)
+  } finally {
+    db.close()
+  }
+}
+
+function ensureCoreMcpRegistered(opts: ExtensionServerOptions): void {
+  try {
+    const { path: cfgPath, data } = readGlobalConfig()
+    const mcpBlock =
+      data.mcp && typeof data.mcp === "object" ? (data.mcp as Record<string, unknown>) : {}
+    const servers =
+      mcpBlock.servers && typeof mcpBlock.servers === "object"
+        ? (mcpBlock.servers as Record<string, unknown>)
+        : {}
+    const desired = buildCoreMcpServerEntry(opts.hostname, opts.publicPort, opts.password)
+    const prev = servers[CORE_MCP_SERVER_NAME] as { url?: string; headers?: { Authorization?: string } } | undefined
+    if (prev?.url === desired.url && prev?.headers?.Authorization === desired.headers.Authorization) {
+      return
+    }
+    servers[CORE_MCP_SERVER_NAME] = desired
+    mcpBlock.servers = servers
+    data.mcp = mcpBlock
+    writeGlobalConfig(cfgPath, data)
+  } catch {
+    // Non-fatal: server remains callable directly over HTTP
+  }
+}
 
 const activeShellJobs = new Map<string, ChildProcess>()
 
@@ -107,6 +383,7 @@ function execGit(args: string[], cwd: string): Promise<{ ok: boolean; stdout: st
 const DEFAULT_LEAN_AGENTS_MD = [
   "# FREE-CODE Token-Efficiency Rules",
   "",
+  "- Apply the pre-installed `token-optimizer` skill on every coding task (correctness & security always win).",
   "- Grep or glob before reading files; inspect targeted line ranges, not whole files.",
   "- Delegate broad multi-file exploration to subagents so only summaries enter main context.",
   "- Keep responses crisp and outcome-focused; never repeat prior findings or dump large logs.",
@@ -450,6 +727,36 @@ function triggerUpstreamReload(opts: ExtensionServerOptions): Promise<void> {
   })
 }
 
+function forwardAsyncPromptReply(
+  opts: ExtensionServerOptions,
+  sessionID: string,
+  text: string,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const payload = Buffer.from(JSON.stringify({ text }), "utf8")
+    const auth = Buffer.from(`opencode:${opts.password}`).toString("base64")
+    const req = http.request(
+      {
+        hostname: opts.hostname,
+        port: opts.internalPort,
+        path: `/api/session/${encodeURIComponent(sessionID)}/prompt`,
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/json",
+          "Content-Length": String(payload.byteLength),
+        },
+      },
+      (res) => {
+        res.resume()
+        res.on("end", () => resolve())
+      },
+    )
+    req.on("error", () => resolve())
+    req.end(payload)
+  })
+}
+
 async function openSqlite(dbPath: string) {
   if (!existsSync(dbPath)) {
     throw new Error("Session database not initialized")
@@ -458,6 +765,7 @@ async function openSqlite(dbPath: string) {
     DatabaseSync: new (path: string) => {
       prepare: (sql: string) => {
         run: (...args: Array<string | number>) => { changes?: number | bigint }
+        all?: (...args: Array<string | number>) => Array<Record<string, unknown>>
         get: (...args: Array<string | number>) => Record<string, unknown> | undefined
       }
       exec: (sql: string) => void
@@ -557,6 +865,15 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
 
     setCorsHeaders(req, res, opts.allowedOrigins)
 
+    // Track active session ID for freecode-core-mcp calls when upstream MCP omits x-opencode-session
+    const trackMatch = method !== "OPTIONS" ? SESSION_TRACK_RE.exec(urlPath) : null
+    if (trackMatch && isAuthorized(req, opts.password)) {
+      const seg = decodeURIComponent(trackMatch[1])
+      if (seg && !NON_SESSION_SEGMENTS.has(seg.toLowerCase())) {
+        lastActiveSessionId = seg
+      }
+    }
+
     // CORS preflight for extension endpoints
     if (
       method === "OPTIONS" &&
@@ -565,11 +882,865 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         urlPath.startsWith("/api/experimental/provider/custom") ||
         urlPath === "/api/experimental/nararouter/setup" ||
         urlPath === "/api/experimental/tools" ||
+        urlPath === CORE_MCP_PATH ||
+        urlPath === "/api/experimental/core/status" ||
+        urlPath.startsWith("/api/experimental/tool-search/") ||
+        urlPath.startsWith("/api/experimental/memory") ||
+        urlPath === "/api/experimental/file/download" ||
+        urlPath.startsWith("/api/experimental/prompt/") ||
+        urlPath === "/api/experimental/ui-guide" ||
+        urlPath.startsWith("/api/experimental/suggestions/") ||
+        urlPath.startsWith("/api/experimental/workspace") ||
+        urlPath.startsWith("/api/experimental/storage/") ||
         urlPath === "/api/permission/saved")
     ) {
       res.writeHead(204)
       res.end()
       return
+    }
+
+    // 0. Core built-in MCP Streamable HTTP endpoint (freecode-core)
+    if (method === "POST" && CORE_MCP_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        await dispatchCoreMcpHttp(req, res, body, {
+          sessionID: lastActiveSessionId || undefined,
+          dbPath: opts.dbPath,
+          emitEvent: (type, data) => {
+            emitCustomSseEvent(type, data)
+          },
+        })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Invalid JSON-RPC payload" })
+      }
+      return
+    }
+
+    // 0b. Core MCP status & SSE fan-out diagnostics
+    if (method === "GET" && CORE_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, {
+        data: {
+          server: CORE_MCP_SERVER_NAME,
+          protocolVersion: CORE_MCP_PROTOCOL_VERSION,
+          path: CORE_MCP_PATH,
+          tools: listCoreMcpTools(),
+          sseClients: activeSseClients.size,
+        },
+      })
+    }
+
+    // 0c. Phase 2 (next7.md): Deferred MCP tool_search REST endpoints
+    if (method === "GET" && TOOL_SEARCH_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const { data } = readGlobalConfig()
+      return sendJson(res, 200, { data: getDeferredStatus(data) })
+    }
+
+    if (method === "POST" && TOOL_SEARCH_DEFER_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const name = String(body.name || "").trim()
+        const deferred = Boolean(body.deferred)
+        if (!name || name === CORE_MCP_SERVER_NAME) {
+          return sendJson(res, 400, { error: "Invalid or protected MCP server name" })
+        }
+        const { path: cfgPath, data } = readGlobalConfig()
+        const mcpBlock =
+          data.mcp && typeof data.mcp === "object" ? (data.mcp as Record<string, unknown>) : {}
+        const servers =
+          mcpBlock.servers && typeof mcpBlock.servers === "object"
+            ? (mcpBlock.servers as Record<string, Record<string, unknown>>)
+            : {}
+        const deferredMap =
+          data.x_freecode_deferred_mcp && typeof data.x_freecode_deferred_mcp === "object"
+            ? (data.x_freecode_deferred_mcp as Record<string, Record<string, unknown>>)
+            : {}
+
+        let indexWarning: string | undefined
+        if (deferred) {
+          const entry = servers[name]
+          if (!entry) return sendJson(res, 404, { error: `MCP server "${name}" not found in active config` })
+          deferredMap[name] = entry
+          delete servers[name]
+          try {
+            await refreshServerToolIndex(name, entry)
+          } catch (err) {
+            indexWarning = (err as Error).message || "Could not index tools yet; tap Re-index when online."
+          }
+        } else {
+          const entry = deferredMap[name]
+          if (!entry) return sendJson(res, 404, { error: `Deferred MCP server "${name}" not found` })
+          servers[name] = entry
+          delete deferredMap[name]
+          const idx = readToolIndex()
+          delete idx.servers[name]
+          writeToolIndex(idx)
+        }
+
+        mcpBlock.servers = servers
+        data.mcp = mcpBlock
+        data.x_freecode_deferred_mcp = deferredMap
+        writeGlobalConfig(cfgPath, data)
+        await triggerUpstreamReload(opts).catch(() => {})
+        const status = getDeferredStatus(data)
+        await persistDeferredStats(opts.dbPath, status).catch(() => {})
+        emitCustomSseEvent("freecode.tool_search.updated", status as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: { ...status, warning: indexWarning } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to toggle deferred state" })
+      }
+    }
+
+    if (method === "POST" && TOOL_SEARCH_REFRESH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const target = typeof body.name === "string" && body.name.trim() ? body.name.trim() : ""
+        const { data } = readGlobalConfig()
+        const deferredMap =
+          data.x_freecode_deferred_mcp && typeof data.x_freecode_deferred_mcp === "object"
+            ? (data.x_freecode_deferred_mcp as Record<string, Record<string, unknown>>)
+            : {}
+        const targets = target ? [target] : Object.keys(deferredMap)
+        const errors: Record<string, string> = {}
+        for (const name of targets) {
+          const cfg = deferredMap[name]
+          if (!cfg) {
+            errors[name] = "Server not found in deferred list"
+            continue
+          }
+          try {
+            await refreshServerToolIndex(name, cfg)
+          } catch (err) {
+            errors[name] = (err as Error).message || "Index failed"
+          }
+        }
+        const status = getDeferredStatus(data)
+        await persistDeferredStats(opts.dbPath, status).catch(() => {})
+        emitCustomSseEvent("freecode.tool_search.updated", status as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: { ...status, errors } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Refresh failed" })
+      }
+    }
+
+    if (method === "POST" && TOOL_SEARCH_QUERY_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const query = String(body.query || "")
+        const server = typeof body.server === "string" ? body.server : undefined
+        const limit = typeof body.limit === "number" ? body.limit : 12
+        const matches = searchDeferredTools({ query, server, limit })
+        return sendJson(res, 200, { data: { matches } })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Search failed" })
+      }
+    }
+
+    if (method === "DELETE" && TOOL_SEARCH_LOADED_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const unloaded = clearLoadedDeferredTools()
+      const { data } = readGlobalConfig()
+      const status = getDeferredStatus(data)
+      await persistDeferredStats(opts.dbPath, status).catch(() => {})
+      emitCustomSseEvent("freecode.tool_search.updated", status as unknown as Record<string, unknown>)
+      return sendJson(res, 200, { data: { ...status, unloaded } })
+    }
+
+    // 0d. Phase 3 (next7.md): Cross-session memory_* REST CRUD + next9.md Zero-Token DB status
+    if (method === "GET" && MEMORY_DB_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        return sendJson(res, 200, { data: await getMemoryDbStatus() })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Memory DB status failed" })
+      }
+    }
+    if (method === "PUT" && MEMORY_DB_SETTINGS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const status = await updateMemoryDbSettings({
+          promptCharCap: typeof body.promptCharCap === "number" ? body.promptCharCap : undefined,
+          bengaliFlagEnabled: typeof body.bengaliFlagEnabled === "boolean" ? body.bengaliFlagEnabled : undefined,
+          mcpSyncEnabled: typeof body.mcpSyncEnabled === "boolean" ? body.mcpSyncEnabled : undefined,
+        })
+        emitCustomSseEvent("freecode.memory.updated", { action: "db_settings", promptCharCap: status.promptCharCap })
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to update memory DB settings" })
+      }
+    }
+    if (MEMORY_EVENTS_RE.test(urlPath) && (method === "GET" || method === "POST")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      if (method === "GET") {
+        try {
+          const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+          const events = await listRecentMemoryEvents({
+            sessionExternalId: reqUrl.searchParams.get("sessionID") || undefined,
+            kind: reqUrl.searchParams.get("kind") || undefined,
+            limit: Number(reqUrl.searchParams.get("limit") || 50),
+          })
+          return sendJson(res, 200, { data: events })
+        } catch (err) {
+          return sendJson(res, 500, { error: (err as Error).message || "Failed to list events" })
+        }
+      }
+      try {
+        const body = await readJsonBody(req)
+        const logged = await logMemoryEvent({
+          sessionExternalId: typeof body.sessionID === "string" ? body.sessionID : lastActiveSessionId || undefined,
+          projectPath: typeof body.projectPath === "string" ? body.projectPath : resolveRequestRootDir(req),
+          kind: (typeof body.kind === "string" ? body.kind : "output") as "user" | "assistant" | "command" | "output" | "error",
+          content: String(body.content ?? ""),
+          exitCode: typeof body.exitCode === "number" ? body.exitCode : null,
+        })
+        emitCustomSseEvent("freecode.memory.updated", {
+          action: logged.createdProposals.length > 0 ? "proposal_created" : "event_logged",
+          id: logged.id,
+          createdProposalCount: logged.createdProposals.length,
+        })
+        return sendJson(res, 200, { data: logged })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to log event" })
+      }
+    }
+    if (method === "POST" && MEMORY_REMEMBER_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const parsed = typeof body.command === "string" ? parseRememberCommand(body.command) : null
+        const result = await rememberMemoryEntry({
+          text: parsed ? parsed.text : String(body.text ?? ""),
+          scope: parsed?.scope ?? (typeof body.scope === "string" ? body.scope : undefined),
+          scopeKey: parsed?.scopeKey ?? (typeof body.scopeKey === "string" ? body.scopeKey : undefined),
+          hard: parsed ? parsed.hard : Boolean(body.hard),
+          title: typeof body.title === "string" ? body.title : undefined,
+          aliases: typeof body.aliases === "string" ? body.aliases : undefined,
+          tags: typeof body.tags === "string" ? body.tags : undefined,
+          pinned: Boolean(body.pinned),
+          sessionExternalId: lastActiveSessionId || undefined,
+          projectPath: resolveRequestRootDir(req),
+          replaceHardRuleIndex: typeof body.replaceHardRuleIndex === "number" ? body.replaceHardRuleIndex : undefined,
+        })
+        if (result.ok) {
+          emitCustomSseEvent("freecode.memory.updated", {
+            action: result.queuedAsProposal ? "proposal_queued" : "remember",
+            scope: result.entry?.scope,
+          })
+        }
+        return sendJson(res, result.ok ? 200 : result.overflow ? 409 : 400, result)
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: (err as Error).message || "Remember failed" })
+      }
+    }
+    if (method === "GET" && MEMORY_ENTRIES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const entries = await listMemoryEntries({
+        scope: reqUrl.searchParams.get("scope") || undefined,
+        scopeKey: reqUrl.searchParams.get("scopeKey") || undefined,
+        limit: Number(reqUrl.searchParams.get("limit") || 100),
+      })
+      return sendJson(res, 200, { data: entries })
+    }
+    const moveEntryMatch = method === "POST" ? MEMORY_ENTRY_MOVE_RE.exec(urlPath) : null
+    if (moveEntryMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const out = await moveMemoryEntry(
+          Number(moveEntryMatch[1]),
+          String(body.scope || "global"),
+          String(body.scopeKey || ""),
+        )
+        if (!out.ok) return sendJson(res, 404, out)
+        emitCustomSseEvent("freecode.memory.updated", { action: "move", id: Number(moveEntryMatch[1]) })
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: (err as Error).message || "Move failed" })
+      }
+    }
+    if (method === "GET" && MEMORY_SEARCH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const rawQ = reqUrl.searchParams.get("q") || ""
+        const parsed = parseSearchCommand(rawQ)
+        const resSearch = await searchMemoryAndHistory({
+          query: parsed.query,
+          scope: parsed.scope || reqUrl.searchParams.get("scope") || undefined,
+          scopeKey: parsed.scopeKey || reqUrl.searchParams.get("scopeKey") || undefined,
+          limit: Number(reqUrl.searchParams.get("limit") || 20),
+        })
+        return sendJson(res, 200, { data: resSearch })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Search failed" })
+      }
+    }
+    if (method === "POST" && MEMORY_PROMPT_CTX_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const ctx = await buildMemoryPromptContext({
+          query: String(body.query ?? ""),
+          activeScopes: Array.isArray(body.activeScopes)
+            ? (body.activeScopes as Array<{ scope: string; scopeKey?: string }>)
+            : undefined,
+          projectPath: typeof body.projectPath === "string" ? body.projectPath : resolveRequestRootDir(req),
+        })
+        return sendJson(res, 200, { data: ctx })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Prompt context build failed" })
+      }
+    }
+    if (method === "POST" && MEMORY_LINKS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const out = await linkMemoryEntries(
+          Number(body.fromId),
+          Number(body.toId),
+          body.kind === "related" ? "related" : "requires",
+        )
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Link failed" })
+      }
+    }
+    if (method === "POST" && MEMORY_SKILL_SAVE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const out = await saveSkillFromSession({
+          name: String(body.name || ""),
+          sessionExternalId: typeof body.sessionID === "string" ? body.sessionID : lastActiveSessionId || undefined,
+          description: typeof body.description === "string" ? body.description : undefined,
+          scope: typeof body.scope === "string" ? body.scope : undefined,
+          scopeKey: typeof body.scopeKey === "string" ? body.scopeKey : undefined,
+        })
+        if (!out.ok) return sendJson(res, 400, out)
+        emitCustomSseEvent("freecode.memory.updated", { action: "skill_saved", name: out.name })
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: (err as Error).message || "Skill save failed" })
+      }
+    }
+    if (method === "GET" && MEMORY_PROPOSALS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const statusRaw = reqUrl.searchParams.get("status") || "all"
+        const status: "pending" | "approved" | "rejected" | "all" =
+          statusRaw === "pending" || statusRaw === "approved" || statusRaw === "rejected" ? statusRaw : "all"
+        const limit = Number(reqUrl.searchParams.get("limit") || 50)
+        const proposals = await listMemoryProposals({ status, limit })
+        return sendJson(res, 200, { data: proposals })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to list proposals" })
+      }
+    }
+    const proposalActionMatch = method === "POST" ? MEMORY_PROPOSAL_ACTION_RE.exec(urlPath) : null
+    if (proposalActionMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const propId = Number(proposalActionMatch[1])
+        const decision: "approved" | "rejected" =
+          proposalActionMatch[2] === "approve" ? "approved" : "rejected"
+        const out = await resolveMemoryProposal(propId, decision)
+        if (!out.ok) return sendJson(res, 400, out)
+        emitCustomSseEvent("freecode.memory.updated", {
+          action: decision === "approved" ? "proposal_approved" : "proposal_rejected",
+          id: propId,
+        })
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: (err as Error).message || "Proposal action failed" })
+      }
+    }
+    if (method === "POST" && MEMORY_CHECK_REPLY_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      return sendJson(res, 200, { data: detectBengaliScript(String(body.text ?? "")) })
+    }
+    if (method === "GET" && MEMORY_HISTORY_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const limit = Number(reqUrl.searchParams.get("limit") || 20)
+      return sendJson(res, 200, { data: listMemoryHistory(limit) })
+    }
+    if (method === "POST" && MEMORY_UNDO_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const out = undoLastMemoryCommit()
+      if (!out.ok) return sendJson(res, 400, out)
+      emitCustomSseEvent("freecode.memory.updated", { action: "undo", revertedHash: out.revertedHash })
+      return sendJson(res, 200, { data: out })
+    }
+    if (method === "GET" && MEMORY_BACKUP_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        return sendJson(res, 200, { data: await getMemoryBackupStatus() })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Backup status failed" })
+      }
+    }
+    if (method === "POST" && MEMORY_BACKUP_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const out = await exportMemoryBackup(typeof body.destDir === "string" ? body.destDir : undefined)
+      if (!out.ok) return sendJson(res, 400, out)
+      emitCustomSseEvent("freecode.memory.updated", { action: "backup_created", backupDir: out.backupDir })
+      return sendJson(res, 200, { data: out })
+    }
+    if (method === "POST" && MEMORY_RESTORE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const out = await restoreMemoryBackup(typeof body.backupPath === "string" ? body.backupPath : undefined)
+      if (!out.ok) return sendJson(res, 400, out)
+      emitCustomSseEvent("freecode.memory.updated", { action: "backup_restored", backupDir: out.backupDir })
+      return sendJson(res, 200, { data: out })
+    }
+    if (MEMORY_LOCAL_REVIEW_SETTINGS_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      if (method === "GET") {
+        return sendJson(res, 200, { data: await getLocalReviewSettings() })
+      }
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const out = await updateLocalReviewSettings({
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+        endpoint: typeof body.endpoint === "string" ? body.endpoint : undefined,
+        model: typeof body.model === "string" ? body.model : undefined,
+      })
+      if (!out.ok) return sendJson(res, 400, out)
+      emitCustomSseEvent("freecode.memory.updated", { action: "local_review_settings" })
+      return sendJson(res, 200, { data: out.settings })
+    }
+    if (method === "POST" && MEMORY_LOCAL_REVIEW_RUN_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const out = await reviewSessionWithLocalModel({
+        sessionExternalId: typeof body.sessionID === "string" ? body.sessionID : lastActiveSessionId || undefined,
+        endpoint: typeof body.endpoint === "string" ? body.endpoint : undefined,
+        model: typeof body.model === "string" ? body.model : undefined,
+      })
+      if (!out.ok) return sendJson(res, 400, out)
+      if (out.createdProposals.length > 0) {
+        emitCustomSseEvent("freecode.memory.updated", {
+          action: "proposal_created",
+          createdProposalCount: out.createdProposals.length,
+        })
+      }
+      return sendJson(res, 200, { data: out })
+    }
+    if (MEMORY_MCP_CONFIG_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      if (method === "GET") return sendJson(res, 200, { data: await getMemoryMcpConfig() })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const updated = await updateMemoryMcpConfig({
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+        server: typeof body.server === "string" ? body.server : undefined,
+        allowedScopes: Array.isArray(body.allowedScopes)
+          ? (body.allowedScopes as string[]) as never
+          : undefined,
+        isRemote: typeof body.isRemote === "boolean" ? body.isRemote : undefined,
+      })
+      emitCustomSseEvent("freecode.memory.updated", { action: "mcp_config_updated" })
+      return sendJson(res, 200, { data: updated })
+    }
+    if (method === "GET" && MEMORY_MCP_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const serverParam = reqUrl.searchParams.get("server") || undefined
+      const probe = await probeMemoryMcpServer(serverParam, {
+        resolver: resolveMcpServerConfig,
+        invokeRpc: invokeMcpServerRpc,
+      })
+      return sendJson(res, 200, { data: probe })
+    }
+    if (method === "GET" && MEMORY_MCP_OUTBOX_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: await listMcpOutbox() })
+    }
+    if (method === "POST" && MEMORY_MCP_FLUSH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const requestedServer = typeof body.server === "string" ? body.server.trim() : undefined
+      const mcpCfg = await getMemoryMcpConfig()
+      const targetServer = requestedServer || mcpCfg.server || ""
+      const resolved = resolveMcpServerConfig(targetServer)
+      let probeStatus: "connected" | "missing" | "offline" | "unsupported" = "missing"
+      let saveTool: string | null = null
+      let sender: ((p: { server: string; entry: never; sanitizedContent: string }) => Promise<boolean>) | undefined
+      if (resolved.found && resolved.cfg) {
+        try {
+          const adapter = await detectMemoryMcpAdapter(resolved.cfg, invokeMcpServerRpc)
+          if (adapter.saveTool) {
+            probeStatus = "connected"
+            saveTool = adapter.saveTool
+            const activeCfg = resolved.cfg
+            const activeTool = adapter.saveTool
+            sender = async ({ entry, sanitizedContent }) => {
+              const rpc = await invokeMcpServerRpc(activeCfg, "tools/call", {
+                name: activeTool,
+                arguments: buildMemoryMcpSaveArgs(activeTool, entry, sanitizedContent),
+              })
+              return !rpc.error
+            }
+          } else {
+            probeStatus = "unsupported"
+          }
+        } catch {
+          probeStatus = "offline"
+        }
+      }
+      const out = await flushMcpOutbox({
+        server: targetServer || undefined,
+        forceRemoteRedact: resolved.isRemote,
+        serverStatus: probeStatus,
+        sender: sender as never,
+      })
+      emitCustomSseEvent("freecode.memory.updated", {
+        action: "mcp_outbox_flushed",
+        saveTool,
+        ...out,
+      })
+      return sendJson(res, 200, { data: out })
+    }
+    if (method === "GET" && MEMORY_HARD_RULES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: { rules: getHardRules() } })
+    }
+    if (method === "GET" && MEMORY_LIST_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: listMemoryFiles() })
+    }
+    const memAppendMatch = method === "POST" ? MEMORY_APPEND_RE.exec(urlPath) : null
+    if (memAppendMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const resMem = appendMemoryFile(decodeURIComponent(memAppendMatch[1]), String(body.content ?? ""))
+        emitCustomSseEvent("freecode.memory.updated", { action: "append", ...resMem })
+        return sendJson(res, 200, { data: resMem })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message })
+      }
+    }
+    const memItemMatch = MEMORY_ITEM_RE.exec(urlPath)
+    if (memItemMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const targetName = decodeURIComponent(memItemMatch[1])
+      try {
+        if (method === "GET") {
+          return sendJson(res, 200, { data: readMemoryFile(targetName) })
+        }
+        if (method === "PUT") {
+          const body = await readJsonBody(req)
+          const resMem = writeMemoryFile(targetName, String(body.content ?? ""))
+          emitCustomSseEvent("freecode.memory.updated", { action: "write", ...resMem })
+          return sendJson(res, 200, { data: resMem })
+        }
+        if (method === "PATCH") {
+          const body = await readJsonBody(req)
+          const resMem = strReplaceMemoryFile(
+            targetName,
+            String(body.old_str || ""),
+            String(body.new_str ?? ""),
+            Boolean(body.replace_all),
+          )
+          emitCustomSseEvent("freecode.memory.updated", { action: "replace", ...resMem })
+          return sendJson(res, 200, { data: resMem })
+        }
+        if (method === "DELETE") {
+          const resMem = deleteMemoryFile(targetName)
+          emitCustomSseEvent("freecode.memory.updated", { action: "delete", ...resMem })
+          return sendJson(res, 200, { data: resMem })
+        }
+      } catch (err) {
+        const msg = (err as Error).message || "Memory error"
+        return sendJson(res, msg.includes("not found") ? 404 : 400, { error: msg })
+      }
+    }
+
+    // 0e. Phase 4 (next7.md): present_files REST API + safe attachment download
+    const presentedListMatch = method === "GET" ? PRESENTED_LIST_RE.exec(urlPath) : null
+    if (presentedListMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const sessionID = decodeURIComponent(presentedListMatch[1])
+      if (!existsSync(opts.dbPath)) return sendJson(res, 200, { data: [] })
+      const db = await openSqlite(opts.dbPath)
+      try {
+        const stmt = db.prepare(
+          `SELECT id, session_id, path, title, description, mime, size_bytes, created_at
+           FROM freecode_presented_files WHERE session_id = ? ORDER BY created_at DESC`,
+        )
+        const rows = stmt.all ? stmt.all(sessionID) : []
+        return sendJson(res, 200, { data: rows.map(mapPresentedRow) })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to list presented files" })
+      } finally {
+        db.close()
+      }
+    }
+
+    const presentedDelMatch = method === "DELETE" ? PRESENTED_ITEM_RE.exec(urlPath) : null
+    if (presentedDelMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const sessionID = decodeURIComponent(presentedDelMatch[1])
+      const fileId = decodeURIComponent(presentedDelMatch[2])
+      if (!existsSync(opts.dbPath)) return sendJson(res, 404, { error: "Not found" })
+      const db = await openSqlite(opts.dbPath)
+      try {
+        const result = db
+          .prepare("DELETE FROM freecode_presented_files WHERE session_id = ? AND id = ?")
+          .run(sessionID, fileId)
+        const deleted = Number(result?.changes ?? 0) > 0
+        if (!deleted) return sendJson(res, 404, { error: "Presented file not found" })
+        emitCustomSseEvent("freecode.files.presented", { sessionID, removedId: fileId })
+        return sendJson(res, 200, { data: { deleted: true, sessionID, id: fileId } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to remove presented file" })
+      } finally {
+        db.close()
+      }
+    }
+
+    if (method === "GET" && FILE_DOWNLOAD_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const targetPath = reqUrl.searchParams.get("path") || ""
+        const safe = assertSafePresentableFile(targetPath, resolveRequestRootDir(req))
+        const safeHeaderName = safe.name.replace(/["\r\n]/g, "_")
+        res.writeHead(200, {
+          "Content-Type": safe.mime,
+          "Content-Length": String(safe.sizeBytes),
+          "Content-Disposition": `attachment; filename="${safeHeaderName}"`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        })
+        const stream = createReadStream(safe.path)
+        stream.on("error", () => {
+          if (!res.headersSent) sendJson(res, 500, { error: "Failed to read file" })
+          else res.end()
+        })
+        stream.pipe(res)
+        return
+      } catch (err) {
+        const msg = (err as Error).message || "Download denied"
+        const code = msg.includes("Access denied") ? 403 : msg.includes("not found") ? 404 : 400
+        return sendJson(res, code, { error: msg })
+      }
+    }
+
+    // 0f. Phase 5 (next7.md): ask_user_input REST API + async auto-resume
+    const sessionPromptsMatch = method === "GET" ? SESSION_PROMPTS_RE.exec(urlPath) : null
+    if (sessionPromptsMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const sessionID = decodeURIComponent(sessionPromptsMatch[1])
+        const list = await listPromptsForSession(openSqlite, opts.dbPath, sessionID)
+        return sendJson(res, 200, { data: list })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to list prompts" })
+      }
+    }
+
+    const promptAnswerMatch = method === "POST" ? PROMPT_ANSWER_RE.exec(urlPath) : null
+    if (promptAnswerMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const id = decodeURIComponent(promptAnswerMatch[1])
+        const body = await readJsonBody(req)
+        const outcome = await answerPromptById({
+          openDb: openSqlite,
+          dbPath: opts.dbPath,
+          id,
+          answers: body.answers,
+          emitEvent: (type, data) => {
+            emitCustomSseEvent(type, data)
+          },
+          onAsyncResume: async (record, text) => {
+            await forwardAsyncPromptReply(opts, record.sessionID, text)
+          },
+        })
+        if (!outcome.ok) return sendJson(res, outcome.status, { error: outcome.error })
+        return sendJson(res, 200, { data: outcome.data })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Invalid prompt answer" })
+      }
+    }
+
+    const promptDismissMatch = method === "POST" ? PROMPT_DISMISS_RE.exec(urlPath) : null
+    if (promptDismissMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const id = decodeURIComponent(promptDismissMatch[1])
+        const outcome = await dismissPromptById({
+          openDb: openSqlite,
+          dbPath: opts.dbPath,
+          id,
+          emitEvent: (type, data) => {
+            emitCustomSseEvent(type, data)
+          },
+        })
+        if (!outcome.ok) return sendJson(res, outcome.status, { error: outcome.error })
+        return sendJson(res, 200, { data: outcome.data })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to dismiss prompt" })
+      }
+    }
+
+    // 0g. Phase 6 (next7.md): On-demand ui_guide & AI marketplace suggestion cards
+    if (method === "GET" && UI_GUIDE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const topic = reqUrl.searchParams.get("topic") || "all"
+      return sendJson(res, 200, { data: getUiGuideContent(topic) })
+    }
+
+    const sugListMatch = method === "GET" ? SESSION_SUGGESTIONS_RE.exec(urlPath) : null
+    if (sugListMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const sessionID = decodeURIComponent(sugListMatch[1])
+        const list = await listSuggestionsForSession(openSqlite, opts.dbPath, sessionID)
+        return sendJson(res, 200, { data: list })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to list suggestions" })
+      }
+    }
+
+    const sugDelMatch = method === "DELETE" ? SUGGESTION_ITEM_RE.exec(urlPath) : null
+    if (sugDelMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const id = decodeURIComponent(sugDelMatch[1])
+        const outcome = await deleteSuggestionById({
+          openDb: openSqlite,
+          dbPath: opts.dbPath,
+          id,
+          emitEvent: (type, data) => {
+            emitCustomSseEvent(type, data)
+          },
+        })
+        if (!outcome.ok) return sendJson(res, outcome.status, { error: "Suggestion not found" })
+        return sendJson(res, 200, { data: { deleted: true, id, sessionID: outcome.sessionID } })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Failed to delete suggestion" })
+      }
+    }
+
+    // 0h. Phase 2 (next8.md): Root Workspace Registry, Directory Browser, Git Clone & Storage Sync
+    if (method === "GET" && WORKSPACE_ROOT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: getWorkspaceState() })
+    }
+    if (method === "POST" && WORKSPACE_OPEN_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const state = openOrCreateWorkspace({
+          name: typeof body.name === "string" ? body.name : undefined,
+          path: String(body.path || ""),
+          createIfMissing: body.createIfMissing !== false,
+        })
+        emitCustomSseEvent("freecode.workspace.updated", state as unknown as Record<string, unknown>)
+        await triggerUpstreamReload(opts).catch(() => {})
+        return sendJson(res, 200, { data: state })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to open workspace" })
+      }
+    }
+    if (method === "POST" && WORKSPACE_SELECT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const state = selectActiveWorkspace({
+          id: typeof body.id === "string" ? body.id : undefined,
+          path: typeof body.path === "string" ? body.path : undefined,
+        })
+        emitCustomSseEvent("freecode.workspace.updated", state as unknown as Record<string, unknown>)
+        await triggerUpstreamReload(opts).catch(() => {})
+        return sendJson(res, 200, { data: state })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to select workspace" })
+      }
+    }
+    if (method === "POST" && WORKSPACE_BROWSE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        return sendJson(res, 200, { data: browseDirectories(typeof body.path === "string" ? body.path : undefined) })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Directory not accessible" })
+      }
+    }
+    if (method === "POST" && WORKSPACE_CLONE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const result = await startGitCloneJob({
+          url: String(body.url || ""),
+          destDir: String(body.destDir || getActiveRootDir()),
+          folderName: typeof body.folderName === "string" ? body.folderName : undefined,
+          emitEvent: (type, data) => {
+            emitCustomSseEvent(type, data)
+          },
+        })
+        if (!result.ok) {
+          return sendJson(res, result.installHint ? 412 : 400, result)
+        }
+        await triggerUpstreamReload(opts).catch(() => {})
+        return sendJson(res, 200, { data: result })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Git clone failed" })
+      }
+    }
+    if (method === "POST" && WORKSPACE_WELCOME_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const state = markWelcomeDismissed(body.firstRunCompleted !== false)
+        emitCustomSseEvent("freecode.workspace.updated", state as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: state })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to update welcome state" })
+      }
+    }
+    const wsItemMatch = (method === "PATCH" || method === "DELETE") ? WORKSPACE_ITEM_RE.exec(urlPath) : null
+    if (wsItemMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const wsId = decodeURIComponent(wsItemMatch[1])
+      try {
+        const state =
+          method === "DELETE"
+            ? removeWorkspaceEntry(wsId)
+            : updateWorkspaceEntry(wsId, await readJsonBody(req))
+        emitCustomSseEvent("freecode.workspace.updated", state as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: state })
+      } catch (err) {
+        const msg = (err as Error).message || "Workspace update failed"
+        return sendJson(res, msg.includes("not found") ? 404 : 400, { error: msg })
+      }
+    }
+    if (STORAGE_STATUS_RE.test(urlPath) && (method === "GET" || method === "POST")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      if (method === "GET") {
+        return sendJson(res, 200, { data: getStorageStatusSnapshot() })
+      }
+      try {
+        const body = await readJsonBody(req)
+        const snap = updateStorageStatusSnapshot(body)
+        emitCustomSseEvent("freecode.storage.updated", snap as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: snap })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Invalid storage status payload" })
+      }
     }
 
     // 1. DELETE /api/experimental/session/:sessionID/message/:messageID
@@ -1103,7 +2274,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
             execFile(
               npxBin,
               ["-y", "skills", "add", repoSlug],
-              { cwd: process.cwd(), timeout: 45_000, env: process.env },
+              { cwd: resolveRequestRootDir(req), timeout: 45_000, env: process.env },
               (err, stdout, stderr) => {
                 resolve({
                   ok: !err,
@@ -1317,7 +2488,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           const child = execFile(
             shellBin,
             ["-c", cmd],
-            { cwd: process.cwd(), timeout: 30_000, maxBuffer: 1024 * 1024, env: process.env },
+            { cwd: resolveRequestRootDir(req), timeout: 30_000, maxBuffer: 1024 * 1024, env: process.env },
             (err, stdout, stderr) => {
               activeShellJobs.delete(id)
               const killed = Boolean((err as { killed?: boolean } | null)?.killed)
@@ -1336,6 +2507,24 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           )
           activeShellJobs.set(id, child)
         })
+        const rootDir = resolveRequestRootDir(req)
+        void logMemoryEvent({
+          sessionExternalId: lastActiveSessionId || "shell",
+          projectPath: rootDir,
+          kind: "command",
+          content: cmd,
+          exitCode: result.exitCode,
+        }).catch(() => {})
+        if (result.stdout || result.stderr) {
+          void logMemoryEvent({
+            sessionExternalId: lastActiveSessionId || "shell",
+            projectPath: rootDir,
+            kind: result.exitCode === 0 ? "output" : "error",
+            content: [result.stdout, result.stderr].filter(Boolean).join("\n"),
+            exitCode: result.exitCode,
+          }).catch(() => {})
+        }
+        emitCustomSseEvent("freecode.memory.updated", { action: "event_logged" })
         return sendJson(res, 200, { data: { id, command: cmd, ...result } })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Shell execution failed" })
@@ -1372,7 +2561,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
     // 18. GET /api/experimental/git/branches
     if (method === "GET" && GIT_BRANCHES_RE.test(urlPath)) {
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
-      const cwd = process.cwd()
+      const cwd = resolveRequestRootDir(req)
       const [curRes, listRes, dirtyRes] = await Promise.all([
         execGit(["rev-parse", "--abbrev-ref", "HEAD"], cwd),
         execGit(["branch", "--format=%(refname:short)"], cwd),
@@ -1406,7 +2595,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           return sendJson(res, 400, { error: "Valid branch name required" })
         }
         const args = body.create ? ["checkout", "-b", branch] : ["checkout", branch]
-        const resGit = await execGit(args, process.cwd())
+        const resGit = await execGit(args, resolveRequestRootDir(req))
         if (!resGit.ok) {
           return sendJson(res, 400, { error: resGit.stderr || "Git checkout failed" })
         }
@@ -1437,6 +2626,9 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
             ? { ...(body.env as Record<string, string>) }
             : {}
         envObj.TERM = envObj.TERM || "xterm-256color"
+        const activeRoot = resolveRequestRootDir(req)
+        envObj.FREECODE_ACTIVE_ROOT = activeRoot
+        if (!nextBody.cwd) nextBody.cwd = activeRoot
         if (fcShell && existsSync(fcShell)) envObj.SHELL = fcShell
         if (fcRc && existsSync(fcRc)) {
           envObj.ENV = fcRc
@@ -1493,13 +2685,19 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       (upRes) => {
         const ct = String(upRes.headers["content-type"] || "")
         if (ct.includes("text/event-stream")) {
-          // Pure zero-buffering pass-through for SSE streams so WebView connects immediately
+          // Zero-buffering SSE pass-through + live fan-out hub for freecode.* events
           res.writeHead(upRes.statusCode || 200, {
             ...upRes.headers,
             "cache-control": "no-cache, no-transform",
             "x-accel-buffering": "no",
           })
           res.flushHeaders?.()
+          activeSseClients.add(res)
+          const dropClient = () => {
+            activeSseClients.delete(res)
+          }
+          res.on("close", dropClient)
+          res.on("error", dropClient)
           upRes.pipe(res)
         } else if (ct.includes("application/json") && !upRes.headers["content-encoding"]) {
           const chunks: Buffer[] = []
@@ -1575,6 +2773,12 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
   })
 
   server.listen(opts.publicPort, opts.hostname, () => {
+    if (!process.env.FREECODE_GATEWAY_PORT) process.env.FREECODE_GATEWAY_PORT = String(opts.publicPort)
+    void ensureCoreTables(opts.dbPath).catch(() => {})
+    void initMemoryDb()
+      .then(() => maybeRunDailyMemoryBackup())
+      .catch(() => {})
+    ensureCoreMcpRegistered(opts)
     console.log(`server listening on http://${opts.hostname}:${opts.publicPort}`)
   })
 

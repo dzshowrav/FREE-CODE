@@ -23,6 +23,11 @@ interface NativeInterface {
   getRecentLogs(): string;
   openSystemFilePicker(): void;
   openSystemFolderPicker?(): void;
+  openWorkspaceFolderPicker?(): void;
+  getActiveWorkspace?(): string;
+  setActiveWorkspace?(path: string, name?: string): string;
+  createWorkspaceDirectory?(parentPath: string, name: string): string;
+  getFullStorageReport?(): string;
   requestStorageAccess?(): void;
   getStorageStatus?(): string;
   listLocalDirectory?(dirPath: string): string;
@@ -32,6 +37,9 @@ interface NativeInterface {
   saveGlobalInstructions?(content: string): string;
   setSystemBarTheme?(theme: string): void;
   installCppToolchain?(): void;
+  shareLocalFile?(path: string, mime: string): boolean;
+  openLocalFile?(path: string, mime: string): boolean;
+  saveFileToDownloads?(path: string): string;
   readClipboard?(): string;
   writeClipboard?(text: string): boolean;
   saveTerminalPreferences?(json: string): boolean;
@@ -244,6 +252,72 @@ export const nativeBridge = {
     getNative()?.openSystemFolderPicker?.();
   },
 
+  openWorkspaceFolderPicker(): void {
+    const native = getNative();
+    if (native?.openWorkspaceFolderPicker) {
+      native.openWorkspaceFolderPicker();
+    } else {
+      native?.openSystemFolderPicker?.();
+    }
+  },
+
+  getActiveWorkspace(): { path: string; name: string; exists: boolean; writable: boolean; firstRunCompleted: boolean } {
+    const raw = getNative()?.getActiveWorkspace?.();
+    if (!raw) {
+      return { path: "/workspace", name: "workspace", exists: true, writable: true, firstRunCompleted: false };
+    }
+    return JSON.parse(raw);
+  },
+
+  setActiveWorkspace(path: string, name?: string): { ok: boolean; path?: string; name?: string; error?: string } {
+    const raw = getNative()?.setActiveWorkspace?.(path, name ?? "");
+    if (!raw) {
+      const clean = path.trim() || "/workspace";
+      const label = (name || "").trim() || clean.split("/").filter(Boolean).pop() || "workspace";
+      return { ok: true, path: clean, name: label };
+    }
+    return JSON.parse(raw);
+  },
+
+  createWorkspaceDirectory(parentPath: string, name: string): { ok: boolean; path?: string; name?: string; error?: string } {
+    const raw = getNative()?.createWorkspaceDirectory?.(parentPath, name);
+    if (!raw) {
+      return { ok: false, error: "Native directory creation unavailable in browser mode" };
+    }
+    return JSON.parse(raw);
+  },
+
+  getFullStorageReport(): StorageStatusInfo & {
+    readable?: boolean;
+    writable?: boolean;
+    error?: string;
+    sdCards?: string[];
+    osRestricted?: string[];
+    workspaceName?: string;
+  } {
+    const raw = getNative()?.getFullStorageReport?.() ?? getNative()?.getStorageStatus?.();
+    if (!raw) {
+      return {
+        granted: true,
+        readable: true,
+        writable: true,
+        sharedPath: "/storage/emulated/0",
+        homeStoragePath: "~/storage",
+        homeDir: "/home",
+        workspaceDir: "/workspace",
+        workspaceName: "workspace",
+        sdCards: [],
+        osRestricted: [
+          "/data/data/<other-app>",
+          "/storage/emulated/0/Android/data/<other-app> (Android 11+)",
+          "/storage/emulated/0/Android/obb/<other-app> (Android 11+)",
+        ],
+        apiLevel: 33,
+      };
+    }
+    return JSON.parse(raw);
+  },
+
   requestStorageAccess(): void {
     getNative()?.requestStorageAccess?.();
   },
@@ -351,6 +425,24 @@ export const nativeBridge = {
 
   installCppToolchain(): void {
     getNative()?.installCppToolchain?.();
+  },
+
+  shareLocalFile(path: string, mime: string): boolean {
+    return getNative()?.shareLocalFile?.(path, mime) ?? false;
+  },
+
+  openLocalFile(path: string, mime: string): boolean {
+    return getNative()?.openLocalFile?.(path, mime) ?? false;
+  },
+
+  saveFileToDownloads(path: string): { ok: boolean; location?: string; error?: string } {
+    const raw = getNative()?.saveFileToDownloads?.(path);
+    if (!raw) return { ok: false, error: "Downloads save requires the Android runtime" };
+    try {
+      return JSON.parse(raw) as { ok: boolean; location?: string; error?: string };
+    } catch {
+      return { ok: false, error: "Invalid bridge response" };
+    }
   },
 
   getPackageManagerStatus(): {

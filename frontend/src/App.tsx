@@ -41,6 +41,7 @@ import type {
   TokenUsageInfo,
   ToolPart,
   UsageLimitsInfo,
+  WorkspaceState,
 } from "./types/opencode";
 import { BootstrapSplash } from "./components/BootstrapSplash";
 import { LaunchSplash } from "./components/LaunchSplash";
@@ -49,6 +50,10 @@ import { isFreeModel } from "./utils/modelPricing";
 import { ChatThread } from "./components/ChatThread";
 import { SessionDrawer } from "./components/SessionDrawer";
 import { ArtifactPanel, type LocalPreviewArtifact } from "./components/ArtifactPanel";
+import type { PresentedFileItem } from "./components/PresentedFilesCard";
+import type { InteractivePromptItem } from "./components/InteractivePromptCard";
+import type { SuggestedInstallItem } from "./components/SuggestedInstallCard";
+import { WorkspaceWelcomeScreen } from "./components/WorkspaceWelcomeScreen";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { PermissionDialog } from "./components/PermissionDialog";
 import { FormPromptDialog } from "./components/FormPromptDialog";
@@ -124,7 +129,7 @@ export const App: React.FC = () => {
     () => localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED) === "true",
   );
   const [artifactOpen, setArtifactOpen] = useState(false);
-  const [artifactInitialTab, setArtifactInitialTab] = useState<"artifacts" | "diffs" | "files">("artifacts");
+  const [artifactInitialTab, setArtifactInitialTab] = useState<"artifacts" | "outputs" | "diffs" | "files">("artifacts");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
@@ -215,6 +220,40 @@ export const App: React.FC = () => {
 
   // Workspace, diffs & artifacts
   const [diffs, setDiffs] = useState<FileDiffInfo[]>([]);
+  const [workspaceState, setWorkspaceState] = useState<WorkspaceState>(() => {
+    const nativeWs = nativeBridge.getActiveWorkspace();
+    return {
+      version: 1,
+      activeRoot: nativeWs.path || "",
+      activeName: nativeWs.name || "workspace",
+      firstRunCompleted: Boolean(nativeWs.firstRunCompleted),
+      lastSelectedAt: Date.now(),
+      workspaces: [],
+    };
+  });
+  const [showWelcomeScreen, setShowWelcomeScreen] = useState(false);
+
+  // Hydrate workspace registry & push native storage report to backend whenever connected
+  useEffect(() => {
+    if (!sseConnected) return;
+    void opencodeClient
+      .getWorkspaceState()
+      .then((ws) => {
+        if (ws && Array.isArray(ws.workspaces)) {
+          setWorkspaceState(ws);
+          if (ws.activeRoot) opencodeClient.setWorkspaceDir(ws.activeRoot);
+        }
+      })
+      .catch(() => {});
+    const report = nativeBridge.getFullStorageReport();
+    setStorageStatus(report);
+    void opencodeClient.syncStorageReportApi(report).catch(() => {});
+  }, [sseConnected]);
+  const [presentedFiles, setPresentedFiles] = useState<PresentedFileItem[]>([]);
+  const [sessionPrompts, setSessionPrompts] = useState<InteractivePromptItem[]>([]);
+  const [submittingPromptId, setSubmittingPromptId] = useState<string | null>(null);
+  const [pendingPromptSessions, setPendingPromptSessions] = useState<Set<string>>(() => new Set());
+  const [sessionSuggestions, setSessionSuggestions] = useState<SuggestedInstallItem[]>([]);
   const [files, setFiles] = useState<FsEntry[]>([]);
   const [currentBrowseDir, setCurrentBrowseDir] = useState("");
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
@@ -469,7 +508,10 @@ export const App: React.FC = () => {
     };
     const onStorage = (e: Event) => {
       const detail = (e as CustomEvent<StorageStatusInfo>).detail;
-      if (detail) setStorageStatus(detail);
+      if (detail) {
+        setStorageStatus(detail);
+        void opencodeClient.syncStorageReportApi(detail).catch(() => {});
+      }
     };
     const onPicked = (e: Event) => {
       const att = (e as CustomEvent<PickedAttachment>).detail;
@@ -722,17 +764,32 @@ export const App: React.FC = () => {
     async (sessionId: string) => {
       setLoadingMessages(true);
       try {
-        const [msgs, perms, formsList, diffEntries, ctxUsage] = await Promise.all([
+        const [msgs, perms, formsList, diffEntries, ctxUsage, presentedList, promptList, sugList] = await Promise.all([
           opencodeClient.listMessages(sessionId),
           opencodeClient.listPendingPermissions(sessionId).catch(() => [] as PermissionRequest[]),
           opencodeClient.listPendingForms(sessionId).catch(() => [] as PendingFormInfo[]),
           opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[]),
           opencodeClient.getSessionContextUsage(sessionId).catch(() => null),
+          opencodeClient.listPresentedFiles(sessionId).catch(() => [] as PresentedFileItem[]),
+          opencodeClient.listSessionPrompts(sessionId).catch(() => [] as InteractivePromptItem[]),
+          opencodeClient.listSessionSuggestions(sessionId).catch(() => [] as SuggestedInstallItem[]),
         ]);
         setMessages(msgs);
         if (perms.length > 0) setPendingPermissions(perms);
         if (formsList.length > 0) setPendingForms(formsList);
         setContextUsage(ctxUsage);
+        setPresentedFiles(presentedList);
+        setSessionPrompts(promptList);
+        setSessionSuggestions(sugList);
+        const hasPending = promptList.some(
+          (p) => p.status === "pending" || p.status === "pending_async",
+        );
+        setPendingPromptSessions((prev) => {
+          const next = new Set(prev);
+          if (hasPending) next.add(sessionId);
+          else next.delete(sessionId);
+          return next;
+        });
 
         if (diffEntries.length > 0) {
           setDiffs(diffEntries);
@@ -1179,6 +1236,117 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Forward custom FREE-CODE core MCP live events to any mounted panels/modals (zero reload sync)
+      if (
+        evType === "freecode.tool_search.updated" ||
+        evType === "freecode.memory.updated" ||
+        evType === "freecode.files.presented" ||
+        evType === "freecode.prompt.asked" ||
+        evType === "freecode.prompt.resolved" ||
+        evType === "freecode.marketplace.suggested" ||
+        evType === "freecode.workspace.updated" ||
+        evType === "freecode.workspace.clone.progress" ||
+        evType === "freecode.storage.updated"
+      ) {
+        if (evType === "freecode.files.presented") {
+          const payload = (ev.data || {}) as {
+            sessionID?: string;
+            files?: PresentedFileItem[];
+            removedId?: string;
+          };
+          if (!payload.sessionID || payload.sessionID === activeSessionRef.current) {
+            if (payload.removedId) {
+              setPresentedFiles((prev) => prev.filter((f) => f.id !== payload.removedId));
+            } else if (Array.isArray(payload.files) && payload.files.length > 0) {
+              setPresentedFiles((prev) => {
+                const seen = new Set(prev.map((p) => p.id));
+                const added = payload.files!.filter((f) => !seen.has(f.id));
+                return added.length > 0 ? [...added, ...prev] : prev;
+              });
+            }
+          }
+        } else if (evType === "freecode.prompt.asked") {
+          const item = ev.data as unknown as InteractivePromptItem;
+          if (item && item.id) {
+            if (item.sessionID) {
+              setPendingPromptSessions((prev) => new Set(prev).add(item.sessionID));
+            }
+            if (!item.sessionID || item.sessionID === activeSessionRef.current) {
+              setSessionPrompts((prev) =>
+                prev.some((p) => p.id === item.id) ? prev : [...prev, item],
+              );
+            }
+          }
+        } else if (evType === "freecode.prompt.resolved") {
+          const item = ev.data as unknown as InteractivePromptItem;
+          if (item && item.id) {
+            if (!item.sessionID || item.sessionID === activeSessionRef.current) {
+              setSessionPrompts((prev) => {
+                const next = prev.map((p) => (p.id === item.id ? { ...p, ...item } : p));
+                if (item.sessionID) {
+                  const stillPending = next.some(
+                    (p) => p.status === "pending" || p.status === "pending_async",
+                  );
+                  setPendingPromptSessions((sPrev) => {
+                    const sNext = new Set(sPrev);
+                    if (stillPending) sNext.add(item.sessionID);
+                    else sNext.delete(item.sessionID);
+                    return sNext;
+                  });
+                }
+                return next;
+              });
+            } else if (item.sessionID) {
+              setPendingPromptSessions((sPrev) => {
+                const sNext = new Set(sPrev);
+                sNext.delete(item.sessionID);
+                return sNext;
+              });
+            }
+          }
+        } else if (evType === "freecode.marketplace.suggested") {
+          const payload = (ev.data || {}) as {
+            action?: "add" | "remove";
+            id?: string;
+            sessionID?: string;
+            suggestion?: SuggestedInstallItem;
+          };
+          if (payload.action === "remove" && payload.id) {
+            setSessionSuggestions((prev) => prev.filter((s) => s.id !== payload.id));
+          } else if (payload.suggestion && payload.suggestion.id) {
+            const sug = payload.suggestion;
+            if (!sug.sessionID || sug.sessionID === activeSessionRef.current) {
+              setSessionSuggestions((prev) => {
+                const rest = prev.filter((s) => s.id !== sug.id);
+                return [sug, ...rest];
+              });
+            }
+          }
+        } else if (evType === "freecode.workspace.updated") {
+          const wsData = ev.data as unknown as WorkspaceState;
+          if (wsData && Array.isArray(wsData.workspaces)) {
+            setWorkspaceState(wsData);
+            if (wsData.activeRoot) {
+              const prevRoot = opencodeClient.getWorkspaceDir();
+              opencodeClient.setWorkspaceDir(wsData.activeRoot);
+              if (prevRoot !== wsData.activeRoot) {
+                nativeBridge.setActiveWorkspace(wsData.activeRoot, wsData.activeName);
+                setCurrentBrowseDir("");
+                void loadWorkspaceArtifacts(activeSessionRef.current, "");
+                void loadComposerMeta();
+              }
+            }
+          }
+        } else if (evType === "freecode.storage.updated") {
+          const st = ev.data as unknown as StorageStatusInfo;
+          if (st && typeof st.granted === "boolean") setStorageStatus(st);
+        }
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent(evType, { detail: ev.data }));
+        }
+        return;
+      }
+
       if (sid !== activeSessionRef.current) return;
 
       if (evType === "session.step.started") {
@@ -1430,6 +1598,9 @@ export const App: React.FC = () => {
       setActiveSessionId(created.id);
       setMessages([]);
       setDiffs([]);
+      setPresentedFiles([]);
+      setSessionPrompts([]);
+      setSessionSuggestions([]);
       setContextUsage(null);
       setActiveTab("chat");
       pushToast("Created new session", "success");
@@ -1543,6 +1714,15 @@ export const App: React.FC = () => {
       setMessages((prev) => [...prev, optimisticUser]);
       setRunningSessions((prev) => new Set(prev).add(sid!));
 
+      void opencodeClient
+        .logMemoryEvent({
+          sessionID: sid,
+          projectPath: workspaceState.activeRoot || opencodeClient.getWorkspaceDir(),
+          kind: "user",
+          content: promptTextToSend,
+        })
+        .catch(() => {});
+
       await opencodeClient.sendPrompt(
         sid,
         promptTextToSend,
@@ -1587,6 +1767,97 @@ export const App: React.FC = () => {
         case "new":
           await handleNewSession();
           return;
+        case "remember": {
+          if (!args.trim()) {
+            pushToast("Usage: /remember [--me | --hard | --scope lang:kotlin] <text>", "caution");
+            return;
+          }
+          const res = await opencodeClient.rememberMemory({ command: args.trim() });
+          if (res.queuedAsProposal) {
+            pushToast("Memory file full — saved as pending proposal", "caution");
+          } else if (res.ok && res.entry) {
+            pushToast(`Remembered [${res.entry.scope}${res.entry.scopeKey ? `:${res.entry.scopeKey}` : ""}]`, "success");
+          } else {
+            pushToast(res.error || "Could not save memory", "danger");
+          }
+          return;
+        }
+        case "search": {
+          if (!args.trim()) {
+            pushToast("Usage: /search [--scope category:build] <words>", "caution");
+            return;
+          }
+          const found = await opencodeClient.searchMemoryAndHistory({ q: args.trim() });
+          const total = found.memoryHits.length + found.eventHits.length;
+          const top =
+            found.memoryHits[0]?.title ||
+            found.eventHits[0]?.content.slice(0, 60) ||
+            "no matches";
+          pushToast(
+            total > 0
+              ? `Found ${found.memoryHits.length} memory, ${found.eventHits.length} history — ${top}`
+              : `No offline matches for "${args.trim()}"`,
+            total > 0 ? "success" : "info",
+          );
+          return;
+        }
+        case "skill": {
+          if (!args.trim()) {
+            setHubTab("skills");
+            setHubOpen(true);
+            return;
+          }
+          const m = args.trim().match(/^save\s+(\S+)(?:\s+([\s\S]*))?$/i);
+          if (!m) {
+            pushToast("Usage: /skill save <name> [description]", "caution");
+            return;
+          }
+          const saved = await opencodeClient.saveSkillFromSession({
+            name: m[1],
+            sessionID: activeSessionId || undefined,
+            description: m[2]?.trim() || undefined,
+          });
+          if (saved.ok) {
+            pushToast(`Saved skill "${saved.name}" (${saved.commandCount ?? 0} commands)`, "success");
+          } else {
+            pushToast(saved.error || "Skill save failed", "danger");
+          }
+          return;
+        }
+        case "memory": {
+          const sub = args.trim().toLowerCase();
+          if (sub === "undo") {
+            try {
+              const out = await opencodeClient.undoMemoryChange();
+              if (out.ok) {
+                pushToast(`Reverted memory commit ${out.revertedHash ?? ""}: ${out.revertedMessage ?? ""}`.trim(), "success");
+              } else {
+                pushToast(out.error || "Nothing to undo", "caution");
+              }
+            } catch (err) {
+              pushToast((err as Error).message || "Undo failed", "danger");
+            }
+            return;
+          }
+          if (sub === "history") {
+            try {
+              const hist = await opencodeClient.getMemoryHistory(5);
+              if (!hist.gitAvailable) {
+                pushToast("git is not installed on this device", "caution");
+              } else if (hist.commits.length === 0) {
+                pushToast("No memory git snapshots yet", "info");
+              } else {
+                const top = hist.commits[0];
+                pushToast(`${hist.commits.length} snapshots — latest ${top.shortHash}: ${top.message}`, "info");
+              }
+            } catch (err) {
+              pushToast((err as Error).message || "History failed", "danger");
+            }
+            return;
+          }
+          setInstructionsOpen(true);
+          return;
+        }
         case "models":
           setModelModalOpen(true);
           return;
@@ -1600,7 +1871,6 @@ export const App: React.FC = () => {
           setHubOpen(true);
           return;
         case "skills":
-        case "skill":
           setHubTab("skills");
           setHubOpen(true);
           return;
@@ -1993,6 +2263,104 @@ export const App: React.FC = () => {
     }
   };
 
+  const handlePreviewPresentedFile = (file: PresentedFileItem) => {
+    void (async () => {
+      try {
+        let code = nativeBridge.readLocalFileText(file.path);
+        if (code === null) {
+          code = await opencodeClient.fetchPresentedFileText(file.path);
+        }
+        const ext = file.name.split(".").pop()?.toLowerCase() || "txt";
+        setLocalPreview({
+          id: file.id,
+          title: file.title || file.name,
+          lang: ext === "htm" ? "html" : ext,
+          code,
+        });
+        setArtifactInitialTab("artifacts");
+        setArtifactOpen(true);
+      } catch (err) {
+        pushToast(`Preview failed: ${(err as Error).message}`, "danger");
+      }
+    })();
+  };
+
+  const handleRemovePresentedFile = (file: PresentedFileItem) => {
+    if (!activeSessionId) return;
+    void opencodeClient
+      .deletePresentedFile(activeSessionId, file.id)
+      .then(() => {
+        setPresentedFiles((prev) => prev.filter((p) => p.id !== file.id));
+        pushToast(`Removed ${file.name} from outputs`);
+      })
+      .catch((e) => pushToast(`Remove failed: ${(e as Error).message}`, "danger"));
+  };
+
+  const handleAnswerPrompt = (promptId: string, answers: Record<string, string | string[]>) => {
+    setSubmittingPromptId(promptId);
+    void opencodeClient
+      .answerPrompt(promptId, answers)
+      .then((res) => {
+        const resolved = res as unknown as InteractivePromptItem & { asyncResumed?: boolean };
+        setSessionPrompts((prev) => {
+          const next = prev.map((p) =>
+            p.id === promptId ? { ...p, status: "answered" as const, answers, resolvedAt: Date.now() } : p,
+          );
+          if (activeSessionId) {
+            const stillPending = next.some(
+              (p) => p.status === "pending" || p.status === "pending_async",
+            );
+            setPendingPromptSessions((sPrev) => {
+              const sNext = new Set(sPrev);
+              if (stillPending) sNext.add(activeSessionId);
+              else sNext.delete(activeSessionId);
+              return sNext;
+            });
+          }
+          return next;
+        });
+        pushToast(
+          resolved?.asyncResumed ? "Answer sent as follow-up reply" : "Answer submitted",
+          "success",
+        );
+      })
+      .catch((e) => pushToast(`Submit failed: ${(e as Error).message}`, "danger"))
+      .finally(() => setSubmittingPromptId((prev) => (prev === promptId ? null : prev)));
+  };
+
+  const handleDismissPrompt = (promptId: string) => {
+    setSubmittingPromptId(promptId);
+    void opencodeClient
+      .dismissPrompt(promptId)
+      .then(() => {
+        setSessionPrompts((prev) => {
+          const next = prev.map((p) =>
+            p.id === promptId ? { ...p, status: "dismissed" as const, resolvedAt: Date.now() } : p,
+          );
+          if (activeSessionId) {
+            const stillPending = next.some(
+              (p) => p.status === "pending" || p.status === "pending_async",
+            );
+            setPendingPromptSessions((sPrev) => {
+              const sNext = new Set(sPrev);
+              if (stillPending) sNext.add(activeSessionId);
+              else sNext.delete(activeSessionId);
+              return sNext;
+            });
+          }
+          return next;
+        });
+        pushToast("Question skipped", "info");
+      })
+      .catch((e) => pushToast(`Skip failed: ${(e as Error).message}`, "danger"))
+      .finally(() => setSubmittingPromptId((prev) => (prev === promptId ? null : prev)));
+  };
+
+  const handleDismissSuggestion = (id: string) => {
+    setSessionSuggestions((prev) => prev.filter((s) => s.id !== id));
+    void opencodeClient.deleteSuggestion(id).catch(() => {});
+  };
+
   const handleOpenCodeAsArtifact = (code: string, lang: string) => {
     setLocalPreview({
       id: `local-art-${Date.now()}`,
@@ -2124,6 +2492,42 @@ export const App: React.FC = () => {
     return <LaunchSplash serviceStatus={serviceStatus} connected={sseConnected} />;
   }
 
+  const showWelcomeGate =
+    showWelcomeScreen ||
+    (nativeBridge.isAndroidHost() &&
+      (!workspaceState.firstRunCompleted || !workspaceState.activeRoot));
+
+  if (showWelcomeGate) {
+    return (
+      <>
+        <CustomClipboardBar />
+        <ToastStack
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+        <WorkspaceWelcomeScreen
+          workspaceState={workspaceState}
+          storageStatus={storageStatus}
+          canDismiss={Boolean(workspaceState.activeRoot && workspaceState.firstRunCompleted)}
+          onDismissToChat={() => setShowWelcomeScreen(false)}
+          onRequestStorageAccess={() => nativeBridge.requestStorageAccess()}
+          onWorkspaceActivated={(next) => {
+            setWorkspaceState(next);
+            if (next.activeRoot) {
+              opencodeClient.setWorkspaceDir(next.activeRoot);
+              nativeBridge.setActiveWorkspace(next.activeRoot, next.activeName);
+            }
+            setCurrentBrowseDir("");
+            setShowWelcomeScreen(false);
+            void loadWorkspaceArtifacts(activeSessionRef.current, "");
+            void loadComposerMeta();
+          }}
+          onToast={pushToast}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--fc-bg-canvas)] text-[var(--fc-text-primary)]">
       <CustomClipboardBar />
@@ -2140,11 +2544,15 @@ export const App: React.FC = () => {
         sessions={sessions}
         activeSessionId={activeSessionId}
         runningSessions={runningSessions}
+        pendingPromptSessions={pendingPromptSessions}
         onSelectSession={(id) => void handleSelectSession(id)}
         onNewSession={() => void handleNewSession()}
         onDeleteSession={(id) => void handleDeleteSession(id)}
         onRenameSession={(id, title) => void handleRenameSession(id, title)}
         activeInstructionTitle={activeInstruction?.title}
+        activeWorkspaceName={workspaceState.activeName}
+        activeWorkspacePath={workspaceState.activeRoot || storageStatus.workspaceDir}
+        onOpenWelcomeScreen={() => setShowWelcomeScreen(true)}
         onOpenInstructions={() => setInstructionsOpen(true)}
         onOpenToolsHub={() => {
           void loadCapabilities();
@@ -2422,6 +2830,17 @@ export const App: React.FC = () => {
                 trayToasts={trayToasts}
                 permissionMode={permissionMode}
                 environmentLabel={serviceStatus.status === "running" || serviceStatus.status === "idle" ? "Local" : "Offline"}
+                presentedFiles={presentedFiles}
+                onPreviewPresentedFile={handlePreviewPresentedFile}
+                onRemovePresentedFile={handleRemovePresentedFile}
+                onToast={pushToast}
+                prompts={sessionPrompts}
+                submittingPromptId={submittingPromptId}
+                onAnswerPrompt={handleAnswerPrompt}
+                onDismissPrompt={handleDismissPrompt}
+                suggestions={sessionSuggestions}
+                onDismissSuggestion={handleDismissSuggestion}
+                onMarketplaceInstalled={() => void loadCapabilities()}
                 onChangePermissionMode={(mode) => {
                   setPermissionMode(mode);
                   void opencodeClient
@@ -2490,6 +2909,9 @@ export const App: React.FC = () => {
                 onRequestStorageAccess={() => {
                   nativeBridge.requestStorageAccess();
                 }}
+                activeWorkspaceName={workspaceState.activeName}
+                activeWorkspacePath={workspaceState.activeRoot || storageStatus.workspaceDir}
+                onOpenWelcomeScreen={() => setShowWelcomeScreen(true)}
                 onToggleWakeLock={(enabled) => {
                   nativeBridge.setWakeLockEnabled(enabled);
                   setServiceStatus(nativeBridge.getServiceStatus());
@@ -2534,8 +2956,13 @@ export const App: React.FC = () => {
             onClose={() => setArtifactOpen(false)}
             initialTab={artifactInitialTab}
             diffs={diffs}
+            presentedFiles={presentedFiles}
+            onPreviewPresentedFile={handlePreviewPresentedFile}
+            onRemovePresentedFile={handleRemovePresentedFile}
+            onToast={pushToast}
             files={files}
             currentBrowseDir={currentBrowseDir}
+            activeRootPath={workspaceState.activeRoot || storageStatus.workspaceDir}
             selectedFilePath={selectedFilePath}
             selectedFileContent={selectedFileContent}
             artifacts={artifacts}

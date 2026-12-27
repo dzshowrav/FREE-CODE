@@ -2,9 +2,14 @@ package dev.freecode.app.bridge
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
+import android.content.Intent
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import android.net.Uri
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -37,7 +42,9 @@ class FreeCodeBridge(
     private val onRequestStorageAccess: () -> Unit,
     private val onSetSystemBarTheme: (String) -> Unit = {},
     private val onInstallCppToolchain: () -> Unit = {},
-    private val onEmitWebEvent: (String, JSONObject) -> Unit = { _, _ -> }
+    private val onEmitWebEvent: (String, JSONObject) -> Unit = { _, _ -> },
+    private val onOpenWorkspaceFolderPicker: () -> Unit = onOpenFolderPicker,
+    private val onWorkspaceChanged: (File) -> Unit = {}
 ) {
 
     @Volatile
@@ -104,7 +111,9 @@ class FreeCodeBridge(
         return JSONObject().apply {
             put("url", url)
             put("authHeader", authHeader)
-            put("workspaceDir", bootstrapManager.workspaceDir.absolutePath)
+            put("workspaceDir", bootstrapManager.getActiveWorkspaceDir().absolutePath)
+            put("workspaceName", bootstrapManager.getActiveWorkspaceName())
+            put("firstRunCompleted", bootstrapManager.isFirstRunCompleted())
             put("status", (snap?.status ?: OpencodeAgentService.AgentStatus.STOPPED).name.lowercase())
             put("detail", snap?.detail ?: "Starting service")
             put("wakeLockHeld", snap?.wakeLockHeld ?: false)
@@ -265,6 +274,79 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
+    fun openWorkspaceFolderPicker() {
+        onOpenWorkspaceFolderPicker()
+    }
+
+    @JavascriptInterface
+    fun getActiveWorkspace(): String {
+        val dir = bootstrapManager.getActiveWorkspaceDir()
+        return JSONObject().apply {
+            put("path", dir.absolutePath)
+            put("name", bootstrapManager.getActiveWorkspaceName())
+            put("exists", dir.exists())
+            put("writable", dir.canWrite())
+            put("firstRunCompleted", bootstrapManager.isFirstRunCompleted())
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun setActiveWorkspace(path: String, name: String?): String {
+        val clean = path.trim()
+        val expanded = when {
+            clean == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
+            clean.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, clean.removePrefix("~/")).absolutePath
+            else -> clean
+        }
+        if (expanded.isEmpty()) {
+            return JSONObject().apply { put("ok", false); put("error", "Workspace path required") }.toString()
+        }
+        val dir = File(expanded)
+        val ok = bootstrapManager.setActiveWorkspaceDir(dir, name)
+        if (!ok) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("error", "Cannot access directory: ${dir.absolutePath} (grant Full Storage Access if needed)")
+            }.toString()
+        }
+        onWorkspaceChanged(dir)
+        val res = JSONObject().apply {
+            put("ok", true)
+            put("path", dir.absolutePath)
+            put("name", bootstrapManager.getActiveWorkspaceName())
+            put("firstRunCompleted", true)
+        }
+        onEmitWebEvent("freecode:workspace-root-changed", res)
+        return res.toString()
+    }
+
+    @JavascriptInterface
+    fun createWorkspaceDirectory(parentPath: String, name: String): String {
+        return runCatching {
+            val cleanName = name.trim().replace(Regex("[/\\\\]"), "")
+            if (cleanName.isEmpty() || cleanName == "." || cleanName == "..") {
+                return JSONObject().apply { put("ok", false); put("error", "Valid folder name required") }.toString()
+            }
+            val parent = File(parentPath.trim().ifEmpty { bootstrapManager.getActiveWorkspaceDir().absolutePath })
+            val target = File(parent, cleanName)
+            val created = target.exists() || target.mkdirs()
+            JSONObject().apply {
+                put("ok", created && target.isDirectory)
+                put("path", target.absolutePath)
+                put("name", target.name)
+                if (!created) put("error", "Permission denied creating ${target.absolutePath}")
+            }.toString()
+        }.getOrElse { err ->
+            JSONObject().apply { put("ok", false); put("error", err.message ?: "Failed to create folder") }.toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun getFullStorageReport(): String {
+        return getStorageStatus()
+    }
+
+    @JavascriptInterface
     fun requestStorageAccess() {
         onRequestStorageAccess()
     }
@@ -273,12 +355,26 @@ class FreeCodeBridge(
     fun getStorageStatus(): String {
         val granted = bootstrapManager.hasAllFilesAccess()
         if (granted) bootstrapManager.setupStorageSymlinks()
+        val (readable, writable, probeError) = bootstrapManager.probeSharedStorageAccess()
+        val sdArr = JSONArray()
+        bootstrapManager.detectSecondaryStorageRoots().forEach { sdArr.put(it) }
+        val restrictedArr = JSONArray().apply {
+            put("/data/data/<other-app>")
+            put("/storage/emulated/0/Android/data/<other-app> (Android 11+)")
+            put("/storage/emulated/0/Android/obb/<other-app> (Android 11+)")
+        }
         return JSONObject().apply {
             put("granted", granted)
+            put("readable", readable)
+            put("writable", writable)
+            if (probeError != null) put("error", probeError)
             put("sharedPath", bootstrapManager.sharedStorageDir.absolutePath)
             put("homeStoragePath", bootstrapManager.storageDir.absolutePath)
             put("homeDir", TermuxConstants.TERMUX_HOME_DIR_PATH)
-            put("workspaceDir", bootstrapManager.workspaceDir.absolutePath)
+            put("workspaceDir", bootstrapManager.getActiveWorkspaceDir().absolutePath)
+            put("workspaceName", bootstrapManager.getActiveWorkspaceName())
+            put("sdCards", sdArr)
+            put("osRestricted", restrictedArr)
             put("apiLevel", Build.VERSION.SDK_INT)
         }.toString()
     }
@@ -287,7 +383,7 @@ class FreeCodeBridge(
     fun listLocalDirectory(dirPath: String?): String {
         val raw = (dirPath ?: "").trim()
         val resolvedPath = when {
-            raw.isEmpty() -> bootstrapManager.workspaceDir.absolutePath
+            raw.isEmpty() -> bootstrapManager.getActiveWorkspaceDir().absolutePath
             raw == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
             raw.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, raw.removePrefix("~/")).absolutePath
             else -> raw
@@ -323,7 +419,7 @@ class FreeCodeBridge(
             trimmed == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
             trimmed.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, trimmed.removePrefix("~/")).absolutePath
             trimmed.startsWith("/") -> trimmed
-            else -> File(bootstrapManager.workspaceDir, trimmed).absolutePath
+            else -> File(bootstrapManager.getActiveWorkspaceDir(), trimmed).absolutePath
         }
         val target = File(expanded)
         if (!target.exists() || !target.canRead()) {
@@ -380,7 +476,7 @@ class FreeCodeBridge(
                 trimmed == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
                 trimmed.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, trimmed.removePrefix("~/")).absolutePath
                 trimmed.startsWith("/") -> trimmed
-                else -> File(bootstrapManager.workspaceDir, trimmed).absolutePath
+                else -> File(bootstrapManager.getActiveWorkspaceDir(), trimmed).absolutePath
             }
             val src = File(expanded)
             if (!src.exists() || !src.canRead()) {
@@ -389,7 +485,7 @@ class FreeCodeBridge(
                     put("error", "Cannot read source path: ${src.absolutePath}")
                 }.toString()
             }
-            val wsDir = bootstrapManager.workspaceDir.apply { mkdirs() }
+            val wsDir = bootstrapManager.getActiveWorkspaceDir().apply { mkdirs() }
             val dest = File(wsDir, src.name.ifEmpty { "imported" })
             if (src.canonicalPath == dest.canonicalPath) {
                 return JSONObject().apply {
@@ -541,6 +637,94 @@ class FreeCodeBridge(
         onInstallCppToolchain()
     }
 
+    private fun resolveShareableFile(path: String): File? {
+        val f = File(path)
+        if (!f.exists() || !f.isFile) return null
+        val lower = f.name.lowercase()
+        if (lower == ".env" || lower.startsWith(".env.") || lower.endsWith(".keystore") || lower.endsWith(".jks") || lower.endsWith(".pem")) {
+            return null
+        }
+        return f.canonicalFile
+    }
+
+    @JavascriptInterface
+    fun shareLocalFile(path: String, mime: String): Boolean {
+        return runCatching {
+            val file = resolveShareableFile(path) ?: return false
+            val authority = "${context.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(context, authority, file)
+            val safeMime = mime.ifBlank { "application/octet-stream" }
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = safeMime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(send, file.name).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun openLocalFile(path: String, mime: String): Boolean {
+        return runCatching {
+            val file = resolveShareableFile(path) ?: return false
+            val authority = "${context.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(context, authority, file)
+            val safeMime = mime.ifBlank { "application/octet-stream" }
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, safeMime)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(view)
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun saveFileToDownloads(path: String): String {
+        return runCatching {
+            val file = resolveShareableFile(path) ?: return JSONObject().apply {
+                put("ok", false); put("error", "File unavailable or blocked")
+            }.toString()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/FREE-CODE")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val destUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return JSONObject().apply { put("ok", false); put("error", "Downloads insert failed") }.toString()
+                resolver.openOutputStream(destUri)?.use { out ->
+                    file.inputStream().use { inp -> inp.copyTo(out) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(destUri, values, null, null)
+                JSONObject().apply {
+                    put("ok", true)
+                    put("location", "Downloads/FREE-CODE/${file.name}")
+                }.toString()
+            } else {
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FREE-CODE").apply { mkdirs() }
+                val dest = File(dir, file.name)
+                file.copyTo(dest, overwrite = true)
+                JSONObject().apply {
+                    put("ok", true)
+                    put("location", dest.absolutePath)
+                }.toString()
+            }
+        }.getOrElse { err ->
+            JSONObject().apply {
+                put("ok", false)
+                put("error", err.message ?: "Save failed")
+            }.toString()
+        }
+    }
+
     @JavascriptInterface
     fun getRuntimeDiagnostics(): String {
         return runCatching {
@@ -552,7 +736,7 @@ class FreeCodeBridge(
             JSONObject().apply {
                 put("prefix", prefix.absolutePath)
                 put("home", home.absolutePath)
-                put("workspace", bootstrapManager.workspaceDir.absolutePath)
+                put("workspace", bootstrapManager.getActiveWorkspaceDir().absolutePath)
                 put("freeDiskBytes", home.freeSpace)
                 put("jvmUsedBytes", rt.totalMemory() - rt.freeMemory())
                 put("jvmMaxBytes", rt.maxMemory())
@@ -581,7 +765,7 @@ class FreeCodeBridge(
                 trimmed == "~" -> TermuxConstants.TERMUX_HOME_DIR_PATH
                 trimmed.startsWith("~/") -> File(TermuxConstants.TERMUX_HOME_DIR_PATH, trimmed.removePrefix("~/")).absolutePath
                 trimmed.startsWith("/") -> trimmed
-                else -> File(bootstrapManager.workspaceDir, trimmed).absolutePath
+                else -> File(bootstrapManager.getActiveWorkspaceDir(), trimmed).absolutePath
             }
             val file = File(expanded)
             if (!file.exists() || !file.isFile || !file.canRead() || file.length() > 1_048_576L) {
@@ -657,7 +841,7 @@ class FreeCodeBridge(
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty(
                     "x-opencode-directory",
-                    URLEncoder.encode(bootstrapManager.workspaceDir.absolutePath, "UTF-8")
+                    URLEncoder.encode(bootstrapManager.getActiveWorkspaceDir().absolutePath, "UTF-8")
                 )
             }
             val payload = JSONObject().apply {

@@ -41,6 +41,9 @@ import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
 import { ThreadSkeleton } from "./ui/Skeleton";
 import { QueueTray, type TrayShellItem, type TrayToastItem } from "./composer/QueueTray";
 import { ComposerMetaBar, type ComposerPermissionMode } from "./composer/ComposerMetaBar";
+import { PresentedFilesCard, type PresentedFileItem } from "./PresentedFilesCard";
+import { InteractivePromptCard, type InteractivePromptItem } from "./InteractivePromptCard";
+import { SuggestedInstallCard, type SuggestedInstallItem } from "./SuggestedInstallCard";
 
 interface ChatThreadProps {
   messages: SessionMessage[];
@@ -100,6 +103,20 @@ interface ChatThreadProps {
   onOpenTerminal?: () => void;
   onOpenEnvironment?: () => void;
   environmentLabel?: string;
+  // next7.md Phase 4: present_files output cards
+  presentedFiles?: PresentedFileItem[];
+  onPreviewPresentedFile?: (file: PresentedFileItem) => void;
+  onRemovePresentedFile?: (file: PresentedFileItem) => void;
+  onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
+  // next7.md Phase 5: ask_user_input choice cards
+  prompts?: InteractivePromptItem[];
+  submittingPromptId?: string | null;
+  onAnswerPrompt?: (id: string, answers: Record<string, string | string[]>) => void;
+  onDismissPrompt?: (id: string) => void;
+  // next7.md Phase 6: AI marketplace suggestion cards
+  suggestions?: SuggestedInstallItem[];
+  onDismissSuggestion?: (id: string) => void;
+  onMarketplaceInstalled?: () => void;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -158,6 +175,17 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onOpenTerminal,
   onOpenEnvironment,
   environmentLabel = "Local",
+  presentedFiles = [],
+  onPreviewPresentedFile,
+  onRemovePresentedFile,
+  onToast,
+  prompts = [],
+  submittingPromptId = null,
+  onAnswerPrompt,
+  onDismissPrompt,
+  suggestions = [],
+  onDismissSuggestion,
+  onMarketplaceInstalled,
 }) => {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -424,7 +452,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       >
         {loading ? (
           <ThreadSkeleton />
-        ) : messages.length === 0 ? (
+        ) : messages.length === 0 && presentedFiles.length === 0 && prompts.length === 0 && suggestions.length === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center max-w-md mx-auto px-4 space-y-3.5">
             <InfinityBrandLogo width={88} state="idle" />
             <h2 className="text-[18px] font-semibold text-[var(--fc-text-primary)]">
@@ -670,6 +698,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           {msg.error.message || msg.error.type}
                         </div>
                       )}
+                      {plainText && /[\u0980-\u09FF]/.test(plainText) && (
+                        <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-caution-soft)] border border-[var(--fc-caution)]/40 text-[11px] font-medium text-[var(--fc-caution)]">
+                          Bengali script detected — Hard rule: use Banglish (English letters)
+                        </div>
+                      )}
                     </div>
 
                     {/* Message Token / Cost / Actions Row */}
@@ -797,6 +830,51 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
               return null;
             })}
+
+            {presentedFiles.length > 0 && (
+              <div className="pt-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)] mb-1">
+                  Presented Outputs ({presentedFiles.length})
+                </div>
+                <PresentedFilesCard
+                  files={presentedFiles}
+                  onPreview={onPreviewPresentedFile}
+                  onRemove={onRemovePresentedFile}
+                  onToast={onToast}
+                />
+              </div>
+            )}
+
+            {prompts.length > 0 && (
+              <div className="pt-1 space-y-2">
+                {prompts.map((p) => (
+                  <InteractivePromptCard
+                    key={p.id}
+                    prompt={p}
+                    submitting={submittingPromptId === p.id}
+                    onAnswer={(id, ans) => onAnswerPrompt?.(id, ans)}
+                    onDismiss={(id) => onDismissPrompt?.(id)}
+                  />
+                ))}
+              </div>
+            )}
+
+            {suggestions.length > 0 && (
+              <div className="pt-1 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
+                  Suggested Extensions ({suggestions.length})
+                </div>
+                {suggestions.map((sug) => (
+                  <SuggestedInstallCard
+                    key={sug.id}
+                    suggestion={sug}
+                    onDismiss={(id) => onDismissSuggestion?.(id)}
+                    onInstalled={onMarketplaceInstalled}
+                    onToast={onToast}
+                  />
+                ))}
+              </div>
+            )}
 
             {retryState && (
               <RetryStatusBanner

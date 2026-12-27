@@ -45,6 +45,9 @@ function toolMeta(name: string) {
   if (lower.includes("skill")) {
     return { Icon: BookOpen, kind: "skill" };
   }
+  if (lower.includes("tool_search") || lower.includes("call_deferred_tool")) {
+    return { Icon: Search, kind: "deferred" };
+  }
   return { Icon: Wrench, kind: "tool" };
 }
 
@@ -73,7 +76,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const { Icon } = toolMeta(tool.name);
+  const { Icon, kind } = toolMeta(tool.name);
 
   useEffect(() => {
     const track = trackRef.current;
@@ -153,6 +156,11 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
             <span className="text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-secondary)] shrink-0">
               {tool.name}
             </span>
+            {kind === "deferred" && (
+              <span className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[9.5px] font-semibold text-[var(--fc-accent)] shrink-0">
+                Deferred MCP
+              </span>
+            )}
             <span className="fc-mono text-[12px] text-[var(--fc-text-primary)] truncate flex-1">
               {summary}
             </span>

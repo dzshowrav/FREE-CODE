@@ -6,6 +6,7 @@ import type {
   ContextUsageInfo,
   CustomProviderConfig,
   CustomProviderProtocol,
+  DirectoryBrowseResult,
   FileDiffInfo,
   FsEntry,
   IntegrationInfo,
@@ -23,7 +24,9 @@ import type {
   SessionInfo,
   SessionMessage,
   SkillInfo,
+  StorageStatusInfo,
   UsageLimitsInfo,
+  WorkspaceState,
 } from "../types/opencode";
 
 export class OpencodeApiClient {
@@ -39,6 +42,10 @@ export class OpencodeApiClient {
 
   getWorkspaceDir(): string {
     return this.workspaceDir;
+  }
+
+  setWorkspaceDir(dir: string) {
+    this.workspaceDir = dir.trim();
   }
 
   getBaseUrl(): string {
@@ -2473,6 +2480,877 @@ export class OpencodeApiClient {
       { method: "POST", body: JSON.stringify(id ? { id } : {}) },
       true,
     );
+    return res.data;
+  }
+
+  // next7.md Phase 1: Built-in freecode-core MCP server diagnostics
+  async getCoreMcpStatus(): Promise<{
+    server: string;
+    protocolVersion: string;
+    path: string;
+    tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+    sseClients: number;
+  }> {
+    const res = await this.request<{
+      data: {
+        server: string;
+        protocolVersion: string;
+        path: string;
+        tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+        sseClients: number;
+      };
+    }>("/api/experimental/core/status", {}, true);
+    return res.data;
+  }
+
+  // next7.md Phase 2: Deferred MCP tool_search & token savings
+  async getToolSearchStatus(): Promise<{
+    deferredServers: Array<{
+      name: string;
+      type: "remote" | "local";
+      toolCount: number;
+      estTotalTokens: number;
+      updatedAt: number;
+    }>;
+    eagerServers: string[];
+    indexedToolCount: number;
+    loadedTools: Array<{ server: string; tool: string; summary: string; estTokens: number }>;
+    savedTokensEst: number;
+  }> {
+    const res = await this.request<{
+      data: {
+        deferredServers: Array<{
+          name: string;
+          type: "remote" | "local";
+          toolCount: number;
+          estTotalTokens: number;
+          updatedAt: number;
+        }>;
+        eagerServers: string[];
+        indexedToolCount: number;
+        loadedTools: Array<{ server: string; tool: string; summary: string; estTokens: number }>;
+        savedTokensEst: number;
+      };
+    }>("/api/experimental/tool-search/status", {}, true);
+    return res.data;
+  }
+
+  async setMcpServerDeferred(name: string, deferred: boolean) {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      "/api/experimental/tool-search/defer",
+      { method: "POST", body: JSON.stringify({ name, deferred }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async refreshDeferredToolIndex(name?: string) {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      "/api/experimental/tool-search/refresh",
+      { method: "POST", body: JSON.stringify(name ? { name } : {}) },
+      true,
+    );
+    return res.data;
+  }
+
+  async queryDeferredTools(query: string, server?: string, limit = 12): Promise<
+    Array<{
+      server: string;
+      tool: string;
+      summary: string;
+      inputSchema: Record<string, unknown>;
+      estTokens: number;
+      score: number;
+    }>
+  > {
+    const res = await this.request<{
+      data: {
+        matches: Array<{
+          server: string;
+          tool: string;
+          summary: string;
+          inputSchema: Record<string, unknown>;
+          estTokens: number;
+          score: number;
+        }>;
+      };
+    }>("/api/experimental/tool-search/query", {
+      method: "POST",
+      body: JSON.stringify({ query, server, limit }),
+    }, true);
+    return res.data.matches ?? [];
+  }
+
+  async unloadDeferredTools() {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      "/api/experimental/tool-search/loaded",
+      { method: "DELETE" },
+      true,
+    );
+    return res.data;
+  }
+
+  // next7.md Phase 3: Cross-session memory_* CRUD
+  async listMemoryFiles(): Promise<{
+    rootDir: string;
+    files: Array<{ name: string; title: string; sizeBytes: number; estTokens: number; updatedAt: number }>;
+    totalBytes: number;
+    maxTotalBytes: number;
+    totalEstTokens: number;
+  }> {
+    const res = await this.request<{
+      data: {
+        rootDir: string;
+        files: Array<{ name: string; title: string; sizeBytes: number; estTokens: number; updatedAt: number }>;
+        totalBytes: number;
+        maxTotalBytes: number;
+        totalEstTokens: number;
+      };
+    }>("/api/experimental/memory", {}, true);
+    return res.data;
+  }
+
+  async readMemoryFile(name: string): Promise<{
+    name: string;
+    content: string;
+    sizeBytes: number;
+    estTokens: number;
+    updatedAt: number;
+  }> {
+    const res = await this.request<{
+      data: { name: string; content: string; sizeBytes: number; estTokens: number; updatedAt: number };
+    }>(`/api/experimental/memory/${encodeURIComponent(name)}`, {}, true);
+    return res.data;
+  }
+
+  async writeMemoryFile(name: string, content: string): Promise<{ name: string; sizeBytes: number; totalBytes: number; updatedAt: number }> {
+    const res = await this.request<{ data: { name: string; sizeBytes: number; totalBytes: number; updatedAt: number } }>(
+      `/api/experimental/memory/${encodeURIComponent(name)}`,
+      { method: "PUT", body: JSON.stringify({ content }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async appendMemoryFile(name: string, content: string): Promise<{ name: string; sizeBytes: number; totalBytes: number; updatedAt: number }> {
+    const res = await this.request<{ data: { name: string; sizeBytes: number; totalBytes: number; updatedAt: number } }>(
+      `/api/experimental/memory/${encodeURIComponent(name)}/append`,
+      { method: "POST", body: JSON.stringify({ content }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async patchMemoryFile(name: string, old_str: string, new_str: string, replace_all = false) {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/memory/${encodeURIComponent(name)}`,
+      { method: "PATCH", body: JSON.stringify({ old_str, new_str, replace_all }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async deleteMemoryFile(name: string) {
+    const res = await this.request<{ data: { name: string; deleted: boolean; totalBytes: number } }>(
+      `/api/experimental/memory/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+      true,
+    );
+    return res.data;
+  }
+
+  // next7.md Phase 4: present_files output cards + safe download
+  async listPresentedFiles(sessionId: string): Promise<
+    Array<{
+      id: string;
+      sessionID: string;
+      path: string;
+      name: string;
+      title: string;
+      description?: string;
+      mime: string;
+      sizeBytes: number;
+      createdAt: number;
+    }>
+  > {
+    const res = await this.request<{
+      data: Array<{
+        id: string;
+        sessionID: string;
+        path: string;
+        name: string;
+        title: string;
+        description?: string;
+        mime: string;
+        sizeBytes: number;
+        createdAt: number;
+      }>;
+    }>(`/api/experimental/session/${encodeURIComponent(sessionId)}/presented-files`, {}, true);
+    return res.data ?? [];
+  }
+
+  async deletePresentedFile(sessionId: string, fileId: string) {
+    const res = await this.request<{ data: { deleted: boolean; sessionID: string; id: string } }>(
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/presented-files/${encodeURIComponent(fileId)}`,
+      { method: "DELETE" },
+      true,
+    );
+    return res.data;
+  }
+
+  getDownloadFileUrl(filePath: string): string {
+    return `${this.baseUrl}/api/experimental/file/download?path=${encodeURIComponent(filePath)}`;
+  }
+
+  async fetchPresentedFileText(filePath: string): Promise<string> {
+    const headers = new Headers();
+    if (this.authHeader) headers.set("Authorization", this.authHeader);
+    const res = await fetch(this.getDownloadFileUrl(filePath), { headers });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    }
+    return await res.text();
+  }
+
+  async downloadPresentedFile(filePath: string, fileName: string): Promise<boolean> {
+    const headers = new Headers();
+    if (this.authHeader) headers.set("Authorization", this.authHeader);
+    const res = await fetch(this.getDownloadFileUrl(filePath), { headers });
+    if (!res.ok) return false;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  }
+
+  // next7.md Phase 5: ask_user_input interactive choice cards
+  async listSessionPrompts(sessionId: string): Promise<
+    Array<{
+      id: string;
+      sessionID: string;
+      questions: Array<{
+        id: string;
+        prompt: string;
+        options: Array<{ label: string; value: string; description?: string }>;
+        multiSelect?: boolean;
+        allowOther?: boolean;
+      }>;
+      answers: Record<string, string | string[]>;
+      status: "pending" | "answered" | "dismissed" | "pending_async";
+      createdAt: number;
+      resolvedAt: number | null;
+    }>
+  > {
+    const res = await this.request<{
+      data: Array<{
+        id: string;
+        sessionID: string;
+        questions: Array<{
+          id: string;
+          prompt: string;
+          options: Array<{ label: string; value: string; description?: string }>;
+          multiSelect?: boolean;
+          allowOther?: boolean;
+        }>;
+        answers: Record<string, string | string[]>;
+        status: "pending" | "answered" | "dismissed" | "pending_async";
+        createdAt: number;
+        resolvedAt: number | null;
+      }>;
+    }>(`/api/experimental/session/${encodeURIComponent(sessionId)}/prompts`, {}, true);
+    return res.data ?? [];
+  }
+
+  async answerPrompt(promptId: string, answers: Record<string, string | string[]>) {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/prompt/${encodeURIComponent(promptId)}/answer`,
+      { method: "POST", body: JSON.stringify({ answers }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async dismissPrompt(promptId: string) {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      `/api/experimental/prompt/${encodeURIComponent(promptId)}/dismiss`,
+      { method: "POST", body: JSON.stringify({}) },
+      true,
+    );
+    return res.data;
+  }
+
+  // next7.md Phase 6: On-demand ui_guide & AI marketplace suggestions
+  async getUiGuide(topic: "mermaid" | "freecode-ui" | "all" = "all"): Promise<{
+    topic: "mermaid" | "freecode-ui" | "all";
+    markdown: string;
+    estTokens: number;
+  }> {
+    const res = await this.request<{
+      data: { topic: "mermaid" | "freecode-ui" | "all"; markdown: string; estTokens: number };
+    }>(`/api/experimental/ui-guide?topic=${encodeURIComponent(topic)}`, {}, true);
+    return res.data;
+  }
+
+  async listSessionSuggestions(sessionId: string): Promise<
+    Array<{
+      id: string;
+      sessionID: string;
+      kind: "mcp" | "skill" | "plugin";
+      name: string;
+      url: string;
+      reason: string;
+      installCommand?: string;
+      mcpConfig?: Record<string, unknown>;
+      createdAt: number;
+    }>
+  > {
+    const res = await this.request<{
+      data: Array<{
+        id: string;
+        sessionID: string;
+        kind: "mcp" | "skill" | "plugin";
+        name: string;
+        url: string;
+        reason: string;
+        installCommand?: string;
+        mcpConfig?: Record<string, unknown>;
+        createdAt: number;
+      }>;
+    }>(`/api/experimental/session/${encodeURIComponent(sessionId)}/suggestions`, {}, true);
+    return res.data ?? [];
+  }
+
+  async deleteSuggestion(id: string) {
+    const res = await this.request<{ data: { deleted: boolean; id: string } }>(
+      `/api/experimental/suggestions/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      true,
+    );
+    return res.data;
+  }
+
+  // next8.md Phase 3: Root Workspace Registry, Directory Browser, Git Clone & Storage Sync
+  async getWorkspaceState(): Promise<WorkspaceState> {
+    const res = await this.request<{ data: WorkspaceState }>("/api/experimental/workspace", {}, true);
+    return res.data;
+  }
+
+  async openWorkspace(input: { name?: string; path: string; createIfMissing?: boolean }): Promise<WorkspaceState> {
+    const res = await this.request<{ data: WorkspaceState }>(
+      "/api/experimental/workspace/open",
+      { method: "POST", body: JSON.stringify(input) },
+      true,
+    );
+    if (res.data?.activeRoot) this.setWorkspaceDir(res.data.activeRoot);
+    return res.data;
+  }
+
+  async selectWorkspace(input: { id?: string; path?: string }): Promise<WorkspaceState> {
+    const res = await this.request<{ data: WorkspaceState }>(
+      "/api/experimental/workspace/select",
+      { method: "POST", body: JSON.stringify(input) },
+      true,
+    );
+    if (res.data?.activeRoot) this.setWorkspaceDir(res.data.activeRoot);
+    return res.data;
+  }
+
+  async updateWorkspace(id: string, patch: { name?: string; pinned?: boolean }): Promise<WorkspaceState> {
+    const res = await this.request<{ data: WorkspaceState }>(
+      `/api/experimental/workspace/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+      true,
+    );
+    return res.data;
+  }
+
+  async deleteWorkspace(id: string): Promise<WorkspaceState> {
+    const res = await this.request<{ data: WorkspaceState }>(
+      `/api/experimental/workspace/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      true,
+    );
+    if (res.data?.activeRoot) this.setWorkspaceDir(res.data.activeRoot);
+    return res.data;
+  }
+
+  async browseWorkspaceDirs(dirPath?: string): Promise<DirectoryBrowseResult> {
+    const res = await this.request<{ data: DirectoryBrowseResult }>(
+      "/api/experimental/workspace/browse",
+      { method: "POST", body: JSON.stringify(dirPath ? { path: dirPath } : {}) },
+      true,
+    );
+    return res.data;
+  }
+
+  async cloneRepository(input: { url: string; destDir: string; folderName?: string }): Promise<{
+    ok: boolean;
+    jobId?: string;
+    repoName?: string;
+    targetDir?: string;
+    state?: WorkspaceState;
+    error?: string;
+    installHint?: string;
+  }> {
+    try {
+      const res = await this.request<{
+        data?: { ok: boolean; jobId?: string; repoName?: string; targetDir?: string; state?: WorkspaceState };
+        ok?: boolean;
+        error?: string;
+        installHint?: string;
+      }>(
+        "/api/experimental/workspace/clone",
+        { method: "POST", body: JSON.stringify(input) },
+        true,
+      );
+      const out = res.data ?? { ok: Boolean(res.ok), error: res.error, installHint: res.installHint };
+      if (out.state?.activeRoot) this.setWorkspaceDir(out.state.activeRoot);
+      return out;
+    } catch (err) {
+      const msg = (err as Error).message || "Clone failed";
+      const jsonStart = msg.indexOf("{");
+      if (jsonStart !== -1) {
+        try {
+          const parsed = JSON.parse(msg.slice(jsonStart)) as { error?: string; installHint?: string };
+          return { ok: false, error: parsed.error || msg, installHint: parsed.installHint };
+        } catch {
+          // Fall through to raw message
+        }
+      }
+      return { ok: false, error: msg };
+    }
+  }
+
+  async markWelcomeCompleted(firstRunCompleted = true): Promise<WorkspaceState> {
+    const res = await this.request<{ data: WorkspaceState }>(
+      "/api/experimental/workspace/welcome-dismiss",
+      { method: "POST", body: JSON.stringify({ firstRunCompleted }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async getStorageReportApi(): Promise<StorageStatusInfo> {
+    const res = await this.request<{ data: StorageStatusInfo }>("/api/experimental/storage/status", {}, true);
+    return res.data;
+  }
+
+  async syncStorageReportApi(report: StorageStatusInfo): Promise<StorageStatusInfo> {
+    const res = await this.request<{ data: StorageStatusInfo }>(
+      "/api/experimental/storage/status",
+      { method: "POST", body: JSON.stringify(report) },
+      true,
+    );
+    return res.data;
+  }
+
+  // next9.md Step 1: Zero-Token Memory DB status & settings
+  async getMemoryDbStatus(): Promise<{
+    rootDir: string;
+    dbPath: string;
+    journalMode: string;
+    synchronous: number;
+    fts5Ready: boolean;
+    promptCharCap: number;
+    bengaliFlagEnabled: boolean;
+    mcpSyncEnabled: boolean;
+    counts: {
+      sessions: number;
+      events: number;
+      proposals: number;
+      pendingProposals: number;
+      entries: number;
+      links: number;
+      mcpOutbox: number;
+    };
+    scopes: string[];
+  }> {
+    const res = await this.request<{
+      data: {
+        rootDir: string;
+        dbPath: string;
+        journalMode: string;
+        synchronous: number;
+        fts5Ready: boolean;
+        promptCharCap: number;
+        bengaliFlagEnabled: boolean;
+        mcpSyncEnabled: boolean;
+        counts: {
+          sessions: number;
+          events: number;
+          proposals: number;
+          pendingProposals: number;
+          entries: number;
+          links: number;
+          mcpOutbox: number;
+        };
+        scopes: string[];
+      };
+    }>("/api/experimental/memory/db/status", {}, true);
+    return res.data;
+  }
+
+  async updateMemoryDbSettings(patch: {
+    promptCharCap?: number;
+    bengaliFlagEnabled?: boolean;
+    mcpSyncEnabled?: boolean;
+  }) {
+    const res = await this.request<{ data: Record<string, unknown> }>(
+      "/api/experimental/memory/db/settings",
+      { method: "PUT", body: JSON.stringify(patch) },
+      true,
+    );
+    return res.data;
+  }
+
+  // next9.md Step 2: Raw verbatim session event logging (no secret removal)
+  async logMemoryEvent(input: {
+    sessionID?: string;
+    projectPath?: string;
+    kind: "user" | "assistant" | "command" | "output" | "error";
+    content: string;
+    exitCode?: number | null;
+  }): Promise<{ id: number; sessionId: number }> {
+    const res = await this.request<{ data: { id: number; sessionId: number } }>(
+      "/api/experimental/memory/events",
+      { method: "POST", body: JSON.stringify(input) },
+      true,
+    );
+    return res.data;
+  }
+
+  async listMemoryEvents(opts?: { sessionID?: string; kind?: string; limit?: number }): Promise<
+    Array<{
+      id: number;
+      sessionId: number;
+      sessionExternalId?: string;
+      kind: "user" | "assistant" | "command" | "output" | "error";
+      content: string;
+      exitCode: number | null;
+      createdAt: number;
+    }>
+  > {
+    const qs = new URLSearchParams();
+    if (opts?.sessionID) qs.set("sessionID", opts.sessionID);
+    if (opts?.kind) qs.set("kind", opts.kind);
+    if (opts?.limit) qs.set("limit", String(opts.limit));
+    const q = qs.toString();
+    const res = await this.request<{
+      data: Array<{
+        id: number;
+        sessionId: number;
+        sessionExternalId?: string;
+        kind: "user" | "assistant" | "command" | "output" | "error";
+        content: string;
+        exitCode: number | null;
+        createdAt: number;
+      }>;
+    }>(`/api/experimental/memory/events${q ? `?${q}` : ""}`, {}, true);
+    return res.data ?? [];
+  }
+
+  // next9.md Step 3: /remember, scoped memory entries, hard rules & file cap -> proposals
+  async rememberMemory(input: {
+    command?: string;
+    text?: string;
+    scope?: string;
+    scopeKey?: string;
+    hard?: boolean;
+    pinned?: boolean;
+    aliases?: string;
+    tags?: string;
+  }) {
+    return await this.request<{
+      ok: boolean;
+      queuedAsProposal?: boolean;
+      proposalId?: number;
+      overflow?: boolean;
+      error?: string;
+      entry?: { id: number; scope: string; scopeKey: string; content: string };
+    }>("/api/experimental/memory/remember", { method: "POST", body: JSON.stringify(input) }, true);
+  }
+
+  async listMemoryEntries(opts?: { scope?: string; scopeKey?: string; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (opts?.scope) qs.set("scope", opts.scope);
+    if (opts?.scopeKey) qs.set("scopeKey", opts.scopeKey);
+    if (opts?.limit) qs.set("limit", String(opts.limit));
+    const q = qs.toString();
+    const res = await this.request<{
+      data: Array<{
+        id: number;
+        scope: string;
+        scopeKey: string;
+        title: string;
+        aliases: string;
+        tags: string;
+        content: string;
+        pinned: boolean;
+        createdAt: number;
+      }>;
+    }>(`/api/experimental/memory/entries${q ? `?${q}` : ""}`, {}, true);
+    return res.data ?? [];
+  }
+
+  async moveMemoryEntry(id: number, scope: string, scopeKey = "") {
+    const res = await this.request<{ data: { ok: boolean; scope: string; scopeKey: string } }>(
+      `/api/experimental/memory/entries/${id}/move`,
+      { method: "POST", body: JSON.stringify({ scope, scopeKey }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async listHardRules(): Promise<string[]> {
+    const res = await this.request<{ data: { rules: string[] } }>(
+      "/api/experimental/memory/hard-rules",
+      {},
+      true,
+    );
+    return res.data?.rules ?? [];
+  }
+
+  // next9.md Step 4: Offline FTS5 /search across memory & raw history
+  async searchMemoryAndHistory(opts: { q: string; scope?: string; scopeKey?: string; limit?: number }) {
+    const qs = new URLSearchParams({ q: opts.q });
+    if (opts.scope) qs.set("scope", opts.scope);
+    if (opts.scopeKey) qs.set("scopeKey", opts.scopeKey);
+    if (opts.limit) qs.set("limit", String(opts.limit));
+    const res = await this.request<{
+      data: {
+        query: string;
+        memoryHits: Array<{ id: number; scope: string; scopeKey: string; title: string; content: string; rank: number }>;
+        eventHits: Array<{ id: number; kind: string; content: string; exitCode: number | null; rank: number }>;
+      };
+    }>(`/api/experimental/memory/search?${qs.toString()}`, {}, true);
+    return res.data;
+  }
+
+  // next9.md Step 5: Prompt loader, partial retrieval links & Bengali-script reply check
+  async getMemoryPromptContext(input: {
+    query: string;
+    activeScopes?: Array<{ scope: string; scopeKey?: string }>;
+    projectPath?: string;
+  }) {
+    const res = await this.request<{
+      data: {
+        text: string;
+        charCount: number;
+        capChars: number;
+        hardRulesCount: number;
+        loadedEntryIds: number[];
+        expandedLinkIds: number[];
+      };
+    }>("/api/experimental/memory/prompt-context", { method: "POST", body: JSON.stringify(input) }, true);
+    return res.data;
+  }
+
+  async linkMemoryEntries(fromId: number, toId: number, kind: "requires" | "related" = "requires") {
+    const res = await this.request<{ data: { ok: boolean } }>(
+      "/api/experimental/memory/links",
+      { method: "POST", body: JSON.stringify({ fromId, toId, kind }) },
+      true,
+    );
+    return res.data;
+  }
+
+  // next9.md Step 6: Manual /skill save <name> from session commands
+  async saveSkillFromSession(input: { name: string; sessionID?: string; description?: string; scope?: string; scopeKey?: string }) {
+    const res = await this.request<{
+      data: { ok: boolean; name?: string; path?: string; commandCount?: number; error?: string };
+    }>("/api/experimental/memory/skills/save", { method: "POST", body: JSON.stringify(input) }, true);
+    return res.data;
+  }
+
+  // next9.md Step 7: Memory proposals queue & approval actions
+  async listMemoryProposals(status: "pending" | "approved" | "rejected" | "all" = "all", limit = 50) {
+    const qs = new URLSearchParams({ status, limit: String(limit) });
+    const res = await this.request<{
+      data: Array<{
+        id: number;
+        sessionId: number | null;
+        target: "memory" | "user" | "skill";
+        scope: string;
+        scopeKey: string;
+        content: string;
+        status: "pending" | "approved" | "rejected";
+        createdAt: number;
+      }>;
+    }>(`/api/experimental/memory/proposals?${qs.toString()}`, {}, true);
+    return res.data ?? [];
+  }
+
+  async approveMemoryProposal(id: number) {
+    const res = await this.request<{
+      data: { ok: boolean; savedEntryId?: number; savedSkillPath?: string; error?: string };
+    }>(`/api/experimental/memory/proposals/${encodeURIComponent(String(id))}/approve`, { method: "POST" }, true);
+    return res.data;
+  }
+
+  async rejectMemoryProposal(id: number) {
+    const res = await this.request<{
+      data: { ok: boolean; error?: string };
+    }>(`/api/experimental/memory/proposals/${encodeURIComponent(String(id))}/reject`, { method: "POST" }, true);
+    return res.data;
+  }
+
+  // next9.md Step 8: Git history & /memory undo
+  async getMemoryHistory(limit = 20) {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        gitAvailable: boolean;
+        commits: Array<{ hash: string; shortHash: string; message: string; timestamp: number }>;
+        error?: string;
+      };
+    }>(`/api/experimental/memory/history?limit=${encodeURIComponent(String(limit))}`, {}, true);
+    return res.data;
+  }
+
+  async undoMemoryChange() {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        gitAvailable: boolean;
+        revertedHash?: string;
+        revertedMessage?: string;
+        currentHash?: string;
+        error?: string;
+      };
+    }>("/api/experimental/memory/undo", { method: "POST" }, true);
+    return res.data;
+  }
+
+  // next9.md Step 10: Durability & backup/restore
+  async getMemoryBackupStatus() {
+    const res = await this.request<{
+      data: {
+        defaultBackupDir: string;
+        lastBackupAt: number | null;
+        lastBackupPath: string | null;
+        dueForDailyBackup: boolean;
+      };
+    }>("/api/experimental/memory/backup/status", {}, true);
+    return res.data;
+  }
+
+  async exportMemoryBackup(destDir?: string) {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        backupDir?: string;
+        manifestPath?: string;
+        fileCount?: number;
+        dbSha256?: string;
+        createdAt?: number;
+        error?: string;
+      };
+    }>("/api/experimental/memory/backup", { method: "POST", body: JSON.stringify({ destDir }) }, true);
+    return res.data;
+  }
+
+  async restoreMemoryBackup(backupPath?: string) {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        backupDir?: string;
+        restoredFiles?: number;
+        integrityCheck?: string;
+        counts?: { sessions: number; events: number; proposals: number; entries: number };
+        error?: string;
+      };
+    }>("/api/experimental/memory/restore", { method: "POST", body: JSON.stringify({ backupPath }) }, true);
+    return res.data;
+  }
+
+  // next9.md Step 11 (optional): Local loopback-only model review
+  async getLocalReviewSettings() {
+    const res = await this.request<{
+      data: { enabled: boolean; endpoint: string; model: string };
+    }>("/api/experimental/memory/local-review/settings", {}, true);
+    return res.data;
+  }
+
+  async updateLocalReviewSettings(patch: { enabled?: boolean; endpoint?: string; model?: string }) {
+    const res = await this.request<{
+      data: { enabled: boolean; endpoint: string; model: string };
+    }>("/api/experimental/memory/local-review/settings", { method: "PUT", body: JSON.stringify(patch) }, true);
+    return res.data;
+  }
+
+  async runLocalSessionReview(input?: { sessionID?: string; endpoint?: string; model?: string }) {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        offlineServerUnavailable?: boolean;
+        createdProposals: Array<{ id: number; target: string; scope: string; content: string }>;
+        error?: string;
+      };
+    }>("/api/experimental/memory/local-review/run", { method: "POST", body: JSON.stringify(input || {}) }, true);
+    return res.data;
+  }
+
+  // next9.md Optional Memory MCP (`mcp_outbox`)
+  async getMemoryMcpConfig() {
+    const res = await this.request<{
+      data: { enabled: boolean; server: string; allowedScopes: string[]; isRemote: boolean };
+    }>("/api/experimental/memory/mcp/config", {}, true);
+    return res.data;
+  }
+
+  async updateMemoryMcpConfig(patch: {
+    enabled?: boolean;
+    server?: string;
+    allowedScopes?: string[];
+    isRemote?: boolean;
+  }) {
+    const res = await this.request<{
+      data: { enabled: boolean; server: string; allowedScopes: string[]; isRemote: boolean };
+    }>("/api/experimental/memory/mcp/config", { method: "PUT", body: JSON.stringify(patch) }, true);
+    return res.data;
+  }
+
+  async listMcpOutbox() {
+    const res = await this.request<{
+      data: Array<{ id: number; entryId: number; server: string; attempts: number; createdAt: number }>;
+    }>("/api/experimental/memory/mcp/outbox", {}, true);
+    return res.data ?? [];
+  }
+
+  async getMemoryMcpStatus(server?: string) {
+    const qs = server ? `?server=${encodeURIComponent(server)}` : "";
+    const res = await this.request<{
+      data: {
+        status: "connected" | "missing" | "offline" | "unsupported";
+        server: string;
+        source?: "mcp" | "x_freecode_deferred_mcp";
+        saveTool: string | null;
+        searchTool: string | null;
+        isRemote: boolean;
+        error?: string;
+      };
+    }>(`/api/experimental/memory/mcp/status${qs}`, {}, true);
+    return res.data;
+  }
+
+  async flushMcpOutbox(server?: string) {
+    const res = await this.request<{
+      data: {
+        ok: boolean;
+        sent: number;
+        failed: number;
+        deadLetter: number;
+        remaining: number;
+        serverStatus: "connected" | "missing" | "offline" | "unsupported";
+      };
+    }>("/api/experimental/memory/mcp/flush", { method: "POST", body: JSON.stringify({ server }) }, true);
     return res.data;
   }
 }

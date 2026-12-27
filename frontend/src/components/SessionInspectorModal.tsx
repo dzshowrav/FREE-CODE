@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, BarChart3, CheckCircle2, Image as ImageIcon, Inbox, Plus, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import { FullScreenView } from "./ui/FullScreenView";
@@ -26,6 +26,13 @@ export const SessionInspectorModal: React.FC<SessionInspectorModalProps> = ({
   );
   const [tab, setTab] = useState<SessionInspectorTab>(initialTab);
   const [loading, setLoading] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [inbox, setInbox] = useState<Array<Record<string, unknown>>>([]);
   const [assets, setAssets] = useState<Array<Record<string, unknown>>>([]);
@@ -52,6 +59,7 @@ export const SessionInspectorModal: React.FC<SessionInspectorModalProps> = ({
         opencodeClient.getSessionStats().catch(() => null),
         opencodeClient.getActiveSessions().catch(() => ({})),
       ]);
+      if (!mountedRef.current) return;
       setStats(statsRes);
       setActiveMap(activeRes);
 
@@ -61,12 +69,13 @@ export const SessionInspectorModal: React.FC<SessionInspectorModalProps> = ({
           opencodeClient.listSessionAssets(activeSessionId).catch(() => []),
           opencodeClient.listSessionInstructionEntries(activeSessionId).catch(() => []),
         ]);
+        if (!mountedRef.current) return;
         setInbox(inboxRes);
         setAssets(assetRes);
         setRules(ruleRes);
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [activeSessionId]);
 

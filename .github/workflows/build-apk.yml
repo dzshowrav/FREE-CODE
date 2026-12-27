@@ -57,6 +57,10 @@ jobs:
           npm install
           npm test
           npm run build
+          npx --yes -p typescript tsc --noEmit || echo "::warning::Advisory tsc diagnostics reported (see log above)"
+
+      - name: Run zero-token memory zero-call test
+        run: bun test opencode-runtime/tests/zero-token-memory.test.ts
 
       - name: Build vendored opencode headless server runtime
         run: |
@@ -65,7 +69,11 @@ jobs:
           cd ../opencode-runtime
           bun run build
           TMP_HOME=$(mktemp -d)
-          HOME="$TMP_HOME" XDG_DATA_HOME="$TMP_HOME/data" XDG_CONFIG_HOME="$TMP_HOME/config" XDG_CACHE_HOME="$TMP_HOME/cache" XDG_STATE_HOME="$TMP_HOME/state" OPENCODE_PASSWORD=ci-test-pw OPENCODE_DISABLE_MODELS_FETCH=1 node ../app/src/main/assets/runtime/opencode-server.mjs --hostname 127.0.0.1 --port 4099 > /tmp/oc-smoke.log 2>&1 &
+          mkdir -p "$TMP_HOME/config/opencode/plugins"
+          cp ../app/src/main/assets/plugins/freecode-memory-plugin.mjs "$TMP_HOME/config/opencode/plugins/freecode-memory-plugin.mjs"
+          PLUGIN_ABS="$TMP_HOME/config/opencode/plugins/freecode-memory-plugin.mjs"
+          printf '{"plugins":["%s"]}\n' "$PLUGIN_ABS" > "$TMP_HOME/config/opencode/opencode.json"
+          HOME="$TMP_HOME" XDG_DATA_HOME="$TMP_HOME/data" XDG_CONFIG_HOME="$TMP_HOME/config" XDG_CACHE_HOME="$TMP_HOME/cache" XDG_STATE_HOME="$TMP_HOME/state" FREECODE_GATEWAY_PORT=4099 OPENCODE_PASSWORD=ci-test-pw OPENCODE_DISABLE_MODELS_FETCH=1 node ../app/src/main/assets/runtime/opencode-server.mjs --hostname 127.0.0.1 --port 4099 > /tmp/oc-smoke.log 2>&1 &
           OC_PID=$!
           OK=0
           for i in $(seq 1 30); do
@@ -76,6 +84,20 @@ jobs:
             fi
             sleep 0.5
           done
+          if [ "$OK" -eq 1 ]; then
+            DB_JSON=$(curl -sf -u "opencode:ci-test-pw" -H "Origin: https://appassets.androidplatform.net" http://127.0.0.1:4099/api/experimental/memory/db/status) || OK=0
+            CTX_JSON=$(curl -sf -u "opencode:ci-test-pw" -H "Origin: https://appassets.androidplatform.net" -H "Content-Type: application/json" -d '{"query":"test"}' http://127.0.0.1:4099/api/experimental/memory/prompt-context) || OK=0
+            MCP_JSON=$(curl -sf -u "opencode:ci-test-pw" -H "Origin: https://appassets.androidplatform.net" http://127.0.0.1:4099/api/experimental/memory/mcp/status) || OK=0
+            echo "db/status: $DB_JSON"
+            echo "prompt-context: $CTX_JSON"
+            echo "mcp/status: $MCP_JSON"
+            echo "$DB_JSON" | grep -qi '"wal"' || { echo "Expected WAL journal mode"; OK=0; }
+            echo "$CTX_JSON" | grep -q '"hardRulesCount"' || { echo "Expected hardRulesCount in prompt-context"; OK=0; }
+            if grep -qiE "PluginModule\.LoadError|freecode-memory-plugin.*(error|fail)" /tmp/oc-smoke.log; then
+              echo "Plugin load error detected in smoke log"
+              OK=0
+            fi
+          fi
           kill "$OC_PID" 2>/dev/null || true
           rm -rf "$TMP_HOME"
           if [ "$OK" -ne 1 ]; then

@@ -23,7 +23,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="inline-flex w-full p-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] gap-1"
+      className="inline-flex w-full p-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] gap-1 overflow-x-auto"
     >
       {options.map((opt) => {
         const selected = opt.value === value;
@@ -34,7 +34,7 @@ export function SegmentedControl<T extends string>({
             role="radio"
             aria-checked={selected}
             onClick={() => onChange(opt.value)}
-            className={`fc-focus-ring flex-1 min-h-[40px] px-3 py-1.5 rounded-[var(--fc-radius-sm)] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 transition-all ${
+            className={`fc-focus-ring flex-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] sm:text-[13px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               selected
                 ? "bg-[var(--fc-bg-surface)] text-[var(--fc-text-primary)] shadow-sm border border-[var(--fc-border)]"
                 : "text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)]"

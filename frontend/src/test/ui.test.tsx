@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { PermissionDialog } from "../components/PermissionDialog";
 import { ToolCallCard } from "../components/ToolCallCard";
 import { SelectCombobox } from "../components/ui/SelectCombobox";
@@ -33,6 +33,8 @@ import { ContextUsageModal } from "../components/ContextUsageModal";
 import { ChatThread } from "../components/ChatThread";
 import { SlashCommandSheet } from "../components/SlashCommandSheet";
 import { BootstrapSplash } from "../components/BootstrapSplash";
+import { WorkspaceWelcomeScreen } from "../components/WorkspaceWelcomeScreen";
+import { DirectoryBrowserModal } from "../components/DirectoryBrowserModal";
 import { formatModelPrice, isFreeModel } from "../utils/modelPricing";
 import { opencodeClient } from "../api/opencodeClient";
 import { ACTIVE_EVENT_SET, ACTIVE_OPENCODE_EVENTS, EVENT_INVALIDATION_MAP } from "../sync/opencodeEvents";
@@ -639,11 +641,19 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       expect(Array.isArray(EVENT_INVALIDATION_MAP[ev])).toBe(true);
     }
 
+    // Include built-in freecode-core-mcp custom SSE events from backend source of truth
+    const coreMcpSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "../opencode-runtime/src/freecode-core-mcp.ts"),
+      "utf8",
+    );
+    const coreEventsBlock = coreMcpSrc.match(/CORE_SSE_EVENTS\s*=\s*\[([\s\S]*?)\]/)?.[1] || "";
+    const coreEvents = new Set([...coreEventsBlock.matchAll(/"(freecode\.[^"]+)"/g)].map((m) => m[1]));
+
     const appText = fs.readFileSync(appPath, "utf8");
     const appEventMatches = [...appText.matchAll(/evType\s*===\s*"([^"]+)"|ev\.type\s*===\s*"([^"]+)"/g)].map(
       (m) => m[1] || m[2],
     );
-    const staleInApp = appEventMatches.filter((e) => !backendEvents.has(e));
+    const staleInApp = appEventMatches.filter((e) => !backendEvents.has(e) && !coreEvents.has(e));
     expect(staleInApp).toEqual([]);
   });
 
@@ -2154,5 +2164,683 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("Package Manager (pkg / apt / dpkg)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Repair Package Manager" })).toBeInTheDocument();
     assertZeroNativeStockChrome(container);
+  });
+
+  it("wires next7.md Phase 1 freecode-core-mcp, SQLite tables, SSE fan-out & all 6 freecode.* events", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const coreSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-core-mcp.ts"),
+      "utf8",
+    );
+    expect(coreSrc).toContain("CORE_MCP_PATH");
+    expect(coreSrc).toContain("freecode_core_status");
+    expect(coreSrc).toContain("handleCoreMcpJsonRpc");
+
+    const extSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-extensions.ts"),
+      "utf8",
+    );
+    expect(extSrc).toContain("emitCustomSseEvent");
+    expect(extSrc).toContain("ensureCoreTables");
+    expect(extSrc).toContain("freecode_presented_files");
+    expect(extSrc).toContain("freecode_prompts");
+    expect(extSrc).toContain("freecode_deferred_stats");
+    expect(extSrc).toContain("freecode_suggestions");
+    expect(extSrc).toContain("activeSseClients");
+
+    const clientSrc = fs.readFileSync(
+      path.join(root, "frontend/src/api/opencodeClient.ts"),
+      "utf8",
+    );
+    expect(clientSrc).toContain("getCoreMcpStatus");
+
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    for (const ev of [
+      "freecode.tool_search.updated",
+      "freecode.memory.updated",
+      "freecode.files.presented",
+      "freecode.prompt.asked",
+      "freecode.prompt.resolved",
+      "freecode.marketplace.suggested",
+    ]) {
+      expect(appSrc).toContain(ev);
+    }
+  });
+
+  it("wires next7.md Phase 2 deferred tool_search MCP controls & ContextUsageModal savings", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const tsSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-tool-search.ts"),
+      "utf8",
+    );
+    expect(tsSrc).toContain("x_freecode_deferred_mcp");
+    expect(tsSrc).toContain("call_deferred_tool");
+    expect(tsSrc).toContain("tool_search");
+
+    const { container } = render(
+      <WorkspaceHubModal
+        open={true}
+        initialTab="mcp"
+        onClose={vi.fn()}
+        mcpServers={[{ name: "notion", status: { status: "connected" } } as never]}
+        mcpResources={{ resources: [], templates: [] } as never}
+        skills={[]}
+        plugins={[]}
+        agents={[]}
+        activeAgentId=""
+        onRefresh={vi.fn()}
+        onAddMcp={vi.fn()}
+        onToggleMcp={vi.fn()}
+        onRemoveMcp={vi.fn()}
+        onRunSkill={vi.fn()}
+        onCheckPluginUpdates={vi.fn()}
+        onUpdatePlugins={vi.fn()}
+        onAddPluginPackage={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onMentionAgent={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Deferred MCP Servers (tool_search)")).toBeInTheDocument();
+    expect(screen.getByText("Defer notion")).toBeInTheDocument();
+    assertZeroNativeStockChrome(container);
+
+    const ctxSrc = fs.readFileSync(
+      path.join(root, "frontend/src/components/ContextUsageModal.tsx"),
+      "utf8",
+    );
+    expect(ctxSrc).toContain("Deferred MCP Savings");
+    expect(ctxSrc).toContain("freecode.tool_search.updated");
+  });
+
+  it("wires next7.md Phase 3 cross-session memory_* CRUD tab & traversal guards", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const memSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-memory.ts"),
+      "utf8",
+    );
+    for (const tool of ["memory_list", "memory_read", "memory_write", "memory_append", "memory_str_replace", "memory_delete"]) {
+      expect(memSrc).toContain(tool);
+    }
+    expect(memSrc).toContain("Path traversal blocked");
+
+    const { container } = render(
+      <SystemInstructionsModal
+        open={true}
+        onClose={vi.fn()}
+        presets={[]}
+        activePresetId={null}
+        onSelectPreset={vi.fn()}
+        onUpsertPreset={vi.fn()}
+        onDeletePreset={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(screen.getByText("Cross-Session Memory")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Search memory files...")).toBeInTheDocument();
+    assertZeroNativeStockChrome(container);
+  });
+
+  it("wires next7.md Phase 4 present_files cards in ChatThread & ArtifactPanel Outputs tab", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const pfSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-present-files.ts"),
+      "utf8",
+    );
+    expect(pfSrc).toContain("present_files");
+    expect(pfSrc).toContain("SECRET_FILENAME_RE");
+    expect(pfSrc).toContain("realpathSync");
+    expect(pfSrc).toContain("freecode.files.presented");
+
+    const sampleFile = {
+      id: "pf_test1",
+      sessionID: "ses_1",
+      path: "/workspace/report.html",
+      name: "report.html",
+      title: "Build Report",
+      description: "Summary dashboard",
+      mime: "text/html; charset=utf-8",
+      sizeBytes: 2048,
+      createdAt: Date.now(),
+    };
+    const onPreview = vi.fn();
+    const onRemove = vi.fn();
+
+    const chatRender = render(
+      <ChatThread
+        messages={[]}
+        loading={false}
+        running={false}
+        activeModelLabel="test-model"
+        activeAgentId="build"
+        agents={[]}
+        availableVariants={[]}
+        activeVariant={undefined}
+        onSelectVariant={vi.fn()}
+        onCycleAgent={vi.fn()}
+        contextUsed={0}
+        contextLimit={128000}
+        sessionTokens={{ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0}
+        activeSubagents={[]}
+        serverCommands={[]}
+        skills={[]}
+        attachments={[]}
+        onRemoveAttachment={vi.fn()}
+        onAttachFile={vi.fn()}
+        onSend={vi.fn()}
+        onRunSlashCommand={vi.fn()}
+        onInterrupt={vi.fn()}
+        onOpenDiffPanel={vi.fn()}
+        onOpenModelPicker={vi.fn()}
+        onOpenContextModal={vi.fn()}
+        onOpenHub={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenCodeAsArtifact={vi.fn()}
+        onForkAtMessage={vi.fn()}
+        onRevertToMessage={vi.fn()}
+        presentedFiles={[sampleFile]}
+        onPreviewPresentedFile={onPreview}
+        onRemovePresentedFile={onRemove}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Build Report")).toBeInTheDocument();
+    expect(screen.getByText("Presented Outputs (1)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(onPreview).toHaveBeenCalledWith(sampleFile);
+    assertZeroNativeStockChrome(chatRender.container);
+    chatRender.unmount();
+
+    const panelRender = render(
+      <ArtifactPanel
+        open
+        initialTab="outputs"
+        onClose={vi.fn()}
+        diffs={[]}
+        files={[]}
+        currentBrowseDir=""
+        selectedFilePath={null}
+        selectedFileContent={null}
+        artifacts={[]}
+        activeArtifact={null}
+        localPreview={null}
+        onClearLocalPreview={vi.fn()}
+        onBrowseDir={vi.fn()}
+        onSearchFiles={vi.fn()}
+        onSelectFile={vi.fn()}
+        onSelectArtifact={vi.fn()}
+        onDeleteArtifact={vi.fn()}
+        onRefresh={vi.fn()}
+        presentedFiles={[sampleFile]}
+        onPreviewPresentedFile={onPreview}
+        onRemovePresentedFile={onRemove}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Outputs (1)")).toBeInTheDocument();
+    expect(screen.getByText("Build Report")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove output report.html" }));
+    expect(onRemove).toHaveBeenCalledWith(sampleFile);
+    assertZeroNativeStockChrome(panelRender.baseElement);
+  });
+
+  it("wires next7.md Phase 5 ask_user_input cards (single/multi/Other/Skip/receipt) & SessionDrawer badge", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const pmSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-prompts.ts"),
+      "utf8",
+    );
+    expect(pmSrc).toContain("ask_user_input");
+    expect(pmSrc).toContain("pending_async");
+    expect(pmSrc).toContain("freecode.prompt.asked");
+    expect(pmSrc).toContain("freecode.prompt.resolved");
+
+    const onAnswer = vi.fn();
+    const onDismiss = vi.fn();
+    const pendingPrompt = {
+      id: "pm_test1",
+      sessionID: "ses_1",
+      questions: [
+        {
+          id: "fw",
+          prompt: "Which framework?",
+          options: [
+            { label: "React", value: "react", description: "Vite + TSX" },
+            { label: "Vue", value: "vue" },
+          ],
+          allowOther: true,
+        },
+        {
+          id: "feats",
+          prompt: "Include features?",
+          options: [
+            { label: "Auth", value: "auth" },
+            { label: "Charts", value: "charts" },
+          ],
+          multiSelect: true,
+        },
+      ],
+      answers: {},
+      status: "pending" as const,
+      createdAt: Date.now(),
+      resolvedAt: null,
+    };
+
+    const answeredPrompt = {
+      ...pendingPrompt,
+      id: "pm_done1",
+      status: "answered" as const,
+      answers: { fw: "react", feats: ["auth", "charts"] },
+      resolvedAt: Date.now(),
+    };
+
+    const chatRender = render(
+      <ChatThread
+        messages={[]}
+        loading={false}
+        running={false}
+        activeModelLabel="test-model"
+        activeAgentId="build"
+        agents={[]}
+        availableVariants={[]}
+        activeVariant={undefined}
+        onSelectVariant={vi.fn()}
+        onCycleAgent={vi.fn()}
+        contextUsed={0}
+        contextLimit={128000}
+        sessionTokens={{ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0}
+        activeSubagents={[]}
+        serverCommands={[]}
+        skills={[]}
+        attachments={[]}
+        onRemoveAttachment={vi.fn()}
+        onAttachFile={vi.fn()}
+        onSend={vi.fn()}
+        onRunSlashCommand={vi.fn()}
+        onInterrupt={vi.fn()}
+        onOpenDiffPanel={vi.fn()}
+        onOpenModelPicker={vi.fn()}
+        onOpenContextModal={vi.fn()}
+        onOpenHub={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenCodeAsArtifact={vi.fn()}
+        onForkAtMessage={vi.fn()}
+        onRevertToMessage={vi.fn()}
+        prompts={[pendingPrompt, answeredPrompt]}
+        onAnswerPrompt={onAnswer}
+        onDismissPrompt={onDismiss}
+      />,
+    );
+    expect(screen.getByText("Input needed")).toBeInTheDocument();
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+    const submitBtn = screen.getByRole("button", { name: "Submit" });
+    expect(submitBtn).toBeDisabled();
+
+    // Pick single-select + multi-select + Submit
+    fireEvent.click(screen.getByRole("radio", { name: /React/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Charts" }));
+    expect(submitBtn).not.toBeDisabled();
+    fireEvent.click(submitBtn);
+    expect(onAnswer).toHaveBeenCalledWith("pm_test1", {
+      fw: "react",
+      feats: ["auth", "charts"],
+    });
+
+    // Test Other... override on single-select
+    fireEvent.change(screen.getByLabelText("Other answer for Which framework?"), {
+      target: { value: "SvelteKit" },
+    });
+    fireEvent.click(submitBtn);
+    expect(onAnswer).toHaveBeenLastCalledWith("pm_test1", {
+      fw: "SvelteKit",
+      feats: ["auth", "charts"],
+    });
+
+    // Test Skip button
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(onDismiss).toHaveBeenCalledWith("pm_test1");
+    assertZeroNativeStockChrome(chatRender.container);
+    chatRender.unmount();
+
+    // Verify SessionDrawer pending prompt orange dot badge
+    const drawerRender = render(
+      <SessionDrawer
+        openMobile={true}
+        onCloseMobile={vi.fn()}
+        collapsedDesktop={false}
+        onToggleCollapseDesktop={vi.fn()}
+        sessions={[
+          {
+            id: "ses_wait",
+            title: "Needs answer",
+            time: { created: Date.now(), updated: Date.now() },
+          } as never,
+        ]}
+        activeSessionId={null}
+        runningSessions={new Set()}
+        pendingPromptSessions={new Set(["ses_wait"])}
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByLabelText("Waiting for your input").length).toBeGreaterThanOrEqual(1);
+    assertZeroNativeStockChrome(drawerRender.baseElement);
+  });
+
+  it("wires next7.md Phase 6 ui_guide viewer & SuggestedInstallCard mandatory Security Review modal", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const extrasSrc = fs.readFileSync(
+      path.join(root, "opencode-runtime/src/freecode-extras.ts"),
+      "utf8",
+    );
+    expect(extrasSrc).toContain("ui_guide");
+    expect(extrasSrc).toContain("marketplace_search");
+    expect(extrasSrc).toContain("suggest_install");
+    expect(extrasSrc).toContain("freecode.marketplace.suggested");
+
+    const bootSrc = fs.readFileSync(
+      path.join(root, "app/src/main/java/dev/freecode/app/core/BootstrapManager.kt"),
+      "utf8",
+    );
+    expect(bootSrc).toContain("ui_guide({ topic:");
+
+    // 1. Verify On-Demand UI Guide toggle inside SystemInstructionsModal Token Budget tab
+    const sysRender = render(
+      <SystemInstructionsModal
+        open={true}
+        onClose={vi.fn()}
+        presets={[]}
+        activePresetId={null}
+        onSelectPreset={vi.fn()}
+        onUpsertPreset={vi.fn()}
+        onDeletePreset={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Token Budget" }));
+    expect(screen.getByText("On-Demand UI Guide")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View UI Guide" }));
+    expect(screen.getByRole("button", { name: "mermaid" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "freecode-ui" })).toBeInTheDocument();
+    assertZeroNativeStockChrome(sysRender.baseElement);
+    sysRender.unmount();
+
+    // 2. Verify SuggestedInstallCard inside ChatThread opens mandatory Security Review modal
+    const onDismissSug = vi.fn();
+    const sugItem = {
+      id: "sug_ctx7",
+      sessionID: "ses_1",
+      kind: "mcp" as const,
+      name: "Context7 MCP",
+      url: "https://github.com/upstash/context7",
+      reason: "Live library documentation lookup",
+      installCommand: "npx -y @upstash/context7-mcp",
+      createdAt: Date.now(),
+    };
+    const chatRender = render(
+      <ChatThread
+        messages={[]}
+        loading={false}
+        running={false}
+        activeModelLabel="test-model"
+        activeAgentId="build"
+        agents={[]}
+        availableVariants={[]}
+        activeVariant={undefined}
+        onSelectVariant={vi.fn()}
+        onCycleAgent={vi.fn()}
+        contextUsed={0}
+        contextLimit={128000}
+        sessionTokens={{ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0}
+        activeSubagents={[]}
+        serverCommands={[]}
+        skills={[]}
+        attachments={[]}
+        onRemoveAttachment={vi.fn()}
+        onAttachFile={vi.fn()}
+        onSend={vi.fn()}
+        onRunSlashCommand={vi.fn()}
+        onInterrupt={vi.fn()}
+        onOpenDiffPanel={vi.fn()}
+        onOpenModelPicker={vi.fn()}
+        onOpenContextModal={vi.fn()}
+        onOpenHub={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenCodeAsArtifact={vi.fn()}
+        onForkAtMessage={vi.fn()}
+        onRevertToMessage={vi.fn()}
+        suggestions={[sugItem]}
+        onDismissSuggestion={onDismissSug}
+      />,
+    );
+    expect(screen.getByText("Context7 MCP")).toBeInTheDocument();
+    expect(screen.getByText("Review Required")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review & Install" }));
+    expect(screen.getByText("Security Review Before Install")).toBeInTheDocument();
+    expect(screen.getByText("Install & Trust")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss suggestion Context7 MCP" }));
+    expect(onDismissSug).toHaveBeenCalledWith("sug_ctx7");
+    assertZeroNativeStockChrome(chatRender.baseElement);
+  });
+
+  it("wires next8.md WorkspaceWelcomeScreen prototype, DirectoryBrowserModal & SessionDrawer root switcher", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    const mcpSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-core-mcp.ts"), "utf8");
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    expect(extSrc).not.toContain("process.cwd()");
+    for (const ev of [
+      "freecode.workspace.updated",
+      "freecode.workspace.clone.progress",
+      "freecode.storage.updated",
+    ]) {
+      expect(mcpSrc).toContain(ev);
+      expect(appSrc).toContain(ev);
+    }
+
+    const wsState = {
+      version: 1,
+      activeRoot: "/storage/emulated/0/Projects/alpha",
+      activeName: "alpha",
+      firstRunCompleted: true,
+      lastSelectedAt: Date.now(),
+      workspaces: [
+        { id: "w1", name: "alpha", path: "/storage/emulated/0/Projects/alpha", source: "folder" as const, lastOpenedAt: 5, pinned: true, exists: true, writable: true },
+        { id: "w2", name: "beta", path: "/storage/emulated/0/Projects/beta", source: "folder" as const, lastOpenedAt: 4, pinned: false, exists: true, writable: true },
+        { id: "w3", name: "gamma", path: "/storage/emulated/0/Projects/gamma", source: "clone" as const, lastOpenedAt: 3, pinned: false, exists: true, writable: true },
+        { id: "w4", name: "delta", path: "/storage/emulated/0/Projects/delta", source: "folder" as const, lastOpenedAt: 2, pinned: false, exists: true, writable: true },
+      ],
+    };
+
+    const onRequestStorage = vi.fn();
+    const welRender = render(
+      <WorkspaceWelcomeScreen
+        workspaceState={wsState}
+        storageStatus={{
+          granted: false,
+          readable: false,
+          writable: false,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          homeDir: "/home",
+          workspaceDir: wsState.activeRoot,
+          apiLevel: 34,
+        }}
+        canDismiss
+        onDismissToChat={vi.fn()}
+        onWorkspaceActivated={vi.fn()}
+        onRequestStorageAccess={onRequestStorage}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("FREE CODE")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Folder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clone Repository" })).toBeInTheDocument();
+    expect(screen.getByText("Workspaces")).toBeInTheDocument();
+    expect(screen.getByText("alpha")).toBeInTheDocument();
+    expect(screen.getByText("gamma")).toBeInTheDocument();
+    expect(screen.queryByText("delta")).not.toBeInTheDocument();
+
+    // Show More... reveals 4th workspace
+    fireEvent.click(screen.getByRole("button", { name: "Show More..." }));
+    expect(screen.getByText("delta")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show Less" })).toBeInTheDocument();
+
+    // Storage Grant button fires handler
+    fireEvent.click(screen.getByRole("button", { name: "Grant" }));
+    expect(onRequestStorage).toHaveBeenCalledTimes(1);
+
+    // Open Folder modal has left orange + folder picker button (no webkitdirectory)
+    fireEvent.click(screen.getByRole("button", { name: "Open Folder" }));
+    expect(screen.getByLabelText("Folder Name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Select root folder from File Manager")).toBeInTheDocument();
+    expect(welRender.baseElement.querySelectorAll("input[webkitdirectory]")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Clone Repository modal
+    fireEvent.click(screen.getByRole("button", { name: "Clone Repository" }));
+    expect(screen.getByLabelText("Repository URL")).toBeInTheDocument();
+    expect(screen.getByLabelText("Select destination folder from File Manager")).toBeInTheDocument();
+    assertZeroNativeStockChrome(welRender.baseElement);
+    welRender.unmount();
+
+    // DirectoryBrowserModal renders custom controls with zero native chrome
+    const onSelectDir = vi.fn();
+    const browserRender = render(
+      <DirectoryBrowserModal
+        open
+        initialPath="/storage/emulated/0"
+        sdCards={["/storage/1234-5678"]}
+        onClose={vi.fn()}
+        onSelect={onSelectDir}
+      />,
+    );
+    expect(screen.getByText("Browse Directories")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Select Folder" }));
+    expect(onSelectDir).toHaveBeenCalledWith("/storage/emulated/0", "0");
+    assertZeroNativeStockChrome(browserRender.baseElement);
+    browserRender.unmount();
+
+    // SessionDrawer active root pill triggers Welcome Screen
+    const onOpenWelcome = vi.fn();
+    const drawerRender = render(
+      <SessionDrawer
+        openMobile
+        onCloseMobile={vi.fn()}
+        collapsedDesktop={false}
+        onToggleCollapseDesktop={vi.fn()}
+        sessions={[]}
+        activeSessionId={null}
+        runningSessions={new Set()}
+        activeWorkspaceName="alpha"
+        activeWorkspacePath={wsState.activeRoot}
+        onOpenWelcomeScreen={onOpenWelcome}
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getAllByLabelText("Switch root workspace directory")[0]);
+    expect(onOpenWelcome).toHaveBeenCalledTimes(1);
+    assertZeroNativeStockChrome(drawerRender.baseElement);
+  });
+
+  it("wires next9.md Zero-Token Memory UI (Proposals, Undo, Backup, Local Review, MCP Sync) with zero native chrome", async () => {
+    const mod = await import("../components/MemoryManagerPanel");
+    const MemoryManagerPanel = mod.MemoryManagerPanel;
+
+    const listFilesSpy = vi.spyOn(opencodeClient, "listMemoryFiles").mockResolvedValue({
+      files: [],
+      totalBytes: 0,
+      maxTotalBytes: 2 * 1024 * 1024,
+      totalEstTokens: 0,
+    } as never);
+    const dbStatusSpy = vi.spyOn(opencodeClient, "getMemoryDbStatus").mockResolvedValue({
+      journalMode: "wal",
+      synchronous: 2,
+      fts5Ready: true,
+      promptCharCap: 2000,
+      counts: { sessions: 2, events: 5, pendingProposals: 1, entries: 3 },
+    } as never);
+    const propSpy = vi.spyOn(opencodeClient, "listMemoryProposals").mockResolvedValue([
+      {
+        id: 42,
+        sessionId: 1,
+        target: "memory",
+        scope: "device",
+        scopeKey: "",
+        content: "Fix for `apt update` -> `apt-get update -y`",
+        status: "pending",
+        createdAt: Date.now(),
+      },
+    ]);
+    const histSpy = vi.spyOn(opencodeClient, "getMemoryHistory").mockResolvedValue({
+      ok: true,
+      gitAvailable: true,
+      commits: [
+        { hash: "aaaa1111", shortHash: "aaaa111", message: "memory: v2", timestamp: Date.now() },
+        { hash: "bbbb2222", shortHash: "bbbb222", message: "memory: v1", timestamp: Date.now() - 1000 },
+      ],
+    });
+    const bkpSpy = vi.spyOn(opencodeClient, "getMemoryBackupStatus").mockResolvedValue({
+      defaultBackupDir: "/storage/emulated/0/Download/FREE-CODE-memory-backup",
+      lastBackupAt: null,
+      lastBackupPath: null,
+      dueForDailyBackup: true,
+    });
+    const lrSpy = vi.spyOn(opencodeClient, "getLocalReviewSettings").mockResolvedValue({
+      enabled: false,
+      endpoint: "http://127.0.0.1:11434/api/chat",
+      model: "qwen2.5:0.5b",
+    });
+    const mcpSpy = vi.spyOn(opencodeClient, "getMemoryMcpConfig").mockResolvedValue({
+      enabled: false,
+      server: "",
+      allowedScopes: ["global"],
+      isRemote: false,
+    });
+    const outboxSpy = vi.spyOn(opencodeClient, "listMcpOutbox").mockResolvedValue([]);
+    const mcpStatusSpy = vi.spyOn(opencodeClient, "getMemoryMcpStatus").mockResolvedValue({
+      status: "connected",
+      server: "ref-mem",
+      saveTool: "create_entities",
+      searchTool: "search_nodes",
+      isRemote: false,
+    });
+    const approveSpy = vi.spyOn(opencodeClient, "approveMemoryProposal").mockResolvedValue({ ok: true, savedEntryId: 9 });
+
+    const rendered = render(<MemoryManagerPanel />);
+    await waitFor(() => expect(screen.getAllByText(/1 pending/).length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByText(/Fix for/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo last memory change" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve proposal 42" }));
+    await waitFor(() => expect(approveSpy).toHaveBeenCalledWith(42));
+
+    fireEvent.click(screen.getByRole("button", { name: "Backup" }));
+    expect(screen.getByRole("button", { name: "Backup memory now" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Local Review" }));
+    expect(screen.getByRole("button", { name: "Run local model review" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /MCP Sync/ }));
+    expect(screen.getByLabelText("Memory MCP server name")).toBeInTheDocument();
+    expect(screen.getByText(/connected · create_entities/)).toBeInTheDocument();
+
+    assertZeroNativeStockChrome(rendered.baseElement);
+    listFilesSpy.mockRestore();
+    dbStatusSpy.mockRestore();
+    propSpy.mockRestore();
+    histSpy.mockRestore();
+    bkpSpy.mockRestore();
+    lrSpy.mockRestore();
+    mcpSpy.mockRestore();
+    outboxSpy.mockRestore();
+    mcpStatusSpy.mockRestore();
+    approveSpy.mockRestore();
   });
 });

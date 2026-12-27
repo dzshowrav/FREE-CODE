@@ -28,6 +28,10 @@ export const CLIENT_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "settings", description: "Open settings & keystore", source: "client" },
   { name: "export", description: "Export current session JSON", source: "client" },
   { name: "restart", description: "Restart local FREE-CODE engine", source: "client" },
+  { name: "remember", description: "Save zero-token memory (--me, --scope, --hard)", source: "client", argsHint: "<text>" },
+  { name: "search", description: "Offline FTS5 search over memory & history", source: "client", argsHint: "<words>" },
+  { name: "skill", description: "Save manual skill draft: /skill save <name>", source: "client", argsHint: "save <name>" },
+  { name: "memory", description: "Undo or inspect memory git history (/memory undo)", source: "client", argsHint: "undo" },
   { name: "help", description: "Show all available slash commands", source: "client" },
 ];
 

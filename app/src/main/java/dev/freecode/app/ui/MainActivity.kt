@@ -121,6 +121,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Dedicated SAF root-folder picker for Workspace Welcome Screen & Root Switcher
+    private val workspaceFolderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
+        if (treeUri == null) return@registerForActivityResult
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            contentResolver.takePersistableUriPermission(treeUri, flags)
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrDefault("")
+            val resolved = resolveExternalStorageDocId(treeUri.authority, docId)
+            val payload = JSONObject().apply {
+                put("uri", treeUri.toString())
+                if (resolved != null) {
+                    val dir = File(resolved)
+                    val name = dir.name.ifBlank { docId.substringAfter(':').substringAfterLast('/').ifBlank { "storage" } }
+                    put("ok", true)
+                    put("path", dir.absolutePath)
+                    put("name", name)
+                    put("volume", docId.substringBefore(':', "primary"))
+                    put("exists", dir.exists())
+                    put("writable", dir.canWrite())
+                } else {
+                    put("ok", false)
+                    put("error", "Could not resolve direct filesystem path — grant Full Storage Access or pick a folder inside Internal Storage / SD Card.")
+                    put("name", docId.substringAfter(':').substringAfterLast('/').ifBlank { "folder" })
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (this@MainActivity::webView.isInitialized) {
+                    dispatchWebEvent("freecode:workspace-root-picked", payload)
+                }
+            }
+        }
+    }
+
     // SAF folder picker supporting attaching any directory (mapped to real /storage path or staged)
     private val folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
         if (treeUri == null) return@registerForActivityResult
@@ -240,6 +275,8 @@ class MainActivity : AppCompatActivity() {
             onStartService = { startAndBindAgentService() },
             onOpenFilePicker = { runOnUiThread { filePickerLauncher.launch(arrayOf("*/*")) } },
             onOpenFolderPicker = { runOnUiThread { folderPickerLauncher.launch(null) } },
+            onOpenWorkspaceFolderPicker = { runOnUiThread { workspaceFolderPickerLauncher.launch(null) } },
+            onWorkspaceChanged = { runOnUiThread { startConfigFileObservers() } },
             onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } },
             onSetSystemBarTheme = { theme -> runOnUiThread { applySystemBarTheme(theme) } },
             onInstallCppToolchain = {
@@ -372,18 +409,19 @@ class MainActivity : AppCompatActivity() {
     private fun startConfigFileObservers() {
         fileObservers.forEach { runCatching { it.stopWatching() } }
         fileObservers.clear()
+        val activeWs = bootstrapManager.getActiveWorkspaceDir().apply { mkdirs() }
         val watchDirs = listOf(
             File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".config/opencode").apply { mkdirs() },
-            bootstrapManager.workspaceDir.apply { mkdirs() }
+            activeWs
         )
-        val watchedNames = setOf("opencode.json", "FREECODE_INSTRUCTIONS.md", "mcp.json", ".mcp.json")
+        val watchedNames = setOf("opencode.json", "FREECODE_INSTRUCTIONS.md", "mcp.json", ".mcp.json", "workspaces.json")
         val mask = FileObserver.CLOSE_WRITE or FileObserver.CREATE or FileObserver.DELETE or FileObserver.MOVED_TO
         for (dir in watchDirs) {
             runCatching {
                 val obs = object : FileObserver(dir.absolutePath, mask) {
                     override fun onEvent(event: Int, path: String?) {
                         if (path == null) return
-                        if (watchedNames.contains(path) || dir == bootstrapManager.workspaceDir) {
+                        if (watchedNames.contains(path) || dir == activeWs) {
                             runOnUiThread {
                                 if (this@MainActivity::webView.isInitialized) {
                                     val evName = if (watchedNames.contains(path)) "freecode:config-file-changed" else "freecode:workspace-changed"
@@ -534,11 +572,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncStorageStatusToWeb() {
-        if (bootstrapManager.hasAllFilesAccess()) {
-            bootstrapManager.setupStorageSymlinks()
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (bootstrapManager.hasAllFilesAccess()) {
+                bootstrapManager.setupStorageSymlinks()
+            }
+            runCatching { bootstrapManager.ensureRuntimeEnvironmentGuide() }
+            val statusJson = JSONObject(bridge.getStorageStatus())
+            withContext(Dispatchers.Main) {
+                if (this@MainActivity::webView.isInitialized) {
+                    dispatchWebEvent("freecode:storage-status", statusJson)
+                }
+            }
         }
-        val statusJson = JSONObject(bridge.getStorageStatus())
-        dispatchWebEvent("freecode:storage-status", statusJson)
     }
 
     private fun resolveOrStageFileAttachment(uri: Uri): JSONObject {
@@ -576,7 +621,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             // Stage SAF content:// files cleanly into workspace/.freecode-attachments/ (up to 20 MB opencode limit)
-            val attachDir = File(bootstrapManager.workspaceDir, ".freecode-attachments").apply { mkdirs() }
+            val attachDir = File(bootstrapManager.getActiveWorkspaceDir(), ".freecode-attachments").apply { mkdirs() }
             val stagedFile = File(attachDir, "${System.currentTimeMillis()}-$safeName")
             var total = 0L
             val maxBytes = 20L * 1024L * 1024L
@@ -650,7 +695,7 @@ class MainActivity : AppCompatActivity() {
             val folderLabel = docId.substringAfter(':').substringAfterLast('/').ifBlank { "folder" }
             val safeLabel = folderLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val stagingRoot = File(
-                bootstrapManager.workspaceDir,
+                bootstrapManager.getActiveWorkspaceDir(),
                 ".freecode-attachments/${System.currentTimeMillis()}-$safeLabel"
             ).apply { mkdirs() }
             val stats = StageStats()
@@ -736,21 +781,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveExternalStorageDocId(authority: String?, docId: String): String? {
-        if (authority == "com.android.externalstorage.documents") {
-            val parts = docId.split(":", limit = 2)
-            val vol = parts[0]
-            val rel = parts.getOrElse(1) { "" }
-            val extRoot = Environment.getExternalStorageDirectory().absolutePath
-            if (vol.equals("primary", ignoreCase = true)) {
-                return if (rel.isEmpty()) extRoot else "$extRoot/$rel"
-            }
-            if (vol.equals("home", ignoreCase = true)) {
-                val docsRoot = File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOCUMENTS).absolutePath
-                return if (rel.isEmpty()) docsRoot else "$docsRoot/$rel"
-            }
-        } else if (authority == "com.android.providers.downloads.documents" && docId.startsWith("raw:")) {
-            return docId.removePrefix("raw:")
-        }
-        return null
+        return BootstrapManager.resolveExternalStorageDocId(
+            authority = authority,
+            docId = docId,
+            extRoot = Environment.getExternalStorageDirectory().absolutePath
+        )
     }
 }

@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { Check, ChevronDown, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
+import { Check, ChevronDown, BookOpen, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import type { ModelInfo } from "../types/opencode";
 import { CustomSwitch } from "./ui/CustomSwitch";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SelectCombobox } from "./ui/SelectCombobox";
+import { MemoryManagerPanel } from "./MemoryManagerPanel";
 
 export interface SystemInstructionPreset {
   id: string;
@@ -40,7 +41,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
   );
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
-  const [tab, setTab] = useState<"instructions" | "agents_md" | "efficiency">("instructions");
+  const [tab, setTab] = useState<"instructions" | "agents_md" | "memory" | "efficiency">("instructions");
 
   // Phase 7: Token-efficiency & global AGENTS.md live-synced state
   const [effAuto, setEffAuto] = useState(true);
@@ -53,6 +54,12 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
   const [agentsMdPath, setAgentsMdPath] = useState("~/.config/opencode/AGENTS.md");
   const [effSaving, setEffSaving] = useState(false);
   const [effMsg, setEffMsg] = useState<string | null>(null);
+  // Phase 6 (next7.md): On-demand ui_guide preview
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideTopic, setGuideTopic] = useState<"all" | "mermaid" | "freecode-ui">("all");
+  const [guideText, setGuideText] = useState("");
+  const [guideTokens, setGuideTokens] = useState(0);
+  const [guideLoading, setGuideLoading] = useState(false);
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? null;
   const [draftTitle, setDraftTitle] = useState(activePreset?.title ?? "");
@@ -133,6 +140,21 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
     }
   };
 
+  const loadUiGuide = async (topic: "all" | "mermaid" | "freecode-ui") => {
+    setGuideTopic(topic);
+    setGuideLoading(true);
+    try {
+      const res = await opencodeClient.getUiGuide(topic);
+      setGuideText(res.markdown || "");
+      setGuideTokens(res.estTokens || 0);
+    } catch {
+      setGuideText("Could not load UI guide (server offline).");
+      setGuideTokens(0);
+    } finally {
+      setGuideLoading(false);
+    }
+  };
+
   const agentsMdLines = agentsMd ? agentsMd.split(/\r?\n/).length : 0;
 
   const persistChange = (titleVal: string, contentVal: string) => {
@@ -177,18 +199,19 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
 
   const body = (
     <div className="flex flex-col h-full min-h-[60vh] space-y-3">
-      {/* 3-Tab Switcher: Instructions | AGENTS.md | Token Budget */}
-      <div className="grid grid-cols-3 gap-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)] shrink-0">
+      {/* 4-Tab Switcher: Instructions | AGENTS.md | Memory | Token Budget */}
+      <div className="grid grid-cols-4 gap-1 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)] shrink-0">
         {[
           { id: "instructions" as const, label: "Instructions" },
           { id: "agents_md" as const, label: "AGENTS.md" },
+          { id: "memory" as const, label: "Memory" },
           { id: "efficiency" as const, label: "Token Budget" },
         ].map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`fc-focus-ring py-1.5 px-2 rounded-[var(--fc-radius-sm)] text-[12px] font-semibold transition-colors ${
+            className={`fc-focus-ring py-1.5 px-1 rounded-[var(--fc-radius-sm)] text-[11px] font-semibold transition-colors truncate ${
               tab === t.id
                 ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border border-[var(--fc-accent)]/35"
                 : "text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] border border-transparent"
@@ -377,6 +400,66 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
               {effSaving ? "Saving..." : "Apply & Sync"}
             </button>
           </div>
+
+          {/* Phase 6: On-demand UI Guide viewer */}
+          <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-semibold text-[var(--fc-text-primary)] inline-flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
+                  On-Demand UI Guide
+                </div>
+                <div className="text-[11px] text-[var(--fc-text-secondary)]">
+                  Loaded only via <span className="fc-mono">ui_guide</span> tool — saves tokens every turn
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !guideOpen;
+                  setGuideOpen(next);
+                  if (next && !guideText) void loadUiGuide(guideTopic);
+                }}
+                className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[11.5px] font-semibold text-[var(--fc-text-primary)] shrink-0"
+              >
+                {guideOpen ? "Hide UI Guide" : "View UI Guide"}
+              </button>
+            </div>
+            {guideOpen && (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(["all", "mermaid", "freecode-ui"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => void loadUiGuide(t)}
+                      className={`fc-focus-ring px-2.5 py-1 rounded-[var(--fc-radius-pill)] text-[11px] font-medium border ${
+                        guideTopic === t
+                          ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/50 text-[var(--fc-accent)]"
+                          : "bg-[var(--fc-bg-tool)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                  {guideTokens > 0 && (
+                    <span className="ml-auto text-[10.5px] fc-mono text-[var(--fc-text-muted)]">
+                      ~{guideTokens} tok saved/turn
+                    </span>
+                  )}
+                </div>
+                <pre className="fc-selectable fc-mono text-[10.5px] max-h-56 overflow-auto whitespace-pre-wrap break-words p-2.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[var(--fc-text-secondary)]">
+                  {guideLoading ? "Loading UI guide..." : guideText}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "memory" && (
+        <div className="flex-1 overflow-y-auto fc-scroll pb-4">
+          <MemoryManagerPanel />
         </div>
       )}
 

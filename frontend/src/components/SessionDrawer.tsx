@@ -32,11 +32,15 @@ interface SessionDrawerProps {
   sessions: SessionInfo[];
   activeSessionId: string | null;
   runningSessions: Set<string>;
+  pendingPromptSessions?: Set<string>;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
   onRenameSession?: (id: string, title: string) => void;
   activeInstructionTitle?: string;
+  activeWorkspaceName?: string;
+  activeWorkspacePath?: string;
+  onOpenWelcomeScreen?: () => void;
   onOpenInstructions?: () => void;
   onOpenToolsHub?: () => void;
   onOpenFiles?: () => void;
@@ -57,11 +61,15 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   sessions,
   activeSessionId,
   runningSessions,
+  pendingPromptSessions,
   onSelectSession,
   onNewSession,
   onDeleteSession,
   onRenameSession,
   activeInstructionTitle,
+  activeWorkspaceName,
+  activeWorkspacePath,
+  onOpenWelcomeScreen,
   onOpenInstructions,
   onOpenToolsHub,
   onOpenFiles,
@@ -155,6 +163,31 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           <span>New session</span>
         </button>
 
+        {onOpenWelcomeScreen && (
+          <button
+            type="button"
+            aria-label="Switch root workspace directory"
+            onClick={() => {
+              onOpenWelcomeScreen();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className="fc-focus-ring w-full flex items-center gap-2 px-2.5 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)] text-left transition-colors"
+          >
+            <FolderGit2 className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[12px] font-semibold text-[var(--fc-text-primary)] truncate">
+                {activeWorkspaceName || "workspace"}
+              </div>
+              <div className="text-[10.5px] fc-mono text-[var(--fc-text-muted)] truncate">
+                {activeWorkspacePath || "~/workspace"}
+              </div>
+            </div>
+            <span className="text-[10px] font-semibold text-[var(--fc-accent)] shrink-0">
+              Switch
+            </span>
+          </button>
+        )}
+
         <div className="relative">
           <Search className="w-4 h-4 text-[var(--fc-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -239,8 +272,17 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       />
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="text-[13.5px] font-medium text-[var(--fc-text-primary)] truncate">
-                        {s.title || (s.parentID ? "Subagent task" : "New conversation")}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[13.5px] font-medium text-[var(--fc-text-primary)] truncate">
+                          {s.title || (s.parentID ? "Subagent task" : "New conversation")}
+                        </span>
+                        {pendingPromptSessions?.has(s.id) && (
+                          <span
+                            aria-label="Waiting for your input"
+                            title="Waiting for your input"
+                            className="w-2 h-2 rounded-full bg-[var(--fc-accent)] shrink-0 animate-pulse"
+                          />
+                        )}
                       </div>
                       <div className="text-[11px] text-[var(--fc-text-muted)] truncate">
                         {new Date(s.time.updated || s.time.created).toLocaleTimeString([], {

@@ -408,7 +408,7 @@ class OpencodeAgentService : Service() {
 
             val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
             val home = File(TermuxConstants.TERMUX_HOME_DIR_PATH)
-            val workspace = bootstrapManager.workspaceDir.apply { mkdirs() }
+            val workspace = bootstrapManager.getActiveWorkspaceDir().apply { mkdirs() }
             val nodeBin = File(prefix, "bin/node")
             val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
             BootstrapManager.patchShebangsInPrefix(prefix)
@@ -425,6 +425,10 @@ class OpencodeAgentService : Service() {
             }
             env["BROWSER"] = File(prefix, "bin/xdg-open").absolutePath
             env["SHELL"] = fcShell.absolutePath
+            env["FREECODE_ACTIVE_ROOT"] = workspace.absolutePath
+            env["FREECODE_GATEWAY_PORT"] = launchPort.toString()
+            env["FREECODE_STORAGE_ROOT"] = bootstrapManager.sharedStorageDir.absolutePath
+            env["FREECODE_STORAGE_GRANTED"] = bootstrapManager.hasAllFilesAccess().toString()
             val rcFile = File(prefix, "etc/freecode.bashrc")
             if (rcFile.exists()) {
                 env["ENV"] = rcFile.absolutePath
@@ -806,6 +810,20 @@ class OpencodeAgentService : Service() {
                             true
                         }.getOrDefault(false)
                         if (launched) reply(200, "OK", "opened") else reply(500, "Internal Server Error", "No browser app")
+                    }
+                    method == "POST" && path == "/storage/refresh" -> {
+                        val granted = bootstrapManager.hasAllFilesAccess()
+                        if (granted) bootstrapManager.setupStorageSymlinks()
+                        bootstrapManager.ensureRuntimeEnvironmentGuide()
+                        val (readable, writable, err) = bootstrapManager.probeSharedStorageAccess()
+                        val out = org.json.JSONObject().apply {
+                            put("granted", granted)
+                            put("readable", readable)
+                            put("writable", writable)
+                            put("activeRoot", bootstrapManager.getActiveWorkspaceDir().absolutePath)
+                            if (err != null) put("error", err)
+                        }
+                        reply(200, "OK", out.toString())
                     }
                     else -> reply(404, "Not Found", "Unknown endpoint")
                 }

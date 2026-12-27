@@ -7,6 +7,7 @@ import {
   FileCode2,
   Folder,
   GitCompare,
+  PackageCheck,
   Paperclip,
   RefreshCw,
   Search,
@@ -17,6 +18,7 @@ import {
 import type { ArtifactContent, ArtifactInfo, FileDiffInfo, FsEntry } from "../types/opencode";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { FullScreenView } from "./ui/FullScreenView";
+import { PresentedFilesCard, type PresentedFileItem } from "./PresentedFilesCard";
 
 export interface LocalPreviewArtifact {
   id: string;
@@ -28,10 +30,15 @@ export interface LocalPreviewArtifact {
 interface ArtifactPanelProps {
   open: boolean;
   onClose: () => void;
-  initialTab?: "artifacts" | "diffs" | "files";
+  initialTab?: "artifacts" | "outputs" | "diffs" | "files";
   diffs: FileDiffInfo[];
+  presentedFiles?: PresentedFileItem[];
+  onPreviewPresentedFile?: (file: PresentedFileItem) => void;
+  onRemovePresentedFile?: (file: PresentedFileItem) => void;
+  onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
   files: FsEntry[];
   currentBrowseDir: string;
+  activeRootPath?: string;
   selectedFileContent: string | null;
   selectedFilePath: string | null;
   artifacts: ArtifactInfo[];
@@ -112,8 +119,13 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   onClose,
   initialTab = "artifacts",
   diffs,
+  presentedFiles = [],
+  onPreviewPresentedFile,
+  onRemovePresentedFile,
+  onToast,
   files,
   currentBrowseDir,
+  activeRootPath,
   selectedFileContent,
   selectedFilePath,
   artifacts,
@@ -129,7 +141,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   onPublishLocalPreview,
   onRefresh,
 }) => {
-  const [tab, setTab] = useState<"artifacts" | "diffs" | "files">(initialTab);
+  const [tab, setTab] = useState<"artifacts" | "outputs" | "diffs" | "files">(initialTab);
   const [artifactViewMode, setArtifactViewMode] = useState<"preview" | "source">("preview");
   const [fileQuery, setFileQuery] = useState("");
   const [isLargeScreen, setIsLargeScreen] = useState(() =>
@@ -169,6 +181,11 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                 value: "artifacts",
                 label: `Artifacts (${artifacts.length + (localPreview ? 1 : 0)})`,
                 icon: <Sparkles className="w-3.5 h-3.5" />,
+              },
+              {
+                value: "outputs",
+                label: `Outputs (${presentedFiles.length})`,
+                icon: <PackageCheck className="w-3.5 h-3.5" />,
               },
               {
                 value: "diffs",
@@ -328,6 +345,24 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
               </div>
             )}
           </div>
+        ) : tab === "outputs" ? (
+          <div className="space-y-3">
+            {presentedFiles.length === 0 ? (
+              <div className="py-10 text-center text-[13px] text-[var(--fc-text-muted)] space-y-1">
+                <div>No presented output files yet.</div>
+                <div className="text-[12px]">
+                  Files shared via the AI <span className="fc-mono">present_files</span> tool appear here live.
+                </div>
+              </div>
+            ) : (
+              <PresentedFilesCard
+                files={presentedFiles}
+                onPreview={onPreviewPresentedFile}
+                onRemove={onRemovePresentedFile}
+                onToast={onToast}
+              />
+            )}
+          </div>
         ) : tab === "diffs" ? (
           <DiffViewer diffs={diffs} />
         ) : (
@@ -365,9 +400,9 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
               </div>
             </div>
 
-            {currentBrowseDir && !fileQuery.trim() && (
+            {!fileQuery.trim() && (currentBrowseDir || activeRootPath) && (
               <div className="text-[11px] fc-mono text-[var(--fc-text-muted)] px-1 truncate">
-                /{currentBrowseDir}
+                {currentBrowseDir ? `${activeRootPath || ""}/${currentBrowseDir}` : activeRootPath}
               </div>
             )}
 

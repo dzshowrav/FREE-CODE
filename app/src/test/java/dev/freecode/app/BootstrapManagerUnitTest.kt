@@ -189,4 +189,69 @@ class BootstrapManagerUnitTest {
             tmpRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun resolvesPrimaryHomeSdCardAndDownloadsPaths() {
+        val ext = "/storage/emulated/0"
+        assertEquals(
+            "$ext/Projects/my-app",
+            BootstrapManager.resolveExternalStorageDocId(
+                "com.android.externalstorage.documents",
+                "primary:Projects/my-app",
+                ext
+            )
+        )
+        assertEquals(
+            "$ext/Documents/notes",
+            BootstrapManager.resolveExternalStorageDocId(
+                "com.android.externalstorage.documents",
+                "home:notes",
+                ext
+            )
+        )
+        assertEquals(
+            "/storage/1234-5678/code",
+            BootstrapManager.resolveExternalStorageDocId(
+                "com.android.externalstorage.documents",
+                "1234-5678:code",
+                ext,
+                checkExists = { it == "/storage/1234-5678/code" }
+            )
+        )
+        assertEquals(
+            "$ext/Download/archive",
+            BootstrapManager.resolveExternalStorageDocId(
+                "com.android.providers.downloads.documents",
+                "raw:$ext/Download/archive",
+                ext
+            )
+        )
+    }
+
+    @Test
+    fun envGuideIncludesActiveRootStorageStatusAndRestrictedNote() {
+        val tmpRoot = Files.createTempDirectory("fc-env-test").toFile()
+        try {
+            val prefix = File(tmpRoot, "usr").apply { mkdirs() }
+            val home = File(tmpRoot, "home").apply { mkdirs() }
+            val ws = File(tmpRoot, "my-custom-root").apply { mkdirs() }
+            val envFile = BootstrapManager.ensureRuntimeEnvironmentGuide(
+                prefixDir = prefix,
+                homeDir = home,
+                workspaceDir = ws,
+                storageGranted = true,
+                storageReadable = true,
+                storageWritable = true,
+                sdCardRoots = listOf("/storage/ABCD-1234")
+            )
+            val txt = envFile.readText()
+            assertTrue(txt.contains("Active root workspace: `${ws.absolutePath}`"))
+            assertTrue(txt.contains("Storage permission: `granted` (readable=`true`, writable=`true`)"))
+            assertTrue(txt.contains("/storage/ABCD-1234"))
+            assertTrue(txt.contains("OS-restricted"))
+            assertTrue(txt.contains("token-optimizer"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
 }

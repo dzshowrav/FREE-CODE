@@ -58,6 +58,110 @@ class BootstrapManager(private val context: Context) {
     val workspaceDir = File(homeDir, "workspace")
     val storageDir = File(homeDir, "storage")
     val sharedStorageDir: File get() = Environment.getExternalStorageDirectory()
+    private val workspacePrefs by lazy {
+        context.getSharedPreferences("freecode_workspace", Context.MODE_PRIVATE)
+    }
+
+    /**
+     * Resolves the user's currently selected root workspace directory (persisted in
+     * SharedPreferences and mirrored with `~/.config/opencode/workspaces.json`).
+     * Falls back safely to default `~/workspace` if the configured folder is missing or unreadable.
+     */
+    fun getActiveWorkspaceDir(): File {
+        val rawPref = workspacePrefs.getString("active_root", null)?.trim().orEmpty()
+        if (rawPref.isNotEmpty()) {
+            val f = File(rawPref)
+            if (f.exists() && f.isDirectory && f.canRead()) return f
+        }
+        val jsonFile = File(homeDir, ".config/opencode/workspaces.json")
+        if (jsonFile.exists()) {
+            runCatching {
+                val root = org.json.JSONObject(jsonFile.readText()).optString("activeRoot", "").trim()
+                if (root.isNotEmpty()) {
+                    val f = File(root)
+                    if (f.exists() && f.isDirectory && f.canRead()) {
+                        workspacePrefs.edit().putString("active_root", f.absolutePath).apply()
+                        return f
+                    }
+                }
+            }
+        }
+        return workspaceDir.apply { mkdirs() }
+    }
+
+    fun getActiveWorkspaceName(): String {
+        val saved = workspacePrefs.getString("active_name", null)?.trim().orEmpty()
+        if (saved.isNotEmpty()) return saved
+        return getActiveWorkspaceDir().name.ifBlank { "workspace" }
+    }
+
+    fun setActiveWorkspaceDir(dir: File, name: String? = null): Boolean {
+        return runCatching {
+            val target = dir.absoluteFile
+            if (!target.exists()) target.mkdirs()
+            if (!target.isDirectory || !target.canRead()) return false
+            val label = name?.trim().takeIf { !it.isNullOrEmpty() } ?: target.name.ifBlank { "workspace" }
+            workspacePrefs.edit()
+                .putString("active_root", target.absolutePath)
+                .putString("active_name", label)
+                .putBoolean("first_run_completed", true)
+                .apply()
+            // Mirror activeRoot into ~/.config/opencode/workspaces.json without wiping user entries
+            val cfgDir = File(homeDir, ".config/opencode").apply { mkdirs() }
+            val jsonFile = File(cfgDir, "workspaces.json")
+            val doc = if (jsonFile.exists() && jsonFile.readText().isNotBlank()) {
+                runCatching { org.json.JSONObject(jsonFile.readText()) }.getOrElse { org.json.JSONObject() }
+            } else {
+                org.json.JSONObject()
+            }
+            doc.put("version", 1)
+            doc.put("activeRoot", target.absolutePath)
+            doc.put("activeName", label)
+            doc.put("firstRunCompleted", true)
+            doc.put("lastSelectedAt", System.currentTimeMillis())
+            val tmp = File(cfgDir, "workspaces.json.tmp")
+            tmp.writeText(doc.toString(2) + "\n")
+            if (!tmp.renameTo(jsonFile)) {
+                jsonFile.writeText(doc.toString(2) + "\n")
+                tmp.delete()
+            }
+            ensureRuntimeEnvironmentGuide()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun isFirstRunCompleted(): Boolean =
+        workspacePrefs.getBoolean("first_run_completed", false)
+
+    fun detectSecondaryStorageRoots(): List<String> {
+        return runCatching {
+            val storageRoot = File("/storage")
+            val entries = storageRoot.listFiles().orEmpty()
+            entries.filter { f ->
+                f.isDirectory &&
+                    f.name != "self" &&
+                    f.name != "emulated" &&
+                    f.name != "enc_emulated" &&
+                    f.canRead()
+            }.map { it.absolutePath }.sorted()
+        }.getOrDefault(emptyList())
+    }
+
+    fun probeSharedStorageAccess(): Triple<Boolean, Boolean, String?> {
+        val granted = hasAllFilesAccess()
+        val shared = sharedStorageDir
+        val readable = runCatching { shared.exists() && shared.canRead() }.getOrDefault(false)
+        if (!granted && !readable) return Triple(false, false, "All-files storage permission not granted")
+        return runCatching {
+            val probe = File(shared, ".freecode_access_probe_${System.currentTimeMillis()}")
+            probe.writeText("ok")
+            val readBack = probe.readText()
+            probe.delete()
+            Triple(readable, readBack == "ok", null)
+        }.getOrElse { err ->
+            Triple(readable, false, err.message ?: "Write probe failed")
+        }
+    }
 
     fun hasAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -77,7 +181,7 @@ class BootstrapManager(private val context: Context) {
         return runCatching {
             val shared = sharedStorageDir
             if (!storageDir.exists()) storageDir.mkdirs()
-            val links = listOf(
+            val links = mutableListOf(
                 "shared" to shared,
                 "downloads" to File(shared, Environment.DIRECTORY_DOWNLOADS),
                 "dcim" to File(shared, Environment.DIRECTORY_DCIM),
@@ -86,6 +190,9 @@ class BootstrapManager(private val context: Context) {
                 "movies" to File(shared, Environment.DIRECTORY_MOVIES),
                 "documents" to File(shared, Environment.DIRECTORY_DOCUMENTS)
             )
+            detectSecondaryStorageRoots().forEachIndexed { idx, sdPath ->
+                links.add((if (idx == 0) "sdcard" else "sdcard${idx + 1}") to File(sdPath))
+            }
             for ((name, target) in links) {
                 val linkFile = File(storageDir, name)
                 if (isSymlink(linkFile) || linkFile.exists()) {
@@ -107,8 +214,115 @@ class BootstrapManager(private val context: Context) {
         return bash.exists() && node.exists() && proot.exists() && server.exists() && wasm.exists() && launcher.exists() && runtimeMarker.exists()
     }
 
-    fun ensureRuntimeEnvironmentGuide(): File =
-        ensureRuntimeEnvironmentGuide(prefixDir, homeDir, workspaceDir)
+    fun ensureRuntimeEnvironmentGuide(): File {
+        ensurePreinstalledSkills()
+        ensureZeroTokenMemoryPlugin()
+        val (readable, writable, _) = probeSharedStorageAccess()
+        val sdCards = detectSecondaryStorageRoots()
+        return ensureRuntimeEnvironmentGuide(
+            prefixDir = prefixDir,
+            homeDir = homeDir,
+            workspaceDir = getActiveWorkspaceDir(),
+            storageGranted = hasAllFilesAccess(),
+            storageReadable = readable,
+            storageWritable = writable,
+            sdCardRoots = sdCards
+        )
+    }
+
+    /**
+     * Installs bundled permanent skills (e.g. `token-optimizer`) from APK assets into
+     * `~/.config/opencode/skills/<name>/SKILL.md` so every fresh install, repair, and upgrade
+     * keeps them active automatically (idempotent restore if deleted).
+     */
+    fun ensurePreinstalledSkills(): List<File> {
+        val installed = mutableListOf<File>()
+        val bundled = listOf("token-optimizer")
+        val skillsRoot = File(homeDir, ".config/opencode/skills").apply { mkdirs() }
+        for (skillName in bundled) {
+            runCatching {
+                val assetPath = "skills/$skillName/SKILL.md"
+                val content = context.assets.open(assetPath).bufferedReader().use { it.readText() }
+                if (content.isNotBlank()) {
+                    val destDir = File(skillsRoot, skillName).apply { mkdirs() }
+                    val destFile = File(destDir, "SKILL.md")
+                    if (!destFile.exists() || destFile.readText() != content) {
+                        destFile.writeText(content)
+                    }
+                    installed.add(destFile)
+                }
+            }
+        }
+        // Ensure ~/.config/opencode/skills is listed in opencode.json `skills.paths` without disturbing user entries
+        if (installed.isNotEmpty()) {
+            val cfgFile = File(homeDir, ".config/opencode/opencode.json")
+            runCatching {
+                val root = if (cfgFile.exists() && cfgFile.readText().isNotBlank()) {
+                    org.json.JSONObject(cfgFile.readText())
+                } else {
+                    org.json.JSONObject()
+                }
+                val rawSkills = root.opt("skills")
+                val targetPath = skillsRoot.absolutePath
+                when (rawSkills) {
+                    is org.json.JSONArray -> {
+                        val exists = (0 until rawSkills.length()).any { rawSkills.optString(it) == targetPath }
+                        if (!exists) rawSkills.put(targetPath)
+                        root.put("skills", rawSkills)
+                    }
+                    is org.json.JSONObject -> {
+                        val paths = rawSkills.optJSONArray("paths") ?: org.json.JSONArray()
+                        val exists = (0 until paths.length()).any { paths.optString(it) == targetPath }
+                        if (!exists) paths.put(targetPath)
+                        rawSkills.put("paths", paths)
+                        root.put("skills", rawSkills)
+                    }
+                    else -> {
+                        val paths = org.json.JSONArray().put(targetPath)
+                        root.put("skills", org.json.JSONObject().put("paths", paths))
+                    }
+                }
+                cfgFile.parentFile?.mkdirs()
+                cfgFile.writeText(root.toString(2) + "\n")
+            }
+        }
+        return installed
+    }
+
+    /**
+     * Copies the bundled Zero-Token Memory promise plugin (`freecode-memory-plugin.mjs`)
+     * into `~/.config/opencode/plugins/` and registers its absolute path in `opencode.json`
+     * `plugins` without disturbing user entries or editing the `opencode/` submodule.
+     */
+    fun ensureZeroTokenMemoryPlugin(): File? {
+        return runCatching {
+            val content = context.assets.open("plugins/freecode-memory-plugin.mjs")
+                .bufferedReader()
+                .use { it.readText() }
+            if (content.isBlank()) return@runCatching null
+            val pluginsDir = File(homeDir, ".config/opencode/plugins").apply { mkdirs() }
+            val destFile = File(pluginsDir, "freecode-memory-plugin.mjs")
+            if (!destFile.exists() || destFile.readText() != content) {
+                destFile.writeText(content)
+            }
+            val cfgFile = File(homeDir, ".config/opencode/opencode.json")
+            val root = if (cfgFile.exists() && cfgFile.readText().isNotBlank()) {
+                org.json.JSONObject(cfgFile.readText())
+            } else {
+                org.json.JSONObject()
+            }
+            val plugins = root.optJSONArray("plugins") ?: org.json.JSONArray()
+            val targetPath = destFile.absolutePath
+            val exists = (0 until plugins.length()).any { plugins.optString(it) == targetPath }
+            if (!exists) {
+                plugins.put(targetPath)
+                root.put("plugins", plugins)
+                cfgFile.parentFile?.mkdirs()
+                cfgFile.writeText(root.toString(2) + "\n")
+            }
+            destFile
+        }.getOrNull()
+    }
 
     fun getPackageManagerHealth(): PackageManagerHealth {
         val dataDir = File(context.applicationInfo.dataDir)
@@ -1377,7 +1591,47 @@ class BootstrapManager(private val context: Context) {
             return getPackageManagerHealth(prefixDir, dataDir, arch)
         }
 
-        fun ensureRuntimeEnvironmentGuide(prefixDir: File, homeDir: File, workspaceDir: File): File {
+        fun resolveExternalStorageDocId(
+            authority: String?,
+            docId: String,
+            extRoot: String,
+            checkExists: (String) -> Boolean = { File(it).exists() }
+        ): String? {
+            if (authority == "com.android.externalstorage.documents") {
+                val parts = docId.split(":", limit = 2)
+                val vol = parts[0]
+                val rel = parts.getOrElse(1) { "" }
+                if (vol.equals("primary", ignoreCase = true)) {
+                    return if (rel.isEmpty()) extRoot else "$extRoot/$rel"
+                }
+                if (vol.equals("home", ignoreCase = true)) {
+                    val docsRoot = File(extRoot, "Documents").path
+                    return if (rel.isEmpty()) docsRoot else "$docsRoot/$rel"
+                }
+                // Secondary removable SD card / USB volume (e.g., "1234-5678:Projects/app")
+                if (vol.isNotBlank() && !vol.contains("/") && !vol.contains("..")) {
+                    val candidate = if (rel.isEmpty()) "/storage/$vol" else "/storage/$vol/$rel"
+                    if (checkExists(candidate)) return candidate
+                }
+            } else if (authority == "com.android.providers.downloads.documents") {
+                if (docId.startsWith("raw:")) return docId.removePrefix("raw:")
+                if (docId.startsWith("msf:")) {
+                    val dlDir = "$extRoot/Download"
+                    if (checkExists(dlDir)) return dlDir
+                }
+            }
+            return null
+        }
+
+        fun ensureRuntimeEnvironmentGuide(
+            prefixDir: File,
+            homeDir: File,
+            workspaceDir: File,
+            storageGranted: Boolean = false,
+            storageReadable: Boolean = false,
+            storageWritable: Boolean = false,
+            sdCardRoots: List<String> = emptyList()
+        ): File {
             val cfgDir = File(homeDir, ".config/opencode").apply { mkdirs() }
             val envFile = File(cfgDir, "FREECODE_ENV.md")
             val available = listOf(
@@ -1401,11 +1655,13 @@ class BootstrapManager(private val context: Context) {
                 |You are running inside **FREE-CODE** (`dev.freecode.app`) on Android (non-rooted Linux sandbox).
                 |When asked what app, harness, or environment you are running in, always answer **FREE-CODE** (never call yourself OpenCode).
                 |
-                |## Paths
+                |## Paths & Storage Access
                 |- Prefix (`${'$'}PREFIX`): `${prefixDir.absolutePath}`
                 |- Home (`${'$'}HOME`): `${homeDir.absolutePath}`
-                |- Default workspace: `${workspaceDir.absolutePath}`
+                |- Active root workspace: `${workspaceDir.absolutePath}`
                 |- Shared device storage: `/storage/emulated/0` (also symlinked at `${homeDir.absolutePath}/storage`)
+                |- Storage permission: `${if (storageGranted) "granted" else "not granted"}` (readable=`$storageReadable`, writable=`$storageWritable`)
+                |${if (sdCardRoots.isNotEmpty()) "- Removable storage roots: ${sdCardRoots.joinToString(", ") { "`$it`" }}\n" else ""}- OS-restricted (non-root Android FUSE/SELinux): `/data/data/<other-app>`, Android 11+ `/storage/emulated/0/Android/data/<other-app>`, and `Android/obb/<other-app>`. Do not waste turns retrying `EACCES` there.
                 |- Shell wrapper: `${prefixDir.absolutePath}/bin/freecode-shell` (avoid `bash -l`)
                 |- Package manager: `pkg` / `freecode-pkg` (`update`, `install`, `remove`, `search`, `list-installed`) — safely relocates Termux `.deb` packages into `${'$'}PREFIX` with symlink/shebang rewrite & `dpkg` DB tracking.
                 |
@@ -1417,9 +1673,14 @@ class BootstrapManager(private val context: Context) {
                 |- Do **not** assume Docker, systemd, or native X11/Wayland GUI apps work locally. Use remote servers or GitHub Actions CI for heavy builds (Gradle/APK/Docker).
                 |- Never hardcode `/data/data/com.termux/...` paths — always use `${'$'}PREFIX` (`${prefixDir.absolutePath}`) and `${'$'}HOME` (`${homeDir.absolutePath}`).
                 |
+                |## Cross-Session Memory
+                |- Check `memory_list` before assuming past project facts; save durable decisions/fixes with `memory_write` / `memory_append`.
+                |
+                |## Token Discipline (Permanent)
+                |- Always apply the pre-installed `token-optimizer` skill (`${homeDir.absolutePath}/.config/opencode/skills/token-optimizer/SKILL.md`) on every coding task: map/search before reading, read line ranges, patch instead of rewrite, run narrow tests first, and never sacrifice correctness, security, or completeness.
+                |
                 |## Rich Diagrams & Interactive UI
-                |- Use ` ```mermaid ` fences for flowcharts, sequence, class, state, or ER diagrams (rendered inline with Source/Diagram toggle).
-                |- Use ` ```freecode-ui ` fences with declarative XML tags (`Card`, `Stack`, `Grid`, `RadioCards`, `CheckboxGroup`, `Slider`, `Toggle`, `Select`, `Input`, `Button`, `Table`, `BarChart`, `LineChart`, `FolderTree`, `ArchFlow`, `GeoCard`, `Tabs`, `Callout`) for interactive pickers or calculators.
+                |- Before writing ` ```mermaid ` or ` ```freecode-ui ` blocks, call `ui_guide({ topic: "mermaid" | "freecode-ui" })` for exact syntax & tags (kept on-demand to save tokens on coding turns).
                 |""".trimMargin() + "\n"
             envFile.writeText(content)
 

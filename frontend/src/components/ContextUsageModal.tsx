@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertCircle, Gauge, Layers, Loader2, Minimize2, RefreshCw, Sparkles } from "lucide-react";
 import type { ContextUsageInfo, TokenUsageInfo, UsageLimitsInfo } from "../types/opencode";
+import { opencodeClient } from "../api/opencodeClient";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 
@@ -45,12 +46,43 @@ export const ContextUsageModal: React.FC<ContextUsageModalProps> = ({
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 768 : true,
   );
+  const [deferredInfo, setDeferredInfo] = useState<{
+    indexedToolCount: number;
+    savedTokensEst: number;
+    loadedCount: number;
+  } | null>(null);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const load = () => {
+      void opencodeClient
+        .getToolSearchStatus()
+        .then((res) => {
+          if (active && res) {
+            setDeferredInfo({
+              indexedToolCount: res.indexedToolCount ?? 0,
+              savedTokensEst: res.savedTokensEst ?? 0,
+              loadedCount: res.loadedTools?.length ?? 0,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    load();
+    const onEv = () => load();
+    window.addEventListener("freecode.tool_search.updated", onEv);
+    return () => {
+      active = false;
+      window.removeEventListener("freecode.tool_search.updated", onEv);
+    };
+  }, [open]);
 
   const measured = contextUsage?.window.measured ?? sessionTokens.input + sessionTokens.cache.read;
   const limit = contextUsage?.window.limit ?? contextLimit;
@@ -131,6 +163,18 @@ export const ContextUsageModal: React.FC<ContextUsageModalProps> = ({
       </div>
 
       {/* Cumulative Session Tokens */}
+      {deferredInfo && (deferredInfo.indexedToolCount > 0 || deferredInfo.savedTokensEst > 0) && (
+        <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12px]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fc-accent)]">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            Deferred MCP Savings
+          </span>
+          <span className="fc-mono text-[11.5px] font-semibold text-[var(--fc-text-primary)]">
+            ~{formatTokenCount(deferredInfo.savedTokensEst)} saved/turn ({deferredInfo.indexedToolCount} deferred · {deferredInfo.loadedCount} loaded)
+          </span>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
         {[
           { label: "Input", value: formatTokenCount(sessionTokens.input) },

@@ -9,6 +9,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { start } from "../../opencode/packages/server/src/process"
 import { findFreePort, startExtensionGateway } from "./freecode-extensions"
+import { getActiveRootDir } from "./freecode-workspaces"
 
 declare const __OPENCODE_PKG_VERSION__: string | undefined
 
@@ -65,6 +66,15 @@ const password =
   randomBytes(24).toString("base64url")
 
 const main = Effect.gen(function* () {
+  // Start OpenCode core directly inside the user's persisted active root workspace
+  try {
+    const initialRoot = getActiveRootDir(process.cwd())
+    if (initialRoot && existsSync(initialRoot)) {
+      process.chdir(initialRoot)
+    }
+  } catch {
+    // Non-fatal fallback to inherited cwd
+  }
   const global = yield* Global.Service
   const opencodeVersion = resolveOpencodeVersion()
   const dbPath = join(global.data, "opencode.db")
