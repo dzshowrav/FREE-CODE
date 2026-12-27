@@ -330,7 +330,7 @@ export class OpencodeApiClient {
       const parsed = JSON.parse(toolsPart.text) as Array<Record<string, unknown>>;
       if (!Array.isArray(parsed)) return [];
       return parsed
-        .map((t) => {
+        .map((t): { name: string; description?: string; parameters?: unknown } | null => {
           const fn = typeof t.function === "object" && t.function !== null ? (t.function as Record<string, unknown>) : t;
           const name = typeof fn.name === "string" ? fn.name : typeof t.name === "string" ? t.name : "";
           const description =
@@ -2910,7 +2910,15 @@ export class OpencodeApiClient {
         { method: "POST", body: JSON.stringify(input) },
         true,
       );
-      const out = res.data ?? { ok: Boolean(res.ok), error: res.error, installHint: res.installHint };
+      const out: {
+        ok: boolean;
+        jobId?: string;
+        repoName?: string;
+        targetDir?: string;
+        state?: WorkspaceState;
+        error?: string;
+        installHint?: string;
+      } = res.data ?? { ok: Boolean(res.ok), error: res.error, installHint: res.installHint };
       if (out.state?.activeRoot) this.setWorkspaceDir(out.state.activeRoot);
       return out;
     } catch (err) {

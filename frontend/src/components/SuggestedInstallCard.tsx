@@ -68,7 +68,6 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
     try {
       await opencodeClient.installMarketplaceItem({
         id: suggestion.id,
-        name: suggestion.name,
         kind: suggestion.kind,
         url: suggestion.url,
         installCommand: suggestion.installCommand,

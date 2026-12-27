@@ -501,7 +501,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
             <SegmentedControl
               ariaLabel="MCP transport"
               value={mcpMode}
-              onChange={setMcpMode}
+              onChange={(v) => setMcpMode(v as typeof mcpMode)}
               options={[
                 { value: "local", label: "Local stdio (npx / node)" },
                 { value: "remote", label: "Remote URL (HTTP / SSE)" },

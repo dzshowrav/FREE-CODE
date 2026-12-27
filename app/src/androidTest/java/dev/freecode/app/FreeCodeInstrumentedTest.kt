@@ -262,9 +262,23 @@ class FreeCodeInstrumentedTest {
                   var logs = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getRecentLogs()).slice(-12) : [];
                   var prompt = document.querySelector('textarea[aria-label="Message prompt"]');
                   var bodyTxt = document.body.innerText || '';
+                  // next8.md: fresh installs open WorkspaceWelcomeScreen after splash — enter the default workspace card
+                  var enteredWelcome = false;
+                  if (boot.ready && !prompt && bodyTxt.indexOf('Open Folder') !== -1 && bodyTxt.indexOf('Workspaces') !== -1) {
+                    var btns = Array.prototype.slice.call(document.querySelectorAll('button'));
+                    var wsBtn = btns.find(function(b) {
+                      var t = (b.innerText || '').trim();
+                      return t.indexOf('workspace') !== -1 && t.indexOf('Open Folder') === -1 && t.indexOf('Clone Repository') === -1;
+                    });
+                    if (wsBtn) {
+                      wsBtn.click();
+                      enteredWelcome = true;
+                    }
+                  }
                   var connected = bodyTxt.indexOf('Connected') !== -1;
                   return JSON.stringify({
                     ok: Boolean(boot.ready && prompt && connected),
+                    enteredWelcome: enteredWelcome,
                     step: boot.step,
                     msg: boot.message,
                     err: boot.error,

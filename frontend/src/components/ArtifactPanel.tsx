@@ -175,7 +175,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
           <SegmentedControl
             ariaLabel="Artifact panel view"
             value={tab}
-            onChange={setTab}
+            onChange={(v) => setTab(v as typeof tab)}
             options={[
               {
                 value: "artifacts",

@@ -889,7 +889,7 @@ export const StudioMediaModal: React.FC<StudioMediaModalProps> = ({
   }
 
   return (
-    <Modal open={open} title="Studio, Blobs & Voice" onClose={onClose} maxWidth="max-w-3xl">
+    <Modal open={open} title="Studio, Blobs & Voice" onClose={onClose} maxWidthClass="max-w-3xl">
       <div className="h-[72vh] min-h-0">{content}</div>
     </Modal>
   );

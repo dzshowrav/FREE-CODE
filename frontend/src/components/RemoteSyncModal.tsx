@@ -702,7 +702,7 @@ export const RemoteSyncModal: React.FC<RemoteSyncModalProps> = ({
   }
 
   return (
-    <Modal open={open} title="Remote, Pairing & Sync" onClose={onClose} maxWidth="max-w-3xl">
+    <Modal open={open} title="Remote, Pairing & Sync" onClose={onClose} maxWidthClass="max-w-3xl">
       <div className="h-[72vh] min-h-0">{content}</div>
     </Modal>
   );

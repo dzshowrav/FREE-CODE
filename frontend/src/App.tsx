@@ -5,6 +5,7 @@ import {
   Layers,
   Menu,
   PanelLeftOpen,
+  RefreshCw,
   Settings as SettingsIcon,
 } from "lucide-react";
 import { opencodeClient } from "./api/opencodeClient";
@@ -694,7 +695,7 @@ export const App: React.FC = () => {
 
             const sig = JSON.stringify(cfg);
             const alreadyConnected = existingServers.some(
-              (s) => s.name === name && s.status === "connected",
+              (s) => s.name === name && s.status?.status === "connected",
             );
             if (!manualToast && importedMcpSignaturesRef.current.get(name) === sig && alreadyConnected) {
               continue;
@@ -2976,7 +2977,7 @@ export const App: React.FC = () => {
               const abs = entry.path.startsWith("/")
                 ? entry.path
                 : `${opencodeClient.getWorkspaceDir()}/${entry.path}`;
-              const built = nativeBridge.buildAttachmentForPath(abs);
+              const built = nativeBridge.resolveLocalPathAttachment(abs);
               if (built.ok && built.attachment) {
                 setAttachments((prev) => [...prev, built.attachment!]);
                 pushToast(`Attached ${built.attachment.name}`, "success");

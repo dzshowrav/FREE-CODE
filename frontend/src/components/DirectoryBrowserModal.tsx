@@ -46,7 +46,7 @@ export const DirectoryBrowserModal: React.FC<DirectoryBrowserModalProps> = ({
       setParentPath(nativeRes.parent && nativeRes.parent !== nativeRes.path ? nativeRes.parent : null);
       setDirs(
         (nativeRes.entries || [])
-          .filter((e) => e.isDirectory)
+          .filter((e) => e.kind === "directory")
           .map((e) => ({ name: e.name, path: e.path })),
       );
       setQuickRoots([

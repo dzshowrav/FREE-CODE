@@ -155,7 +155,7 @@ export const MemoryManagerPanel: React.FC = () => {
       } else {
         setStatusMsg(
           decision === "approve"
-            ? res.savedSkillPath
+            ? "savedSkillPath" in res && res.savedSkillPath
               ? `Approved proposal #${id} (saved skill)`
               : `Approved proposal #${id}`
             : `Rejected proposal #${id}`,
