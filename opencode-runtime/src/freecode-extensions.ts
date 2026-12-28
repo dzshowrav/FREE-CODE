@@ -326,6 +326,28 @@ export async function ensureCoreTables(dbPath: string): Promise<void> {
   }
 }
 
+function ensureDefaultPermissionsRegistered(opts: ExtensionServerOptions): void {
+  try {
+    const { path: cfgPath, data } = readGlobalConfig()
+    const fc =
+      typeof data.freecode === "object" && data.freecode !== null
+        ? (data.freecode as Record<string, unknown>)
+        : {}
+    const mode: "full" | "ask" | "readonly" =
+      fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
+    if (Array.isArray(data.permissions) && data.permissions.length > 0) return
+    const rules = buildPermissionRulesForMode(mode)
+    writeGlobalConfig(cfgPath, {
+      ...data,
+      freecode: { ...fc, permissionMode: mode },
+      permissions: rules,
+    })
+    void triggerUpstreamReload(opts).catch(() => {})
+  } catch {
+    // Non-fatal: permission-mode endpoint can still seed on first read
+  }
+}
+
 function ensureCoreMcpRegistered(opts: ExtensionServerOptions): void {
   try {
     const { path: cfgPath, data } = readGlobalConfig()
@@ -2807,7 +2829,12 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           : {}
         if (method === "GET") {
           const mode = fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
-          return sendJson(res, 200, { data: { mode, rules: buildPermissionRulesForMode(mode) } })
+          const rules = buildPermissionRulesForMode(mode)
+          if (!Array.isArray(data.permissions) || data.permissions.length === 0) {
+            writeGlobalConfig(cfgPath, { ...data, freecode: { ...fc, permissionMode: mode }, permissions: rules })
+            await triggerUpstreamReload(opts).catch(() => {})
+          }
+          return sendJson(res, 200, { data: { mode, rules } })
         }
         const body = await readJsonBody(req)
         const mode = body.mode === "full" || body.mode === "readonly" ? body.mode : "ask"
@@ -3281,6 +3308,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       .then(() => maybeRunDailyMemoryBackup())
       .catch(() => {})
     ensureCoreMcpRegistered(opts)
+    ensureDefaultPermissionsRegistered(opts)
     console.log(`server listening on http://${opts.hostname}:${opts.publicPort}`)
   })
 
