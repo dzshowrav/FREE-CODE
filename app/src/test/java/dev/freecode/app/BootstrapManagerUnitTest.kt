@@ -289,7 +289,7 @@ class BootstrapManagerUnitTest {
             realPrefix = realPrefix,
             realHome = realHome,
             sdCards = listOf("/storage/1234-5678", "/storage/missing-sd"),
-            pathExists = { it in setOf("/dev", "/proc", "/system", "/storage/emulated/0", "/storage/1234-5678") }
+            pathExists = { it in setOf("/dev", "/proc", "/system", "/linkerconfig", "/data/misc/apexdata", "/storage/emulated/0", "/storage/1234-5678") }
         )
         assertTrue(binds.contains("$realPrefix:${BootstrapManager.TERMUX_VIRTUAL_PREFIX}"))
         assertTrue(binds.contains("$realHome:${BootstrapManager.TERMUX_VIRTUAL_HOME}"))
@@ -297,6 +297,9 @@ class BootstrapManagerUnitTest {
         assertTrue(binds.contains("/storage/1234-5678:/storage/1234-5678"))
         assertFalse(binds.contains("/storage/missing-sd:/storage/missing-sd"))
         assertFalse(binds.contains("/vendor:/vendor"))
+        // SELinux-restricted Android 12+ dirs must never be bound unconditionally
+        assertFalse(binds.contains("/linkerconfig:/linkerconfig"))
+        assertFalse(binds.contains("/data/misc/apexdata:/data/misc/apexdata"))
     }
 
     @Test
@@ -311,11 +314,18 @@ class BootstrapManagerUnitTest {
             val script = vterm.readText()
             assertTrue(script.contains("FREECODE_IN_PROOT"))
             assertTrue(script.contains("PROOT_TMP_DIR"))
+            assertTrue(script.contains("PROOT_LOADER"))
+            assertTrue(script.contains("PROOT_LOADER_32"))
+            assertTrue(script.contains("libexec/proot/loader"))
+            assertTrue(script.contains("ENV_BIN="))
+            assertTrue(script.contains("VIRT_PREFIX/bin/env"))
             assertTrue(script.contains("FREECODE_PROOT_NO_SECCOMP"))
             assertTrue(script.contains("FREECODE_ANDROID_BRIDGE"))
             assertTrue(script.contains("FREECODE_ACTIVE_ROOT"))
             assertTrue(script.contains(BootstrapManager.TERMUX_VIRTUAL_PREFIX))
             assertTrue(script.contains(BootstrapManager.TERMUX_VIRTUAL_HOME))
+            assertFalse(script.contains("/linkerconfig"))
+            assertFalse(script.contains("/data/misc/apexdata"))
             assertTrue(File(prefix, "etc/freecode-vterm.bashrc").exists())
         } finally {
             tmpRoot.deleteRecursively()

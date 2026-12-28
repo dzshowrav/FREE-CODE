@@ -942,29 +942,47 @@ class BootstrapManager(private val context: Context) {
         )
         Os.chmod(launcher.absolutePath, 493) // 0755
 
+        val fcExecBindBlock = formatProotBindBlock(
+            buildProotBindArgs(
+                prefixDir.absolutePath,
+                homeDir.absolutePath,
+                detectSecondaryStorageRoots()
+            )
+        )
+        val fcExecEnvSnippet = buildProotEnvShellSnippet(
+            realPrefixExpr = "\$REAL_PREFIX",
+            tmpDirPath = "${prefixDir.absolutePath}/tmp"
+        )
+        ensureProotLoaderExecutable(prefixDir)
+
         val execWrapper = File(binDir, "fc-exec")
         execWrapper.writeText(
             """
             |#!${prefixDir.absolutePath}/bin/sh
-            |export PREFIX="${prefixDir.absolutePath}"
-            |export HOME="${homeDir.absolutePath}"
-            |export TMPDIR="${prefixDir.absolutePath}/tmp"
-            |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
-            |export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
-            |export OPENSSL_MODULES="${prefixDir.absolutePath}/lib/ossl-modules"
-            |export OPENSSL_ENGINES="${prefixDir.absolutePath}/lib/engines-3"
-            |if [ -f "${prefixDir.absolutePath}/etc/tls/openssl.cnf" ]; then
-            |  export OPENSSL_CONF="${prefixDir.absolutePath}/etc/tls/openssl.cnf"
+            |REAL_PREFIX="${prefixDir.absolutePath}"
+            |REAL_HOME="${homeDir.absolutePath}"
+            |export PREFIX="${'$'}REAL_PREFIX"
+            |export HOME="${'$'}REAL_HOME"
+            |export TMPDIR="${'$'}REAL_PREFIX/tmp"
+            |export LD_LIBRARY_PATH="${'$'}REAL_PREFIX/lib"
+            |export PATH="${'$'}REAL_PREFIX/bin:/system/bin:/system/xbin"
+            |export OPENSSL_MODULES="${'$'}REAL_PREFIX/lib/ossl-modules"
+            |export OPENSSL_ENGINES="${'$'}REAL_PREFIX/lib/engines-3"
+            |if [ -f "${'$'}REAL_PREFIX/etc/tls/openssl.cnf" ]; then
+            |  export OPENSSL_CONF="${'$'}REAL_PREFIX/etc/tls/openssl.cnf"
             |else
             |  export OPENSSL_CONF="/dev/null"
             |fi
-            |if [ -f "${prefixDir.absolutePath}/etc/tls/cert.pem" ]; then
-            |  export SSL_CERT_FILE="${prefixDir.absolutePath}/etc/tls/cert.pem"
-            |  export NODE_EXTRA_CA_CERTS="${prefixDir.absolutePath}/etc/tls/cert.pem"
-            |  export CURL_CA_BUNDLE="${prefixDir.absolutePath}/etc/tls/cert.pem"
+            |if [ -f "${'$'}REAL_PREFIX/etc/tls/cert.pem" ]; then
+            |  export SSL_CERT_FILE="${'$'}REAL_PREFIX/etc/tls/cert.pem"
+            |  export NODE_EXTRA_CA_CERTS="${'$'}REAL_PREFIX/etc/tls/cert.pem"
+            |  export CURL_CA_BUNDLE="${'$'}REAL_PREFIX/etc/tls/cert.pem"
             |fi
-            |if [ -x "${prefixDir.absolutePath}/bin/proot" ]; then
-            |  exec "${prefixDir.absolutePath}/bin/proot" -b "${prefixDir.absolutePath}:/data/data/com.termux/files/usr" -b "${homeDir.absolutePath}:/data/data/com.termux/files/home" "$@"
+            |if [ -x "${'$'}REAL_PREFIX/bin/proot" ]; then
+            |$fcExecEnvSnippet
+            |  exec "${'$'}REAL_PREFIX/bin/proot" \
+            |$fcExecBindBlock \
+            |    "$@"
             |fi
             |exec "$@"
             """.trimMargin() + "\n"
@@ -2152,6 +2170,8 @@ class BootstrapManager(private val context: Context) {
             return restored
         }
 
+        // Excludes SELinux-restricted Android 12+ paths (/linkerconfig, /data/misc/apexdata)
+        // that trigger `proot warning: can't sanitize binding ...: Permission denied`.
         private val PROOT_SYSTEM_BINDS = listOf(
             "/dev",
             "/proc",
@@ -2159,15 +2179,73 @@ class BootstrapManager(private val context: Context) {
             "/system",
             "/vendor",
             "/apex",
-            "/linkerconfig",
             "/odm",
             "/product",
             "/system_ext",
             "/property_contexts",
-            "/data/misc/apexdata",
             "/storage/emulated/0",
             "/sdcard"
         )
+
+        private fun isProotBindAccessible(path: String): Boolean {
+            return try {
+                val f = File(path)
+                f.exists() && f.canRead()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /**
+         * Ensures Termux `proot` unbundled loader binaries (`loader`, `loader32`) remain
+         * executable (`0755`) inside FREE-CODE's private prefix so `PROOT_LOADER` works
+         * without touching `/data/data/com.termux`.
+         */
+        fun ensureProotLoaderExecutable(prefixDir: File) {
+            val loaderDir = File(prefixDir, "libexec/proot")
+            for (name in listOf("loader", "loader32")) {
+                val loaderFile = File(loaderDir, name)
+                if (loaderFile.exists() && loaderFile.isFile) {
+                    runCatching { loaderFile.setExecutable(true, false) }
+                    runCatching { Os.chmod(loaderFile.absolutePath, 493) } // 0755
+                }
+            }
+        }
+
+        /**
+         * Shared shell snippet exporting `PROOT_TMP_DIR`, `PROOT_LOADER`, `PROOT_LOADER_32`,
+         * optional `PROOT_NO_SECCOMP`, and `LD_LIBRARY_PATH` while unsetting `LD_PRELOAD`.
+         */
+        fun buildProotEnvShellSnippet(
+            realPrefixExpr: String,
+            tmpDirPath: String
+        ): String {
+            return listOf(
+                "mkdir -p \"$tmpDirPath\" 2>/dev/null || true",
+                "export PROOT_TMP_DIR=\"$tmpDirPath\"",
+                "export LD_LIBRARY_PATH=\"$realPrefixExpr/lib\"",
+                "if [ -x \"$realPrefixExpr/libexec/proot/loader\" ]; then",
+                "  export PROOT_LOADER=\"$realPrefixExpr/libexec/proot/loader\"",
+                "fi",
+                "if [ -x \"$realPrefixExpr/libexec/proot/loader32\" ]; then",
+                "  export PROOT_LOADER_32=\"$realPrefixExpr/libexec/proot/loader32\"",
+                "fi",
+                "if [ \"\${FREECODE_PROOT_NO_SECCOMP:-0}\" = \"1\" ]; then",
+                "  export PROOT_NO_SECCOMP=1",
+                "fi",
+                "unset LD_PRELOAD"
+            ).joinToString("\n")
+        }
+
+        /**
+         * Formats `proot -b` argument pairs into shell-quoted continuation lines.
+         */
+        fun formatProotBindBlock(bindArgs: List<String>): String {
+            return bindArgs.chunked(2).joinToString(" \\\n") { pair ->
+                val spec = pair[1].replace("'", "'\\''")
+                "  -b '$spec'"
+            }
+        }
 
         /**
          * Pure path mapper from FREE-CODE host paths to the virtual Termux namespace inside `proot`.
@@ -2188,15 +2266,15 @@ class BootstrapManager(private val context: Context) {
         }
 
         /**
-         * Builds existence-checked `proot -b` bind-mount arguments mapping FREE-CODE's private
-         * prefix & home to `/data/data/com.termux/files/{usr,home}` solely inside the `proot`
-         * ptrace namespace — zero conflict with any real Termux app on the same device.
+         * Builds existence- and readability-checked `proot -b` bind-mount arguments mapping
+         * FREE-CODE's private prefix & home to `/data/data/com.termux/files/{usr,home}` solely
+         * inside the `proot` ptrace namespace — zero conflict with any real Termux app.
          */
         fun buildProotBindArgs(
             realPrefix: String,
             realHome: String,
             sdCards: List<String> = emptyList(),
-            pathExists: (String) -> Boolean = { File(it).exists() }
+            pathExists: (String) -> Boolean = { isProotBindAccessible(it) }
         ): List<String> {
             val args = mutableListOf<String>()
             val seen = mutableSetOf<String>()
@@ -2854,12 +2932,16 @@ class BootstrapManager(private val context: Context) {
                 """.trimMargin() + "\n"
             )
 
+            // Ensure Termux unbundled proot loader binaries are executable inside our prefix
+            ensureProotLoaderExecutable(prefixDir)
+
             // Build shell-quoted static bind args computed cleanly at generation time
             val bindArgs = buildProotBindArgs(realPrefix, realHome, sdCards)
-            val bindBlock = bindArgs.chunked(2).joinToString(" \\\n") { pair ->
-                val spec = pair[1].replace("'", "'\\''")
-                "  -b '$spec'"
-            }
+            val bindBlock = formatProotBindBlock(bindArgs)
+            val prootEnvSnippet = buildProotEnvShellSnippet(
+                realPrefixExpr = "\$REAL_PREFIX",
+                tmpDirPath = tmpDir.absolutePath
+            )
 
             vterm.writeText(
                 """
@@ -2910,12 +2992,12 @@ class BootstrapManager(private val context: Context) {
                 |  *) INNER_PWD="${'$'}HOST_PWD" ;;
                 |esac
                 |
-                |export PROOT_TMP_DIR="${tmpDir.absolutePath}"
-                |export LD_LIBRARY_PATH="${'$'}REAL_PREFIX/lib"
-                |if [ "${'$'}{FREECODE_PROOT_NO_SECCOMP:-0}" = "1" ]; then
-                |  export PROOT_NO_SECCOMP=1
+                |$prootEnvSnippet
+                |
+                |ENV_BIN="/system/bin/env"
+                |if [ -x "${'$'}REAL_PREFIX/bin/env" ]; then
+                |  ENV_BIN="${'$'}VIRT_PREFIX/bin/env"
                 |fi
-                |unset LD_PRELOAD
                 |
                 |INNER_BASH_ARGS="--noprofile --rcfile $innerRc -i"
                 |if [ "${'$'}HAS_C" -eq 1 ]; then
@@ -2925,7 +3007,7 @@ class BootstrapManager(private val context: Context) {
                 |exec "${'$'}REAL_PREFIX/bin/proot" \
                 |$bindBlock \
                 |  -w "${'$'}INNER_PWD" \
-                |  /system/bin/env \
+                |  "${'$'}ENV_BIN" \
                 |    FREECODE_IN_PROOT=1 \
                 |    PREFIX="${'$'}VIRT_PREFIX" \
                 |    HOME="${'$'}VIRT_HOME" \
