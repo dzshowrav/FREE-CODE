@@ -16,6 +16,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "FreeCodeNerdMono";
+  src: url("../assets/fonts/freecode_nerd_mono.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* DZ EMBER — BOLD ORANGE LIGHT (DEFAULT / DAY MODE) */
 :root,
 [data-theme="light"] {

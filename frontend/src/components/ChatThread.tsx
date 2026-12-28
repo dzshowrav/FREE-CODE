@@ -59,6 +59,7 @@ interface ChatThreadProps {
   webSearchEnabled?: boolean;
   onToggleWebSearch?: () => void;
   onCycleAgent: () => void;
+  onSelectAgent?: (agentId: string) => void;
   contextUsed: number;
   contextLimit: number;
   sessionTokens: TokenUsageInfo;
@@ -133,6 +134,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   webSearchEnabled = false,
   onToggleWebSearch,
   onCycleAgent,
+  onSelectAgent,
   contextUsed,
   contextLimit,
   sessionCost,
@@ -205,6 +207,44 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [isUserScrolling, setIsUserScrolling] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [chipMenu, setChipMenu] = useState<{
+    kind: "agent" | "effort";
+    bottom: number;
+    left: number;
+  } | null>(null);
+
+  const selectableAgents = useMemo(() => {
+    const primary = agents.filter((a) => !a.hidden && (a.mode === "primary" || a.mode === "all"));
+    return primary.length > 0 ? primary : agents.filter((a) => !a.hidden);
+  }, [agents]);
+
+  const openChipMenu = (kind: "agent" | "effort", targetEl: HTMLElement) => {
+    setChipMenu((prev) => {
+      if (prev?.kind === kind) return null;
+      const rect = targetEl.getBoundingClientRect();
+      const vw = typeof window !== "undefined" ? window.innerWidth : 390;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      return {
+        kind,
+        bottom: Math.max(12, vh - rect.top + 6),
+        left: Math.max(8, Math.min(vw - 208, rect.left)),
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (!chipMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setChipMenu(null);
+    };
+    const onResize = () => setChipMenu(null);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [chipMenu]);
 
   const checkAtBottom = (el: HTMLDivElement) =>
     el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -1127,9 +1167,21 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
                   <button
                     type="button"
-                    onClick={onCycleAgent}
+                    onClick={(e) => {
+                      if (selectableAgents.length === 0 && !onSelectAgent) {
+                        onCycleAgent();
+                        return;
+                      }
+                      openChipMenu("agent", e.currentTarget);
+                    }}
                     aria-label="Switch active agent"
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                    aria-haspopup="menu"
+                    aria-expanded={chipMenu?.kind === "agent"}
+                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border text-[var(--fc-text-secondary)] shrink-0 ${
+                      chipMenu?.kind === "agent"
+                        ? "border-[var(--fc-accent)] text-[var(--fc-text-primary)]"
+                        : "border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50"
+                    }`}
                   >
                     <Bot className="w-3 h-3 text-[var(--fc-accent)]" />
                     <span className="font-medium text-[var(--fc-text-primary)]">{activeAgentId}</span>
@@ -1138,16 +1190,15 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   {availableVariants.length > 0 && (
                     <button
                       type="button"
-                      aria-label="Cycle reasoning effort variant"
-                      onClick={() => {
-                        const idx = activeVariant ? availableVariants.indexOf(activeVariant) : -1;
-                        const next =
-                          idx + 1 < availableVariants.length
-                            ? availableVariants[idx + 1]
-                            : undefined;
-                        onSelectVariant(next);
-                      }}
-                      className="fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] shrink-0"
+                      aria-label="Select reasoning effort variant"
+                      aria-haspopup="menu"
+                      aria-expanded={chipMenu?.kind === "effort"}
+                      onClick={(e) => openChipMenu("effort", e.currentTarget)}
+                      className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border text-[var(--fc-text-primary)] shrink-0 ${
+                        chipMenu?.kind === "effort"
+                          ? "border-[var(--fc-accent)]"
+                          : "border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50"
+                      }`}
                     >
                       {activeVariant ? `effort: ${activeVariant}` : "effort: auto"}
                     </button>
@@ -1228,6 +1279,111 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 onClickRadial={() => onOpenTerminal?.()}
                 onOpenEnvironment={onOpenEnvironment}
               />
+            )}
+
+            {/* Viewport-safe fixed popover for Agent & Reasoning Effort pills (never clipped by overflow-x-auto) */}
+            {chipMenu && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setChipMenu(null)}
+                  aria-hidden="true"
+                />
+                <div
+                  role="menu"
+                  aria-label={chipMenu.kind === "agent" ? "Select agent" : "Select reasoning effort"}
+                  style={{ bottom: `${chipMenu.bottom}px`, left: `${chipMenu.left}px` }}
+                  className="fixed z-50 min-w-[172px] max-w-[230px] max-h-[220px] overflow-y-auto fc-scroll rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] shadow-xl p-1 space-y-0.5"
+                >
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
+                    {chipMenu.kind === "agent" ? "Agent" : "Reasoning effort"}
+                  </div>
+                  {chipMenu.kind === "agent" ? (
+                    selectableAgents.length === 0 ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setChipMenu(null);
+                          onOpenHub();
+                        }}
+                        className="fc-focus-ring w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] text-left"
+                      >
+                        <span>Manage agents...</span>
+                      </button>
+                    ) : (
+                      selectableAgents.map((agent) => {
+                        const isCurrent = agent.id === activeAgentId;
+                        return (
+                          <button
+                            key={agent.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isCurrent}
+                            onClick={() => {
+                              setChipMenu(null);
+                              if (onSelectAgent) onSelectAgent(agent.id);
+                              else onCycleAgent();
+                            }}
+                            className={`fc-focus-ring w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] text-left transition-colors ${
+                              isCurrent
+                                ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] font-semibold"
+                                : "text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate flex items-center gap-1.5">
+                                <Bot className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{agent.id}</span>
+                              </div>
+                              {agent.description && (
+                                <div className="text-[10px] font-normal text-[var(--fc-text-muted)] truncate">
+                                  {agent.description}
+                                </div>
+                              )}
+                            </div>
+                            {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )
+                  ) : (
+                    [
+                      { value: undefined as string | undefined, label: "auto", hint: "Model default" },
+                      ...availableVariants.map((v) => ({ value: v, label: v, hint: undefined })),
+                    ].map((opt) => {
+                      const isCurrent = (activeVariant ?? undefined) === opt.value;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isCurrent}
+                          onClick={() => {
+                            setChipMenu(null);
+                            onSelectVariant(opt.value);
+                          }}
+                          className={`fc-focus-ring w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] text-left transition-colors ${
+                            isCurrent
+                              ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] font-semibold"
+                              : "text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate">{opt.label}</div>
+                            {opt.hint && (
+                              <div className="text-[10px] font-normal text-[var(--fc-text-muted)]">
+                                {opt.hint}
+                              </div>
+                            )}
+                          </div>
+                          {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
             )}
           </div>
         </div>

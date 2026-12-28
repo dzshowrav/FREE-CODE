@@ -45,6 +45,9 @@ export interface TerminalPreferences {
   themePreset: TerminalThemePreset;
   cursorStyle: TerminalCursorStyle;
   cursorBlink: boolean;
+  promptStyle?: "powerline" | "classic";
+  nerdFontIcons?: boolean;
+  cleanLs?: boolean;
 }
 
 interface PtyItem {
@@ -305,7 +308,29 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
   const [copyFlash, setCopyFlash] = useState(false);
   const [keyPage, setKeyPage] = useState<0 | 1>(0);
   const [gridSize, setGridSize] = useState<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
+  const [runtimeModeInfo, setRuntimeModeInfo] = useState<{
+    mode: "virtual-termux" | "native-fast";
+    probeOk: boolean;
+    error?: string;
+  } | null>(null);
   const [scrollOffsetLines, setScrollOffsetLines] = useState(0);
+
+  useEffect(() => {
+    void opencodeClient
+      .getRuntimeMode()
+      .then((st) => {
+        if (st) setRuntimeModeInfo({ mode: st.mode, probeOk: st.probeOk, error: st.error });
+      })
+      .catch(() => {});
+    const onRt = (e: Event) => {
+      const detail = (e as CustomEvent<{ mode?: "virtual-termux" | "native-fast"; probeOk?: boolean; error?: string }>).detail;
+      if (detail?.mode) {
+        setRuntimeModeInfo({ mode: detail.mode, probeOk: detail.probeOk !== false, error: detail.error });
+      }
+    };
+    window.addEventListener("freecode.runtime.updated", onRt);
+    return () => window.removeEventListener("freecode.runtime.updated", onRt);
+  }, []);
   const [vvMetrics, setVvMetrics] = useState<{
     height: number | null;
     offsetTop: number;
@@ -364,12 +389,49 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     key: K,
     value: TerminalPreferences[K],
   ) => {
+    const prevValue = prefs[key];
     setPrefs((prev) => {
       const next = { ...prev, [key]: value };
       nativeBridge.saveTerminalPreferences(next);
       return next;
     });
+    if (key === "promptStyle" || key === "nerdFontIcons" || key === "cleanLs") {
+      const patch =
+        key === "promptStyle"
+          ? { promptStyle: value as "powerline" | "classic" }
+          : key === "nerdFontIcons"
+            ? { nerdFontIcons: Boolean(value) }
+            : { cleanLs: Boolean(value) };
+      void opencodeClient.setTerminalStyle(patch).catch((err) => {
+        setPrefs((prev) => {
+          const rollback = { ...prev, [key]: prevValue };
+          nativeBridge.saveTerminalPreferences(rollback);
+          return rollback;
+        });
+        onToast((err as Error).message || "Could not sync terminal style", "danger");
+      });
+    }
   };
+
+  useEffect(() => {
+    if (!open) return;
+    void opencodeClient
+      .getTerminalStyle()
+      .then((st) => {
+        if (!st) return;
+        setPrefs((prev) => {
+          const next = {
+            ...prev,
+            promptStyle: st.promptStyle,
+            nerdFontIcons: st.nerdFontIcons,
+            cleanLs: st.cleanLs,
+          };
+          nativeBridge.saveTerminalPreferences(next);
+          return next;
+        });
+      })
+      .catch(() => {});
+  }, [open]);
 
   useEffect(() => {
     const onNativePrefs = (ev: Event) => {
@@ -478,6 +540,13 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     [connectPty, onToast],
   );
 
+  const nerdFontEnabled = prefs.nerdFontIcons !== false;
+  const terminalFontFamily = nerdFontEnabled
+    ? '"FreeCodeNerdMono", "Roboto Mono", ui-monospace, monospace'
+    : '"Roboto Mono", ui-monospace, monospace';
+  const terminalFontFamilyRef = useRef(terminalFontFamily);
+  terminalFontFamilyRef.current = terminalFontFamily;
+
   // Initialize xterm instance when drawer opens
   useEffect(() => {
     if (!open || !hostRef.current) return;
@@ -486,7 +555,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       term = new XTerm({
         cursorBlink: prefs.cursorBlink ?? true,
         cursorStyle: prefs.cursorStyle ?? "underline",
-        fontFamily: '"Roboto Mono", ui-monospace, monospace',
+        fontFamily: terminalFontFamilyRef.current,
         fontSize: fontSizeRef.current,
         lineHeight: TERMINAL_LINE_HEIGHT,
         scrollback: 5000,
@@ -814,20 +883,42 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     };
   }, [open, fitAndSyncSize]);
 
-  // Live-sync theme preset, font size, cursor style & blink without recreating PTY session
+  // Live-sync theme preset, font family/size, cursor style & blink without recreating PTY session
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
+    let cancelled = false;
     try {
+      term.options.fontFamily = terminalFontFamily;
       term.options.fontSize = currentFontSize;
       term.options.cursorStyle = prefs.cursorStyle ?? "underline";
       term.options.cursorBlink = prefs.cursorBlink ?? true;
       term.options.theme = activeTheme.xterm;
       setTimeout(fitAndSyncSize, 20);
+      if (nerdFontEnabled && typeof document !== "undefined" && "fonts" in document) {
+        const face = `${currentFontSize}px "FreeCodeNerdMono"`;
+        void document.fonts
+          .load(face, "\uf07b\ue0a0\ue0b0\u2713")
+          .then(() => {
+            if (cancelled || !termRef.current) return;
+            try {
+              termRef.current.refresh(0, Math.max(0, termRef.current.rows - 1));
+              fitAndSyncSize();
+            } catch {
+              // ignore after unmount
+            }
+          })
+          .catch(() => {
+            // graceful fallback to Roboto Mono
+          });
+      }
     } catch {
       // ignore in jsdom
     }
-  }, [currentFontSize, prefs.cursorStyle, prefs.cursorBlink, activeTheme, fitAndSyncSize]);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFontSize, terminalFontFamily, nerdFontEnabled, prefs.cursorStyle, prefs.cursorBlink, activeTheme, fitAndSyncSize]);
 
   // Strictly clamp compact Copy/Paste quick bar inside viewport bounds so it never leaves screen
   useLayoutEffect(() => {
@@ -1354,6 +1445,54 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         )}
       </div>
 
+      {/* next11.md Phase 6: Non-blocking fallback strip if proot Virtual-Termux probe failed */}
+      {runtimeModeInfo?.error && !runtimeModeInfo.probeOk && (
+        <div
+          role="status"
+          aria-label="Virtual Termux fallback notice"
+          className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#E96824]/15 border-t border-[#E96824]/40 text-[10.5px] text-[#FFD3B8]"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            vTerm failed: {runtimeModeInfo.error}
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                void opencodeClient
+                  .setRuntimeMode({ mode: "virtual-termux", noSeccomp: true })
+                  .then((next) => {
+                    setRuntimeModeInfo({ mode: next.mode, probeOk: next.probeOk, error: next.error });
+                    onToast?.(
+                      next.probeOk ? "vTerm ready (no-seccomp)" : next.error || "vTerm probe failed",
+                      next.probeOk ? "success" : "caution",
+                    );
+                  })
+                  .catch((err) => onToast?.((err as Error).message || "Retry failed", "danger"));
+              }}
+              className="fc-focus-ring px-2 py-0.5 rounded bg-[#E96824] text-white text-[9.5px] font-semibold"
+            >
+              Retry no-seccomp
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void opencodeClient
+                  .setRuntimeMode({ mode: "native-fast" })
+                  .then((next) => {
+                    setRuntimeModeInfo({ mode: next.mode, probeOk: next.probeOk, error: next.error });
+                    onToast?.("Switched to Native Fast mode", "info");
+                  })
+                  .catch((err) => onToast?.((err as Error).message || "Switch failed", "danger"));
+              }}
+              className="fc-focus-ring px-2 py-0.5 rounded border border-white/25 bg-black/25 text-white text-[9.5px] font-semibold"
+            >
+              Native Fast
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Live Mini Status Strip (grid size, font stepper, modifiers, page toggle) */}
       <div
         aria-label="Terminal status strip"
@@ -1368,6 +1507,22 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
           <span className="truncate">
             {gridSize.cols > 0 ? `${gridSize.cols}×${gridSize.rows}` : "ready"}
           </span>
+          {runtimeModeInfo && (
+            <span
+              title={
+                runtimeModeInfo.mode === "virtual-termux"
+                  ? "Running inside standalone proot Virtual-Termux"
+                  : "Running in Native Fast mode"
+              }
+              className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                runtimeModeInfo.mode === "virtual-termux"
+                  ? "bg-[#E96824]/20 text-[#E96824]"
+                  : "bg-white/10 text-inherit"
+              }`}
+            >
+              {runtimeModeInfo.mode === "virtual-termux" ? "vTerm" : "Native"}
+            </span>
+          )}
           {ctrlActive && (
             <span className="px-1.5 py-0.2 rounded bg-[#E96824] text-white text-[9px] font-bold">
               CTRL
@@ -1643,6 +1798,72 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
               checked={prefs.cursorBlink ?? true}
               onChange={(v) => updatePref("cursorBlink", v)}
             />
+          </div>
+
+          {/* next12.md Phase 5: Screenshot-3 bash Prompt & Clean ls controls */}
+          <div className="space-y-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[13px] font-semibold text-[var(--fc-text-primary)]">
+                Prompt &amp; Listing
+              </div>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]">
+                bash
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: "powerline", label: "Powerline" },
+                  { id: "classic", label: "Classic" },
+                ] as const
+              ).map((opt) => {
+                const active = (prefs.promptStyle ?? "powerline") === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => updatePref("promptStyle", opt.id)}
+                    className={`fc-tap-target fc-focus-ring rounded-[var(--fc-radius-sm)] border text-[12px] font-semibold ${
+                      active
+                        ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)] text-[var(--fc-accent)]"
+                        : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <CustomSwitch
+              label="Nerd Font Icons"
+              description="Use JetBrainsMono Nerd Font Mono for prompt & file icons"
+              checked={prefs.nerdFontIcons !== false}
+              onChange={(v) => updatePref("nerdFontIcons", v)}
+            />
+            <CustomSwitch
+              label="Clean ls (hide drwx & owner)"
+              description="Show Name -> Size -> Date without permissions or u0_a*"
+              checked={prefs.cleanLs !== false}
+              onChange={(v) => updatePref("cleanLs", v)}
+            />
+            <div className="rounded-[var(--fc-radius-sm)] bg-[#14110F] border border-[#2C241E] px-2.5 py-2 fc-mono text-[10.5px] leading-relaxed text-[#E7DED5] overflow-x-auto">
+              {(prefs.promptStyle ?? "powerline") === "powerline" ? (
+                <div className="whitespace-pre text-[#8CD99B]">{"┌─ ~/project             ✓\n├─ master ! ?\n└─> la"}</div>
+              ) : (
+                <div className="whitespace-pre text-[#E7DED5]">{"freecode:~/project $ la"}</div>
+              )}
+              {prefs.cleanLs !== false ? (
+                <div className="whitespace-pre text-[#7CC4FA] mt-1">
+                  {".cache/          3.4 KB  Sep 13 22:55\n"}
+                  <span className="text-[#E7DED5]">{"run.sh            138 B  Sep 13 22:55"}</span>
+                </div>
+              ) : (
+                <div className="whitespace-pre text-[#A89C92] mt-1">
+                  {"drwxr-xr-x u0_a2886 3.4K .cache\n-rwxr-xr-x u0_a2886  138 run.sh"}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="space-y-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-3.5">

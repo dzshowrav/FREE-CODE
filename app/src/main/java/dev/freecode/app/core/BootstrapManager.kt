@@ -22,6 +22,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
@@ -60,6 +61,103 @@ class BootstrapManager(private val context: Context) {
     val sharedStorageDir: File get() = Environment.getExternalStorageDirectory()
     private val workspacePrefs by lazy {
         context.getSharedPreferences("freecode_workspace", Context.MODE_PRIVATE)
+    }
+    private val runtimePrefs by lazy {
+        context.getSharedPreferences("freecode_runtime", Context.MODE_PRIVATE)
+    }
+
+    /**
+     * Resolves active shell runtime mode (`"virtual-termux"` or `"native-fast"`).
+     * Mirrors `~/.config/opencode/runtime-mode.json` for bidirectional backend/frontend sync.
+     */
+    fun getRuntimeMode(): String {
+        val fromPref = runtimePrefs.getString("mode", null)?.trim().orEmpty()
+        if (fromPref == RUNTIME_MODE_VIRTUAL || fromPref == RUNTIME_MODE_NATIVE) return fromPref
+        val jsonFile = File(homeDir, ".config/opencode/runtime-mode.json")
+        if (jsonFile.exists()) {
+            runCatching {
+                val m = org.json.JSONObject(jsonFile.readText()).optString("mode", "").trim()
+                if (m == RUNTIME_MODE_VIRTUAL || m == RUNTIME_MODE_NATIVE) {
+                    runtimePrefs.edit().putString("mode", m).apply()
+                    return m
+                }
+            }
+        }
+        return if (File(prefixDir, "bin/proot").exists()) RUNTIME_MODE_VIRTUAL else RUNTIME_MODE_NATIVE
+    }
+
+    fun getRuntimeProotNoSeccomp(): Boolean {
+        return runtimePrefs.getBoolean("no_seccomp", false)
+    }
+
+    fun persistRuntimeMode(mode: String, noSeccomp: Boolean? = null, probeOk: Boolean? = null, error: String? = null): org.json.JSONObject {
+        val normalized = if (mode == RUNTIME_MODE_NATIVE) RUNTIME_MODE_NATIVE else RUNTIME_MODE_VIRTUAL
+        val edit = runtimePrefs.edit().putString("mode", normalized)
+        if (noSeccomp != null) edit.putBoolean("no_seccomp", noSeccomp)
+        if (probeOk != null) edit.putBoolean("probe_ok", probeOk)
+        edit.apply()
+
+        val effectiveNoSeccomp = noSeccomp ?: runtimePrefs.getBoolean("no_seccomp", false)
+        val effectiveProbeOk = probeOk ?: runtimePrefs.getBoolean("probe_ok", normalized == RUNTIME_MODE_VIRTUAL)
+        val prootAvail = File(prefixDir, "bin/proot").exists()
+
+        val doc = org.json.JSONObject().apply {
+            put("version", 1)
+            put("mode", normalized)
+            put("noSeccomp", effectiveNoSeccomp)
+            put("prootAvailable", prootAvail)
+            put("probeOk", effectiveProbeOk)
+            put("innerPrefix", if (normalized == RUNTIME_MODE_VIRTUAL) TERMUX_VIRTUAL_PREFIX else prefixDir.absolutePath)
+            put("activeRoot", getActiveWorkspaceDir().absolutePath)
+            put("updatedAt", System.currentTimeMillis())
+            if (!error.isNullOrBlank()) put("error", error)
+        }
+        runCatching {
+            val cfgDir = File(homeDir, ".config/opencode").apply { mkdirs() }
+            val jsonFile = File(cfgDir, "runtime-mode.json")
+            val tmpFile = File(cfgDir, "runtime-mode.json.tmp")
+            tmpFile.writeText(doc.toString(2) + "\n")
+            if (!tmpFile.renameTo(jsonFile)) {
+                jsonFile.writeText(doc.toString(2) + "\n")
+                tmpFile.delete()
+            }
+        }
+        return doc
+    }
+
+    fun setRuntimeMode(mode: String, noSeccomp: Boolean? = null): org.json.JSONObject {
+        val target = if (mode == RUNTIME_MODE_NATIVE) RUNTIME_MODE_NATIVE else RUNTIME_MODE_VIRTUAL
+        if (target == RUNTIME_MODE_VIRTUAL) {
+            ensureFreecodeVterm()
+            val probe = probeVirtualTermux()
+            if (probe.ok) {
+                restoreStockDpkgIfBackedUp(prefixDir)
+                return persistRuntimeMode(
+                    RUNTIME_MODE_VIRTUAL,
+                    noSeccomp = noSeccomp ?: probe.noSeccomp,
+                    probeOk = true
+                )
+            }
+            // Auto-fallback safely if proot fails on this kernel
+            runCatching { ensurePackageManagerReady() }
+            return persistRuntimeMode(
+                RUNTIME_MODE_NATIVE,
+                noSeccomp = noSeccomp ?: probe.noSeccomp,
+                probeOk = false,
+                error = probe.error ?: "Virtual Termux probe failed; fell back to native-fast"
+            )
+        }
+        runCatching { ensurePackageManagerReady() }
+        return persistRuntimeMode(RUNTIME_MODE_NATIVE, noSeccomp = noSeccomp, probeOk = true)
+    }
+
+    fun getRuntimeModeSnapshot(): org.json.JSONObject {
+        val mode = getRuntimeMode()
+        val probe = if (mode == RUNTIME_MODE_VIRTUAL) probeVirtualTermux() else null
+        val prootAvail = File(prefixDir, "bin/proot").exists()
+        val noSeccomp = probe?.noSeccomp ?: getRuntimeProotNoSeccomp()
+        val probeOk = probe?.ok ?: (mode == RUNTIME_MODE_NATIVE)
+        return persistRuntimeMode(mode, noSeccomp = noSeccomp, probeOk = probeOk, error = probe?.error)
     }
 
     /**
@@ -204,6 +302,85 @@ class BootstrapManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    data class VirtualTermuxProbeResult(
+        val ok: Boolean,
+        val prootAvailable: Boolean,
+        val noSeccomp: Boolean,
+        val error: String? = null
+    )
+
+    fun ensureFreecodeVterm(): File {
+        return ensureFreecodeVterm(prefixDir, homeDir, detectSecondaryStorageRoots())
+    }
+
+    /**
+     * Runs a fast self-test of the standalone `proot` Virtual-Termux wrapper.
+     * Retries once with `FREECODE_PROOT_NO_SECCOMP=1` if the host kernel rejects seccomp acceleration.
+     */
+    fun probeVirtualTermux(): VirtualTermuxProbeResult {
+        val prootBin = File(prefixDir, "bin/proot")
+        if (!prootBin.exists()) {
+            return VirtualTermuxProbeResult(
+                ok = false,
+                prootAvailable = false,
+                noSeccomp = false,
+                error = "proot binary missing at ${prootBin.absolutePath}"
+            )
+        }
+        val vterm = ensureFreecodeVterm()
+        fun runOnce(noSeccomp: Boolean): Pair<Boolean, String> {
+            return runCatching {
+                val pb = ProcessBuilder(
+                    vterm.absolutePath,
+                    "-c",
+                    "test -d $TERMUX_VIRTUAL_PREFIX/bin && echo FC_VTERM_OK"
+                )
+                val env = pb.environment()
+                env["PREFIX"] = prefixDir.absolutePath
+                env["HOME"] = homeDir.absolutePath
+                env["TMPDIR"] = File(prefixDir, "tmp").apply { mkdirs() }.absolutePath
+                env["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+                env["PATH"] = "${File(prefixDir, "bin").absolutePath}:/system/bin:/system/xbin"
+                env["FREECODE_PROOT_NO_SECCOMP"] = if (noSeccomp) "1" else "0"
+                env.remove("FREECODE_IN_PROOT")
+                pb.redirectErrorStream(true)
+                val proc = pb.start()
+                val outBuf = StringBuilder()
+                val reader = Thread {
+                    runCatching {
+                        proc.inputStream.bufferedReader().use { outBuf.append(it.readText()) }
+                    }
+                }.apply { isDaemon = true; start() }
+                val finished = proc.waitFor(6, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    return@runCatching false to "proot self-test timed out"
+                }
+                reader.join(500)
+                val text = outBuf.toString().trim()
+                val ok = proc.exitValue() == 0 && text.contains("FC_VTERM_OK")
+                ok to text.take(240)
+            }.getOrElse { err ->
+                false to (err.message ?: "proot self-test failed")
+            }
+        }
+
+        val (okSec, msgSec) = runOnce(noSeccomp = false)
+        if (okSec) {
+            return VirtualTermuxProbeResult(ok = true, prootAvailable = true, noSeccomp = false)
+        }
+        val (okNoSec, msgNoSec) = runOnce(noSeccomp = true)
+        if (okNoSec) {
+            return VirtualTermuxProbeResult(ok = true, prootAvailable = true, noSeccomp = true)
+        }
+        return VirtualTermuxProbeResult(
+            ok = false,
+            prootAvailable = true,
+            noSeccomp = true,
+            error = msgNoSec.ifBlank { msgSec }.ifBlank { "proot virtual-termux probe failed" }
+        )
+    }
+
     fun isBootstrapped(): Boolean {
         val bash = File(prefixDir, "bin/bash")
         val node = File(prefixDir, "bin/node")
@@ -226,7 +403,8 @@ class BootstrapManager(private val context: Context) {
             storageGranted = hasAllFilesAccess(),
             storageReadable = readable,
             storageWritable = writable,
-            sdCardRoots = sdCards
+            sdCardRoots = sdCards,
+            runtimeMode = getRuntimeMode()
         )
     }
 
@@ -1630,7 +1808,8 @@ class BootstrapManager(private val context: Context) {
             storageGranted: Boolean = false,
             storageReadable: Boolean = false,
             storageWritable: Boolean = false,
-            sdCardRoots: List<String> = emptyList()
+            sdCardRoots: List<String> = emptyList(),
+            runtimeMode: String = RUNTIME_MODE_NATIVE
         ): File {
             val cfgDir = File(homeDir, ".config/opencode").apply { mkdirs() }
             val envFile = File(cfgDir, "FREECODE_ENV.md")
@@ -1662,8 +1841,9 @@ class BootstrapManager(private val context: Context) {
                 |- Shared device storage: `/storage/emulated/0` (also symlinked at `${homeDir.absolutePath}/storage`)
                 |- Storage permission: `${if (storageGranted) "granted" else "not granted"}` (readable=`$storageReadable`, writable=`$storageWritable`)
                 |${if (sdCardRoots.isNotEmpty()) "- Removable storage roots: ${sdCardRoots.joinToString(", ") { "`$it`" }}\n" else ""}- OS-restricted (non-root Android FUSE/SELinux): `/data/data/<other-app>`, Android 11+ `/storage/emulated/0/Android/data/<other-app>`, and `Android/obb/<other-app>`. Do not waste turns retrying `EACCES` there.
-                |- Shell wrapper: `${prefixDir.absolutePath}/bin/freecode-shell` (avoid `bash -l`)
-                |- Package manager: `pkg` / `freecode-pkg` (`update`, `install`, `remove`, `search`, `list-installed`) — safely relocates Termux `.deb` packages into `${'$'}PREFIX` with symlink/shebang rewrite & `dpkg` DB tracking.
+                |- Shell runtime mode: `$runtimeMode` (${if (runtimeMode == RUNTIME_MODE_VIRTUAL) "`proot` Virtual-Termux bind-mount — stock `/data/data/com.termux/files/usr` inside shell, zero conflict with real Termux; `opencode-server.mjs` runs native outside `proot`" else "native fast direct execution — switch to Virtual Termux in Settings if `apt`/`dpkg`/`php artisan serve` hits path or `RUNPATH` issues"})
+                |- Shell wrapper: `${if (runtimeMode == RUNTIME_MODE_VIRTUAL) "${prefixDir.absolutePath}/bin/freecode-vterm" else "${prefixDir.absolutePath}/bin/freecode-shell"}` (avoid `bash -l`)
+                |- Package manager: ${if (runtimeMode == RUNTIME_MODE_VIRTUAL) "stock `pkg` / `apt` / `dpkg` inside `proot` Virtual-Termux (`apt update`, `pkg install php composer git`, `php artisan serve` work unmodified with real GPG verification)." else "`pkg` / `freecode-pkg` (`update`, `install`, `remove`, `search`, `list-installed`) — safely relocates Termux `.deb` packages into `${'$'}PREFIX` with symlink/shebang rewrite & `dpkg` DB tracking."}
                 |
                 |## Currently Detected Tools
                 |$toolLines
@@ -1775,6 +1955,8 @@ class BootstrapManager(private val context: Context) {
             val binDir = File(prefixDir, "bin").apply { mkdirs() }
             val rcFile = File(etcDir, "freecode.bashrc")
             val fcShell = File(binDir, "freecode-shell")
+            val promptFile = ensureFreecodePrompt(prefixDir)
+            ensureFreecodeLs(prefixDir)
             val bashBin = File(binDir, "bash").let { if (it.exists()) it else File(binDir, "sh") }
             val opensslCnf = File(prefixDir, "etc/tls/openssl.cnf")
             val opensslConfValue = if (opensslCnf.exists()) opensslCnf.absolutePath else "/dev/null"
@@ -1809,18 +1991,15 @@ class BootstrapManager(private val context: Context) {
                 |  *i*) stty onlcr 2>/dev/null || true ;;
                 |esac
                 |export PS1='freecode:\w \$ '
+                |if [ -f "${promptFile.absolutePath}" ]; then
+                |  . "${promptFile.absolutePath}"
+                |fi
                 |if [ -f "${homeDir.absolutePath}/.freecode_bashrc" ]; then
                 |  . "${homeDir.absolutePath}/.freecode_bashrc"
                 |fi
                 |if [ -n "${'$'}PS1" ] && [ -z "${'$'}FREECODE_BANNER_SHOWN" ]; then
                 |  export FREECODE_BANNER_SHOWN=1
-                |  _FC_TOOLS=""
-                |  for _t in node git php python3 gh; do
-                |    command -v "${'$'}_t" >/dev/null 2>&1 && _FC_TOOLS="${'$'}_FC_TOOLS ${'$'}_t"
-                |  done
-                |  printf '\033[38;5;208m╭─ FREE-CODE\033[0m \033[38;5;244m%s\033[0m\n' "${'$'}PWD"
-                |  printf '\033[38;5;208m╰─\033[0m ready:%s\n' "${'$'}{_FC_TOOLS:- sh}"
-                |  unset _FC_TOOLS _t
+                |  printf '\033[38;5;244mFREE-CODE · %s\033[0m\n' "${'$'}PWD"
                 |fi
                 """.trimMargin() + "\n"
             )
@@ -1871,6 +2050,849 @@ class BootstrapManager(private val context: Context) {
             )
             runCatching { Os.chmod(fcShell.absolutePath, 493) } // 0755
             return fcShell
+        }
+
+        const val TERMUX_VIRTUAL_PREFIX = "/data/data/com.termux/files/usr"
+        const val TERMUX_VIRTUAL_HOME = "/data/data/com.termux/files/home"
+        const val RUNTIME_MODE_VIRTUAL = "virtual-termux"
+        const val RUNTIME_MODE_NATIVE = "native-fast"
+
+        private val DPKG_BIN_NAMES = listOf(
+            "dpkg",
+            "dpkg-deb",
+            "dpkg-query",
+            "dpkg-divert",
+            "dpkg-split",
+            "dpkg-trigger"
+        )
+
+        /**
+         * Restores stock Termux `dpkg*` binaries from `.bak` backups created by `next6.md`
+         * so stock `dpkg`/`apt` runs unmodified inside the `proot` Virtual-Termux namespace.
+         */
+        fun restoreStockDpkgIfBackedUp(prefixDir: File): Int {
+            val binDir = File(prefixDir, "bin")
+            if (!binDir.exists()) return 0
+            var restored = 0
+            for (name in DPKG_BIN_NAMES) {
+                val bak = File(binDir, "$name.bak")
+                val target = File(binDir, name)
+                if (!bak.exists() || bak.length() <= 0L) continue
+                runCatching {
+                    val tmp = File(binDir, "$name.restore-tmp")
+                    bak.copyTo(tmp, overwrite = true)
+                    tmp.setExecutable(true, false)
+                    runCatching { Os.chmod(tmp.absolutePath, 493) } // 0755
+                    if (tmp.renameTo(target) || runCatching { tmp.copyTo(target, overwrite = true); tmp.delete(); true }.getOrDefault(false)) {
+                        runCatching { Os.chmod(target.absolutePath, 493) }
+                        restored++
+                    }
+                }
+            }
+            return restored
+        }
+
+        private val PROOT_SYSTEM_BINDS = listOf(
+            "/dev",
+            "/proc",
+            "/sys",
+            "/system",
+            "/vendor",
+            "/apex",
+            "/linkerconfig",
+            "/odm",
+            "/product",
+            "/system_ext",
+            "/property_contexts",
+            "/data/misc/apexdata",
+            "/storage/emulated/0",
+            "/sdcard"
+        )
+
+        /**
+         * Pure path mapper from FREE-CODE host paths to the virtual Termux namespace inside `proot`.
+         * Leaves shared storage paths (e.g. `/storage/emulated/0/...`) unchanged.
+         */
+        fun mapHostToVirtualPath(path: String, realPrefix: String, realHome: String): String {
+            val cleanPrefix = realPrefix.trimEnd('/')
+            val cleanHome = realHome.trimEnd('/')
+            val cleanPath = path.trim()
+            if (cleanPath.isEmpty()) return TERMUX_VIRTUAL_HOME
+            if (cleanPrefix.isNotEmpty() && (cleanPath == cleanPrefix || cleanPath.startsWith("$cleanPrefix/"))) {
+                return TERMUX_VIRTUAL_PREFIX + cleanPath.removePrefix(cleanPrefix)
+            }
+            if (cleanHome.isNotEmpty() && (cleanPath == cleanHome || cleanPath.startsWith("$cleanHome/"))) {
+                return TERMUX_VIRTUAL_HOME + cleanPath.removePrefix(cleanHome)
+            }
+            return cleanPath
+        }
+
+        /**
+         * Builds existence-checked `proot -b` bind-mount arguments mapping FREE-CODE's private
+         * prefix & home to `/data/data/com.termux/files/{usr,home}` solely inside the `proot`
+         * ptrace namespace — zero conflict with any real Termux app on the same device.
+         */
+        fun buildProotBindArgs(
+            realPrefix: String,
+            realHome: String,
+            sdCards: List<String> = emptyList(),
+            pathExists: (String) -> Boolean = { File(it).exists() }
+        ): List<String> {
+            val args = mutableListOf<String>()
+            val seen = mutableSetOf<String>()
+            fun addBind(src: String, dst: String) {
+                val cleanSrc = src.trimEnd('/').ifEmpty { src }
+                val cleanDst = dst.trimEnd('/').ifEmpty { dst }
+                val key = "$cleanSrc:$cleanDst"
+                if (seen.add(key)) {
+                    args.add("-b")
+                    args.add(key)
+                }
+            }
+            addBind(realPrefix, TERMUX_VIRTUAL_PREFIX)
+            addBind(realHome, TERMUX_VIRTUAL_HOME)
+            for (sysPath in PROOT_SYSTEM_BINDS) {
+                if (pathExists(sysPath)) {
+                    addBind(sysPath, sysPath)
+                }
+            }
+            for (sd in sdCards) {
+                val trimmed = sd.trim()
+                if (trimmed.isNotEmpty() && pathExists(trimmed)) {
+                    addBind(trimmed, trimmed)
+                }
+            }
+            return args
+        }
+
+        /**
+         * Generates `$PREFIX/etc/freecode-prompt.sh` (next12.md Phase 1) — Screenshot-3 pure bash
+         * prompt shared by both `native-fast` (`freecode.bashrc`) and `virtual-termux`
+         * (`freecode-vterm.bashrc`). Features smart path truncation, fast Git branch/`!`/`?`
+         * indicator, flush-right `✓`/`✗` exit status, strict `\[ ... \]` escaping, live config
+         * reading from `~/.config/opencode/terminal-style.json`, and ASCII/`NO_COLOR` fallbacks.
+         */
+        fun ensureFreecodePrompt(prefixDir: File): File {
+            val etcDir = File(prefixDir, "etc").apply { mkdirs() }
+            val promptFile = File(etcDir, "freecode-prompt.sh")
+            val script = """
+                |# FREE-CODE shared Screenshot-3 bash prompt (next12.md Phase 1)
+                |# Pure bash, interactive-only, zero zsh/oh-my-zsh/p10k overhead.
+                |case "${'$'}-" in
+                |  *i*) ;;
+                |  *) return 0 2>/dev/null || exit 0 ;;
+                |esac
+                |
+                |_fc_read_terminal_style() {
+                |  _FC_STYLE="${'$'}{FREECODE_PROMPT_STYLE:-powerline}"
+                |  _FC_ICONS="${'$'}{FREECODE_NERD_ICONS:-1}"
+                |  _FC_LS_CLEAN="${'$'}{FREECODE_LS_CLEAN:-1}"
+                |  local cfg="${'$'}{OPENCODE_CONFIG_DIR:-${'$'}{XDG_CONFIG_HOME:-${'$'}HOME/.config}/opencode}/terminal-style.json"
+                |  if [ -r "${'$'}cfg" ]; then
+                |    local json=""
+                |    json="$(< "${'$'}cfg")"
+                |    if [[ "${'$'}json" =~ \"promptStyle\"[[:space:]]*:[[:space:]]*\"classic\" ]]; then _FC_STYLE="classic"; fi
+                |    if [[ "${'$'}json" =~ \"promptStyle\"[[:space:]]*:[[:space:]]*\"powerline\" ]]; then _FC_STYLE="powerline"; fi
+                |    if [[ "${'$'}json" =~ \"nerdFontIcons\"[[:space:]]*:[[:space:]]*false ]]; then _FC_ICONS="0"; fi
+                |    if [[ "${'$'}json" =~ \"nerdFontIcons\"[[:space:]]*:[[:space:]]*true ]]; then _FC_ICONS="1"; fi
+                |    if [[ "${'$'}json" =~ \"cleanLs\"[[:space:]]*:[[:space:]]*false ]]; then _FC_LS_CLEAN="0"; fi
+                |    if [[ "${'$'}json" =~ \"cleanLs\"[[:space:]]*:[[:space:]]*true ]]; then _FC_LS_CLEAN="1"; fi
+                |  fi
+                |}
+                |
+                |_fc_short_path() {
+                |  local p="${'$'}1"
+                |  local max_len="${'$'}2"
+                |  if [ -n "${'$'}HOME" ]; then
+                |    case "${'$'}p" in
+                |      "${'$'}HOME") p="~" ;;
+                |      "${'$'}HOME"/*) p="~${'$'}{p#${'$'}HOME}" ;;
+                |    esac
+                |  fi
+                |  case "${'$'}p" in
+                |    "$TERMUX_VIRTUAL_HOME") p="~" ;;
+                |    "$TERMUX_VIRTUAL_HOME"/*) p="~${'$'}{p#$TERMUX_VIRTUAL_HOME}" ;;
+                |  esac
+                |  if [ "${'$'}{#p}" -le "${'$'}max_len" ]; then
+                |    _FC_PATH_OUT="${'$'}p"
+                |    return 0
+                |  fi
+                |  local IFS='/'
+                |  local parts=()
+                |  read -r -a parts <<< "${'$'}p"
+                |  local n="${'$'}{#parts[@]}"
+                |  if [ "${'$'}n" -le 2 ]; then
+                |    _FC_PATH_OUT="${'$'}p"
+                |    return 0
+                |  fi
+                |  local out=""
+                |  local i=0
+                |  local last_idx=$((n - 1))
+                |  local prev_idx=$((n - 2))
+                |  while [ "${'$'}i" -lt "${'$'}n" ]; do
+                |    local seg="${'$'}{parts[${'$'}i]}"
+                |    if [ -z "${'$'}seg" ]; then
+                |      out="/"
+                |    elif [ "${'$'}i" -eq 0 ] || [ "${'$'}i" -eq "${'$'}last_idx" ]; then
+                |      if [ -z "${'$'}out" ] || [ "${'$'}out" = "/" ]; then
+                |        out="${'$'}out${'$'}seg"
+                |      else
+                |        out="${'$'}out/${'$'}seg"
+                |      fi
+                |    elif [ "${'$'}i" -eq "${'$'}prev_idx" ] && [ "${'$'}{#p}" -le $((max_len + 16)) ]; then
+                |      if [ "${'$'}out" = "/" ]; then out="/${'$'}seg"; else out="${'$'}out/${'$'}seg"; fi
+                |    else
+                |      if [ "${'$'}out" = "/" ]; then out="/${'$'}{seg:0:1}"; else out="${'$'}out/${'$'}{seg:0:1}"; fi
+                |    fi
+                |    i=$((i + 1))
+                |  done
+                |  if [ "${'$'}{#out}" -gt "${'$'}max_len" ]; then
+                |    local tail="${'$'}{parts[${'$'}last_idx]}"
+                |    local keep=$((max_len - 2))
+                |    if [ "${'$'}keep" -lt 8 ]; then keep=8; fi
+                |    if [ "${'$'}{#tail}" -gt "${'$'}keep" ]; then
+                |      out="..${'$'}{tail: -${'$'}keep}"
+                |    else
+                |      out=".../${'$'}tail"
+                |    fi
+                |  fi
+                |  _FC_PATH_OUT="${'$'}out"
+                |}
+                |
+                |_fc_git_info() {
+                |  _FC_GIT_BRANCH=""
+                |  _FC_GIT_DIRTY=0
+                |  _FC_GIT_UNTRACKED=0
+                |  command -v git >/dev/null 2>&1 || return 0
+                |  local status_out=""
+                |  status_out="$(command git --no-optional-locks status --porcelain -b 2>/dev/null)" || return 0
+                |  [ -n "${'$'}status_out" ] || return 0
+                |  local line=""
+                |  local first=1
+                |  while IFS= read -r line; do
+                |    if [ "${'$'}first" -eq 1 ]; then
+                |      first=0
+                |      case "${'$'}line" in
+                |        '## No commits yet on '*)
+                |          _FC_GIT_BRANCH="${'$'}{line#'## No commits yet on '}"
+                |          _FC_GIT_BRANCH="${'$'}{_FC_GIT_BRANCH%%...*}"
+                |          ;;
+                |        '## HEAD (no branch)'*)
+                |          _FC_GIT_BRANCH="HEAD"
+                |          ;;
+                |        '## '*)
+                |          _FC_GIT_BRANCH="${'$'}{line#'## '}"
+                |          _FC_GIT_BRANCH="${'$'}{_FC_GIT_BRANCH%%...*}"
+                |          _FC_GIT_BRANCH="${'$'}{_FC_GIT_BRANCH%% *}"
+                |          ;;
+                |      esac
+                |    elif [[ "${'$'}line" == '?? '* ]]; then
+                |      _FC_GIT_UNTRACKED=1
+                |    elif [ -n "${'$'}line" ]; then
+                |      _FC_GIT_DIRTY=1
+                |    fi
+                |  done <<< "${'$'}status_out"
+                |}
+                |
+                |_fc_build_prompt() {
+                |  local _fc_rc=${'$'}?
+                |  _fc_read_terminal_style
+                |
+                |  if [ "${'$'}_FC_STYLE" = "classic" ]; then
+                |    PS1='freecode:\w \$ '
+                |    return 0
+                |  fi
+                |
+                |  local cols="${'$'}{COLUMNS:-60}"
+                |  case "${'$'}cols" in
+                |    ''|*[!0-9]*) cols=60 ;;
+                |  esac
+                |  if [ "${'$'}cols" -lt 32 ]; then cols=32; fi
+                |
+                |  local max_path=$((cols - 16))
+                |  if [ "${'$'}max_path" -lt 16 ]; then max_path=16; fi
+                |  if [ "${'$'}max_path" -gt 48 ]; then max_path=48; fi
+                |  _fc_short_path "${'$'}PWD" "${'$'}max_path"
+                |  local short_p="${'$'}_FC_PATH_OUT"
+                |  _fc_git_info
+                |
+                |  local use_color=1
+                |  if [ -n "${'$'}{NO_COLOR:-}" ]; then use_color=0; fi
+                |
+                |  local g_folder="" g_git="" g_cap_r="" g_cap_l="" g_ok="✓" g_err="✗"
+                |  local g_tl="┌─" g_ml="├─" g_bl="└─" g_arr=">"
+                |  local icon_w=0 cap_w=0
+                |  if [ "${'$'}_FC_ICONS" = "1" ]; then
+                |    printf -v g_folder '\uf07b '
+                |    printf -v g_git '\ue0a0 '
+                |    printf -v g_cap_r '\ue0b0'
+                |    printf -v g_cap_l '\ue0b2'
+                |    icon_w=2
+                |    cap_w=1
+                |  fi
+                |
+                |  local status_glyph="${'$'}g_ok"
+                |  if [ "${'$'}_fc_rc" -ne 0 ]; then
+                |    status_glyph="${'$'}g_err"
+                |  fi
+                |
+                |  # Compute exact visual widths (immune to LC_ALL=C UTF-8 byte counting)
+                |  local left_vis=$((2 + icon_w + 1 + ${'$'}{#short_p} + 1 + cap_w))
+                |  local right_vis=$((cap_w + 3))
+                |  if [ "${'$'}use_color" -eq 0 ]; then
+                |    cap_w=0
+                |    left_vis=$((3 + icon_w + ${'$'}{#short_p}))
+                |    right_vis=3
+                |  fi
+                |  local pad=$((cols - left_vis - right_vis))
+                |  if [ "${'$'}pad" -lt 1 ]; then pad=1; fi
+                |  local spaces=""
+                |  printf -v spaces '%*s' "${'$'}pad" ''
+                |
+                |  if [ "${'$'}use_color" -eq 0 ]; then
+                |    local _git_line=""
+                |    if [ -n "${'$'}_FC_GIT_BRANCH" ]; then
+                |      local _gf=""
+                |      [ "${'$'}_FC_GIT_DIRTY" -eq 1 ] && _gf="${'$'}_gf !"
+                |      [ "${'$'}_FC_GIT_UNTRACKED" -eq 1 ] && _gf="${'$'}_gf ?"
+                |      _git_line="${'$'}g_ml ${'$'}g_git${'$'}_FC_GIT_BRANCH${'$'}_gf\n"
+                |    fi
+                |    PS1="${'$'}g_tl ${'$'}g_folder${'$'}short_p${'$'}spaces[${'$'}status_glyph]\n${'$'}_git_line${'$'}g_bl${'$'}g_arr "
+                |    return 0
+                |  fi
+                |
+                |  local rst='\[\033[0m\]'
+                |  local c_line='\[\033[38;5;242m\]'
+                |  local c_bg='\[\033[48;5;236m\]'
+                |  local c_cap='\[\033[38;5;236m\]'
+                |  local c_path='\[\033[38;5;75m\]'
+                |  local c_git='\[\033[38;5;78m\]'
+                |  local c_branch='\[\033[38;5;220m\]'
+                |  local c_status='\[\033[38;5;78m\]'
+                |  local c_arr='\[\033[1;38;5;78m\]'
+                |  if [ "${'$'}_fc_rc" -ne 0 ]; then
+                |    c_status='\[\033[38;5;203m\]'
+                |    c_arr='\[\033[1;38;5;203m\]'
+                |  fi
+                |
+                |  local line1="${'$'}c_line${'$'}g_tl${'$'}rst${'$'}c_bg${'$'}c_path ${'$'}g_folder${'$'}short_p ${'$'}rst"
+                |  if [ "${'$'}_FC_ICONS" = "1" ]; then
+                |    line1="${'$'}line1${'$'}c_cap${'$'}g_cap_r${'$'}rst"
+                |  fi
+                |  line1="${'$'}line1${'$'}spaces"
+                |  if [ "${'$'}_FC_ICONS" = "1" ]; then
+                |    line1="${'$'}line1${'$'}c_cap${'$'}g_cap_l${'$'}rst"
+                |  fi
+                |  line1="${'$'}line1${'$'}c_bg${'$'}c_status ${'$'}status_glyph ${'$'}rst"
+                |
+                |  local line2=""
+                |  if [ -n "${'$'}_FC_GIT_BRANCH" ]; then
+                |    local _flags=""
+                |    if [ "${'$'}_FC_GIT_DIRTY" -eq 1 ]; then _flags="${'$'}_flags !"; fi
+                |    if [ "${'$'}_FC_GIT_UNTRACKED" -eq 1 ]; then _flags="${'$'}_flags ?"; fi
+                |    line2="${'$'}c_line${'$'}g_ml${'$'}rst${'$'}c_bg ${'$'}c_git${'$'}g_git${'$'}c_branch${'$'}_FC_GIT_BRANCH${'$'}_flags ${'$'}rst"
+                |    if [ "${'$'}_FC_ICONS" = "1" ]; then
+                |      line2="${'$'}line2${'$'}c_cap${'$'}g_cap_r${'$'}rst"
+                |    fi
+                |    line2="${'$'}line2\n"
+                |  fi
+                |
+                |  PS1="${'$'}line1\n${'$'}line2${'$'}c_line${'$'}g_bl${'$'}c_arr${'$'}g_arr${'$'}rst "
+                |}
+                |
+                |PROMPT_COMMAND='_fc_build_prompt'
+                |
+                |# Interactive-only clean ls/la/ll bindings (next12.md Phase 2).
+                |# Pipes, scripts, AI subshells, and `command ls` stay 100% raw.
+                |ls() {
+                |  if [ -t 1 ] && command -v freecode-ls >/dev/null 2>&1; then
+                |    freecode-ls --grid "${'$'}@"
+                |  else
+                |    command ls --color=auto "${'$'}@"
+                |  fi
+                |}
+                |la() {
+                |  if [ -t 1 ] && command -v freecode-ls >/dev/null 2>&1; then
+                |    freecode-ls --all "${'$'}@"
+                |  else
+                |    command ls -la "${'$'}@"
+                |  fi
+                |}
+                |ll() {
+                |  if [ -t 1 ] && command -v freecode-ls >/dev/null 2>&1; then
+                |    freecode-ls "${'$'}@"
+                |  else
+                |    command ls -lh "${'$'}@"
+                |  fi
+                |}
+                """.trimMargin() + "\n"
+            promptFile.writeText(script)
+            runCatching { Os.chmod(promptFile.absolutePath, 420) } // 0644
+            return promptFile
+        }
+
+        /**
+         * Generates executable `$PREFIX/bin/freecode-ls` (0755) (next12.md Phase 2).
+         * Renders exact `Name -> Size -> Date` order hiding BOTH `drwx` permissions and
+         * `u0_a*` owner/group columns, with Nerd Font icons, colors, full long-name wrapping
+         * on narrow phone screens, `lsd` preference when installed, and zero-dependency `awk`
+         * fallback. Passes through verbatim to `command ls` for non-TTY pipes or `cleanLs=false`.
+         */
+        fun ensureFreecodeLs(prefixDir: File): File {
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val shBin = File(binDir, "bash").let {
+                if (it.exists()) it.absolutePath
+                else File(binDir, "sh").let { s -> if (s.exists()) s.absolutePath else "/system/bin/sh" }
+            }
+            val lsHelper = File(binDir, "freecode-ls")
+            val script = """
+                |#!$shBin
+                |# FREE-CODE clean ls/la/ll renderer (next12.md Phase 2)
+                |# Exact order: Name (with icon) -> Size -> Date. No drwx, no owner/group.
+                |
+                |_FC_CLEAN="${'$'}{FREECODE_LS_CLEAN:-1}"
+                |_FC_ICONS="${'$'}{FREECODE_NERD_ICONS:-1}"
+                |_FC_CFG="${'$'}{OPENCODE_CONFIG_DIR:-${'$'}{XDG_CONFIG_HOME:-${'$'}HOME/.config}/opencode}/terminal-style.json"
+                |if [ -r "${'$'}_FC_CFG" ]; then
+                |  _FC_JSON="$(< "${'$'}_FC_CFG")"
+                |  if [[ "${'$'}_FC_JSON" =~ \"cleanLs\"[[:space:]]*:[[:space:]]*false ]]; then _FC_CLEAN="0"; fi
+                |  if [[ "${'$'}_FC_JSON" =~ \"cleanLs\"[[:space:]]*:[[:space:]]*true ]]; then _FC_CLEAN="1"; fi
+                |  if [[ "${'$'}_FC_JSON" =~ \"nerdFontIcons\"[[:space:]]*:[[:space:]]*false ]]; then _FC_ICONS="0"; fi
+                |  if [[ "${'$'}_FC_JSON" =~ \"nerdFontIcons\"[[:space:]]*:[[:space:]]*true ]]; then _FC_ICONS="1"; fi
+                |fi
+                |
+                |_FC_MODE="detail"
+                |_FC_ALL=0
+                |_FC_RAW=0
+                |_FC_PATHS=""
+                |_FC_AFTER_DD=0
+                |
+                |for _arg in "${'$'}@"; do
+                |  if [ "${'$'}_FC_AFTER_DD" -eq 1 ]; then
+                |    continue
+                |  fi
+                |  case "${'$'}_arg" in
+                |    --) _FC_AFTER_DD=1 ;;
+                |    --grid) _FC_MODE="grid" ;;
+                |    --all|-a|-A) _FC_ALL=1 ;;
+                |    -la|-al|-lA|-Al|-lah|-lha|-alh|-ahl|-lh|-hl|-l|-h)
+                |      case "${'$'}_arg" in *a*|*A*) _FC_ALL=1 ;; esac
+                |      ;;
+                |    --color|--color=*|--group-directories-first) ;;
+                |    -*) _FC_RAW=1 ;;
+                |  esac
+                |done
+                |
+                |# Filter wrapper-only flags for clean pass-through
+                |_fc_strip_args() {
+                |  _FC_CLEAN_ARGS=()
+                |  local dd=0
+                |  for _a in "${'$'}@"; do
+                |    if [ "${'$'}dd" -eq 1 ]; then
+                |      _FC_CLEAN_ARGS+=("${'$'}_a")
+                |      continue
+                |    fi
+                |    case "${'$'}_a" in
+                |      --) dd=1; _FC_CLEAN_ARGS+=("${'$'}_a") ;;
+                |      --grid) ;;
+                |      *) _FC_CLEAN_ARGS+=("${'$'}_a") ;;
+                |    esac
+                |  done
+                |}
+                |
+                |_fc_targets=()
+                |_dd=0
+                |for _a in "${'$'}@"; do
+                |  if [ "${'$'}_dd" -eq 1 ]; then
+                |    _fc_targets+=("${'$'}_a")
+                |    continue
+                |  fi
+                |  case "${'$'}_a" in
+                |    --) _dd=1 ;;
+                |    -*) ;;
+                |    *) _fc_targets+=("${'$'}_a") ;;
+                |  esac
+                |done
+                |
+                |# Non-TTY pipes, cleanLs=false, or advanced flags -> raw standard ls
+                |if { [ ! -t 1 ] && [ "${'$'}{FREECODE_LS_FORCE_TTY:-0}" != "1" ]; } || [ "${'$'}_FC_CLEAN" = "0" ] || [ "${'$'}_FC_RAW" -eq 1 ]; then
+                |  _fc_strip_args "${'$'}@"
+                |  exec ls "${'$'}{_FC_CLEAN_ARGS[@]}"
+                |fi
+                |
+                |_FC_COLOR=1
+                |if [ -n "${'$'}{NO_COLOR:-}" ]; then _FC_COLOR=0; fi
+                |
+                |# Prefer lsd when installed (supports exact name,size,date order natively)
+                |if command -v lsd >/dev/null 2>&1; then
+                |  _lsd_args=(--group-dirs=first)
+                |  if [ "${'$'}_FC_ICONS" = "1" ]; then _lsd_args+=(--icon=always); else _lsd_args+=(--icon=never); fi
+                |  if [ "${'$'}_FC_COLOR" = "1" ]; then _lsd_args+=(--color=always); else _lsd_args+=(--color=never); fi
+                |  if [ "${'$'}_FC_ALL" -eq 1 ]; then _lsd_args+=(-A); fi
+                |  if [ "${'$'}_FC_MODE" = "grid" ]; then
+                |    _lsd_args+=(--blocks name)
+                |  else
+                |    _lsd_args+=(--long --blocks name,size,date)
+                |  fi
+                |  exec lsd "${'$'}{_lsd_args[@]}" "${'$'}{_fc_targets[@]}"
+                |fi
+                |
+                |# Zero-dependency built-in renderer (GNU coreutils ls + awk)
+                |_FC_COLS="${'$'}{COLUMNS:-60}"
+                |case "${'$'}_FC_COLS" in
+                |  ''|*[!0-9]*) _FC_COLS=60 ;;
+                |esac
+                |if [ "${'$'}_FC_COLS" -lt 36 ]; then _FC_COLS=36; fi
+                |
+                |_ls_flags=(-lh --group-directories-first "--time-style=+%b %d %H:%M")
+                |if [ "${'$'}_FC_ALL" -eq 1 ]; then _ls_flags+=(-A); fi
+                |
+                |command ls "${'$'}{_ls_flags[@]}" -- "${'$'}{_fc_targets[@]}" 2>&1 | LC_ALL=C awk \
+                |  -v mode="${'$'}_FC_MODE" \
+                |  -v icons="${'$'}_FC_ICONS" \
+                |  -v color="${'$'}_FC_COLOR" \
+                |  -v cols="${'$'}_FC_COLS" '
+                |function fmt_size(s,    n, u) {
+                |  if (s ~ /^[0-9]+(\.[0-9]+)?[KMGT]${'$'}/) {
+                |    n = substr(s, 1, length(s) - 1)
+                |    u = substr(s, length(s), 1)
+                |    return n " " u "B"
+                |  }
+                |  if (s ~ /^[0-9]+${'$'}/) return s " B"
+                |  return s
+                |}
+                |function pick_icon(kind, base,    low, ext) {
+                |  if (icons != "1") return ""
+                |  if (kind == "d") return "\xef\x81\xbb "
+                |  if (kind == "l") return "\xef\x83\x81 "
+                |  if (kind == "x") return "\xef\x92\x89 "
+                |  low = tolower(base)
+                |  if (low ~ /^\.(env|gitignore|gitattributes|editorconfig)${'$'}/) return "\xef\x80\x93 "
+                |  if (low ~ /^\.(bashrc|zshrc|profile|bash_history|zsh_history|freecode_bashrc)${'$'}/) return "\xef\x80\x93 "
+                |  if (match(low, /\.[^.]+${'$'}/)) ext = substr(low, RSTART + 1)
+                |  else ext = ""
+                |  if (ext == "php") return "\xee\x98\x88 "
+                |  if (ext == "js" || ext == "mjs" || ext == "cjs") return "\xee\x9e\x81 "
+                |  if (ext == "ts" || ext == "tsx" || ext == "jsx") return "\xee\x98\xa8 "
+                |  if (ext == "py") return "\xee\x9c\xbc "
+                |  if (ext == "kt" || ext == "kts" || ext == "java") return "\xee\x9c\xb8 "
+                |  if (ext == "json" || ext == "yml" || ext == "yaml" || ext == "toml" || ext == "xml" || ext == "ini" || ext == "conf") return "\xef\x80\x93 "
+                |  if (ext == "sh" || ext == "bash") return "\xef\x92\x89 "
+                |  if (ext == "md" || ext == "txt" || ext == "log") return "\xef\x85\x9c "
+                |  if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "svg" || ext == "gif") return "\xef\x80\xbe "
+                |  if (ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "7z" || ext == "apk" || ext == "deb") return "\xef\x87\x86 "
+                |  if (ext == "html" || ext == "css" || ext == "scss") return "\xef\x84\xa1 "
+                |  if (ext == "db" || ext == "sqlite" || ext == "sql") return "\xef\x87\x80 "
+                |  return "\xef\x85\x9b "
+                |}
+                |function pick_color(kind, base,    low) {
+                |  if (color != "1") return ""
+                |  if (kind == "d") return "\033[1;34m"
+                |  if (kind == "l") return "\033[1;36m"
+                |  if (kind == "x") return "\033[1;32m"
+                |  low = tolower(base)
+                |  if (low ~ /\.(zip|tar|gz|xz|7z|apk|deb)${'$'}/) return "\033[31m"
+                |  if (low ~ /\.(png|jpg|jpeg|webp|svg|gif)${'$'}/) return "\033[35m"
+                |  return "\033[37m"
+                |}
+                |BEGIN {
+                |  rst = (color == "1") ? "\033[0m" : ""
+                |  dim = (color == "1") ? "\033[38;5;245m" : ""
+                |  c_sz = (color == "1") ? "\033[38;5;222m" : ""
+                |  count = 0
+                |  max_name = 0
+                |  icon_w = (icons == "1") ? 2 : 0
+                |}
+                |/^total / { next }
+                |/^ls: / { print > "/dev/stderr"; next }
+                |/:${'$'}/ && NF == 1 { print; next }
+                |{
+                |  if (NF < 9) next
+                |  perm = ${'$'}1
+                |  raw_sz = ${'$'}5
+                |  date_str = ${'$'}6 " " sprintf("%2s", ${'$'}7) " " ${'$'}8
+                |  if (!match(${'$'}0, /^([^ \t]+[ \t]+){8}/)) next
+                |  name = substr(${'$'}0, RLENGTH + 1)
+                |  ftype = substr(perm, 1, 1)
+                |  kind = "f"
+                |  display = name
+                |  base = name
+                |  if (ftype == "d") {
+                |    kind = "d"
+                |    if (substr(display, length(display), 1) != "/") display = display "/"
+                |  } else if (ftype == "l") {
+                |    kind = "l"
+                |    pos = index(name, " -> ")
+                |    if (pos > 0) base = substr(name, 1, pos - 1)
+                |  } else if (index(perm, "x") > 0) {
+                |    kind = "x"
+                |  }
+                |  count++
+                |  names[count] = display
+                |  bases[count] = base
+                |  kinds[count] = kind
+                |  sizes[count] = fmt_size(raw_sz)
+                |  dates[count] = date_str
+                |  vis = icon_w + length(display)
+                |  if (vis > max_name) max_name = vis
+                |}
+                |END {
+                |  if (count == 0) exit 0
+                |  if (mode == "grid") {
+                |    cell_w = max_name + 2
+                |    if (cell_w > cols) cell_w = cols
+                |    if (cell_w < 12) cell_w = 12
+                |    ncols = int((cols + 2) / cell_w)
+                |    if (ncols < 1) ncols = 1
+                |    if (ncols == 1) cell_w = max_name
+                |    for (i = 1; i <= count; i++) {
+                |      ic = pick_icon(kinds[i], bases[i])
+                |      cl = pick_color(kinds[i], bases[i])
+                |      vis = icon_w + length(names[i])
+                |      pad = (i % ncols == 0 || i == count) ? 0 : (cell_w - vis)
+                |      if (pad < 0) pad = 0
+                |      printf "%s%s%s%s%*s", cl, ic, names[i], rst, pad, ""
+                |      if (i % ncols == 0 || i == count) printf "\n"
+                |    }
+                |    exit 0
+                |  }
+                |  # Detail mode: strict Name -> Size -> Date (zero drwx, zero owner/group)
+                |  meta_w = 24
+                |  name_col = cols - meta_w
+                |  if (name_col < 18) name_col = 18
+                |  if (name_col > 42) name_col = 42
+                |  if (max_name < name_col && max_name >= 18) name_col = max_name + 2
+                |  for (i = 1; i <= count; i++) {
+                |    ic = pick_icon(kinds[i], bases[i])
+                |    cl = pick_color(kinds[i], bases[i])
+                |    vis = icon_w + length(names[i])
+                |    if (vis <= name_col) {
+                |      pad = name_col - vis
+                |      printf "%s%s%s%s%*s  %s%7s%s  %s%s%s\n", cl, ic, names[i], rst, pad, "", c_sz, sizes[i], rst, dim, dates[i], rst
+                |    } else {
+                |      # Never silently truncate long filenames on narrow phones
+                |      printf "%s%s%s%s\n", cl, ic, names[i], rst
+                |      printf "%*s  %s%7s%s  %s%s%s\n", name_col, "", c_sz, sizes[i], rst, dim, dates[i], rst
+                |    }
+                |  }
+                |}
+                |'
+                """.trimMargin() + "\n"
+            lsHelper.writeText(script)
+            runCatching { lsHelper.setExecutable(true, false) }
+            runCatching { Os.chmod(lsHelper.absolutePath, 493) } // 0755
+            return lsHelper
+        }
+
+        /**
+         * next12.md Phase 4: Shared atomic terminal-style.json helpers (pure Kotlin — safe in JVM unit tests).
+         */
+        data class TerminalStyleState(
+            val promptStyle: String = "powerline",
+            val nerdFontIcons: Boolean = true,
+            val cleanLs: Boolean = true
+        )
+
+        fun terminalStyleFile(homeDir: File): File =
+            File(homeDir, ".config/opencode/terminal-style.json")
+
+        fun readTerminalStyle(homeDir: File): TerminalStyleState {
+            val f = terminalStyleFile(homeDir)
+            if (!f.exists()) return TerminalStyleState()
+            return runCatching {
+                val txt = f.readText()
+                val style = if (Regex(""""promptStyle"\s*:\s*"classic"""").containsMatchIn(txt)) {
+                    "classic"
+                } else {
+                    "powerline"
+                }
+                val icons = !Regex(""""nerdFontIcons"\s*:\s*false""").containsMatchIn(txt)
+                val clean = !Regex(""""cleanLs"\s*:\s*false""").containsMatchIn(txt)
+                TerminalStyleState(promptStyle = style, nerdFontIcons = icons, cleanLs = clean)
+            }.getOrDefault(TerminalStyleState())
+        }
+
+        fun writeTerminalStyle(
+            homeDir: File,
+            promptStyle: String = "powerline",
+            nerdFontIcons: Boolean = true,
+            cleanLs: Boolean = true
+        ): File {
+            val normalizedStyle = if (promptStyle == "classic") "classic" else "powerline"
+            val target = terminalStyleFile(homeDir)
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            val json = """
+                |{
+                |  "version": 1,
+                |  "promptStyle": "$normalizedStyle",
+                |  "nerdFontIcons": $nerdFontIcons,
+                |  "cleanLs": $cleanLs,
+                |  "lsColumnOrder": "name-size-date",
+                |  "updatedAt": ${System.currentTimeMillis()}
+                |}
+                """.trimMargin() + "\n"
+            tmp.writeText(json)
+            if (!tmp.renameTo(target)) {
+                target.writeText(json)
+                tmp.delete()
+            }
+            return target
+        }
+
+        /**
+         * Creates `$PREFIX/etc/freecode-vterm.bashrc` and `$PREFIX/bin/freecode-vterm` (0755)
+         * running stock Termux binaries inside a per-process `proot` virtual bind-mount.
+         * Zero edits to real `/data/data/com.termux`, zero ELF binary patching needed.
+         */
+        fun ensureFreecodeVterm(
+            prefixDir: File,
+            homeDir: File,
+            sdCards: List<String> = emptyList()
+        ): File {
+            val etcDir = File(prefixDir, "etc").apply { mkdirs() }
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val tmpDir = File(prefixDir, "tmp").apply { mkdirs() }
+            ensureFreecodePrompt(prefixDir)
+            ensureFreecodeLs(prefixDir)
+            val rcFile = File(etcDir, "freecode-vterm.bashrc")
+            val vterm = File(binDir, "freecode-vterm")
+            val shBin = File(binDir, "sh").let { if (it.exists()) it.absolutePath else "/system/bin/sh" }
+            val realPrefix = prefixDir.absolutePath
+            val realHome = homeDir.absolutePath
+            val innerRc = "$TERMUX_VIRTUAL_PREFIX/etc/freecode-vterm.bashrc"
+
+            rcFile.writeText(
+                """
+                |# FREE-CODE Virtual-Termux (proot) interactive bashrc
+                |export PREFIX="$TERMUX_VIRTUAL_PREFIX"
+                |export HOME="$TERMUX_VIRTUAL_HOME"
+                |export TMPDIR="$TERMUX_VIRTUAL_PREFIX/tmp"
+                |export LD_LIBRARY_PATH="$TERMUX_VIRTUAL_PREFIX/lib"
+                |export PATH="$TERMUX_VIRTUAL_PREFIX/bin:/system/bin:/system/xbin"
+                |export COMPOSER_HOME="$TERMUX_VIRTUAL_HOME/.composer"
+                |export BROWSER="$TERMUX_VIRTUAL_PREFIX/bin/xdg-open"
+                |export TERM="${'$'}{TERM:-xterm-256color}"
+                |unset LD_PRELOAD APT_CONFIG DPKG_ADMINDIR GIT_CONFIG_NOSYSTEM
+                |case "${'$'}-" in
+                |  *i*) stty onlcr 2>/dev/null || true ;;
+                |esac
+                |export PS1='freecode:\w \$ '
+                |if [ -f "$TERMUX_VIRTUAL_PREFIX/etc/bash.bashrc" ]; then
+                |  . "$TERMUX_VIRTUAL_PREFIX/etc/bash.bashrc" 2>/dev/null || true
+                |fi
+                |if [ -f "$TERMUX_VIRTUAL_PREFIX/etc/freecode-prompt.sh" ]; then
+                |  . "$TERMUX_VIRTUAL_PREFIX/etc/freecode-prompt.sh"
+                |fi
+                |if [ -f "$TERMUX_VIRTUAL_HOME/.freecode_bashrc" ]; then
+                |  . "$TERMUX_VIRTUAL_HOME/.freecode_bashrc"
+                |fi
+                |if [ -n "${'$'}PS1" ] && [ -z "${'$'}FREECODE_BANNER_SHOWN" ]; then
+                |  export FREECODE_BANNER_SHOWN=1
+                |  printf '\033[38;5;244mFREE-CODE [vTerm] · %s\033[0m\n' "${'$'}PWD"
+                |fi
+                """.trimMargin() + "\n"
+            )
+
+            // Build shell-quoted static bind args computed cleanly at generation time
+            val bindArgs = buildProotBindArgs(realPrefix, realHome, sdCards)
+            val bindBlock = bindArgs.chunked(2).joinToString(" \\\n") { pair ->
+                val spec = pair[1].replace("'", "'\\''")
+                "  -b '$spec'"
+            }
+
+            vterm.writeText(
+                """
+                |#!$shBin
+                |# FREE-CODE Virtual-Termux (proot) launcher — next11.md Phase 1
+                |REAL_PREFIX="$realPrefix"
+                |REAL_HOME="$realHome"
+                |VIRT_PREFIX="$TERMUX_VIRTUAL_PREFIX"
+                |VIRT_HOME="$TERMUX_VIRTUAL_HOME"
+                |
+                |HAS_C=0
+                |COUNT=$#
+                |i=0
+                |while [ "${'$'}i" -lt "${'$'}COUNT" ]; do
+                |  arg="$1"
+                |  shift
+                |  i=$((i + 1))
+                |  case "${'$'}arg" in
+                |    -l|--login|-i|--interactive) ;;
+                |    -c) HAS_C=1; set -- "$@" "${'$'}arg" ;;
+                |    *) set -- "$@" "${'$'}arg" ;;
+                |  esac
+                |done
+                |
+                |# Recursion guard: already inside proot virtual-termux namespace
+                |if [ "${'$'}{FREECODE_IN_PROOT:-0}" = "1" ]; then
+                |  if [ "${'$'}HAS_C" -eq 1 ]; then
+                |    exec "${'$'}VIRT_PREFIX/bin/bash" --noprofile --norc "$@"
+                |  fi
+                |  exec "${'$'}VIRT_PREFIX/bin/bash" --noprofile --rcfile "$innerRc" -i "$@"
+                |fi
+                |
+                |# Fallback cleanly to native freecode-shell if proot binary is unavailable
+                |if [ ! -x "${'$'}REAL_PREFIX/bin/proot" ]; then
+                |  if [ "${'$'}HAS_C" -eq 1 ]; then
+                |    exec "${'$'}REAL_PREFIX/bin/freecode-shell" "$@"
+                |  fi
+                |  exec "${'$'}REAL_PREFIX/bin/freecode-shell" "$@"
+                |fi
+                |
+                |# Map host working directory to virtual namespace; keep shared storage verbatim
+                |HOST_PWD="${'$'}{PWD:-${'$'}REAL_HOME}"
+                |case "${'$'}HOST_PWD" in
+                |  "${'$'}REAL_PREFIX") INNER_PWD="${'$'}VIRT_PREFIX" ;;
+                |  "${'$'}REAL_PREFIX"/*) INNER_PWD="${'$'}VIRT_PREFIX${'$'}{HOST_PWD#${'$'}REAL_PREFIX}" ;;
+                |  "${'$'}REAL_HOME") INNER_PWD="${'$'}VIRT_HOME" ;;
+                |  "${'$'}REAL_HOME"/*) INNER_PWD="${'$'}VIRT_HOME${'$'}{HOST_PWD#${'$'}REAL_HOME}" ;;
+                |  *) INNER_PWD="${'$'}HOST_PWD" ;;
+                |esac
+                |
+                |export PROOT_TMP_DIR="${tmpDir.absolutePath}"
+                |export LD_LIBRARY_PATH="${'$'}REAL_PREFIX/lib"
+                |if [ "${'$'}{FREECODE_PROOT_NO_SECCOMP:-0}" = "1" ]; then
+                |  export PROOT_NO_SECCOMP=1
+                |fi
+                |unset LD_PRELOAD
+                |
+                |INNER_BASH_ARGS="--noprofile --rcfile $innerRc -i"
+                |if [ "${'$'}HAS_C" -eq 1 ]; then
+                |  INNER_BASH_ARGS="--noprofile --norc"
+                |fi
+                |
+                |exec "${'$'}REAL_PREFIX/bin/proot" \
+                |$bindBlock \
+                |  -w "${'$'}INNER_PWD" \
+                |  /system/bin/env \
+                |    FREECODE_IN_PROOT=1 \
+                |    PREFIX="${'$'}VIRT_PREFIX" \
+                |    HOME="${'$'}VIRT_HOME" \
+                |    TMPDIR="${'$'}VIRT_PREFIX/tmp" \
+                |    LD_LIBRARY_PATH="${'$'}VIRT_PREFIX/lib" \
+                |    PATH="${'$'}VIRT_PREFIX/bin:/system/bin:/system/xbin" \
+                |    TERM="${'$'}{TERM:-xterm-256color}" \
+                |    COLORTERM="${'$'}{COLORTERM:-truecolor}" \
+                |    TERMINFO="${'$'}VIRT_PREFIX/share/terminfo" \
+                |    COMPOSER_HOME="${'$'}VIRT_HOME/.composer" \
+                |    BROWSER="${'$'}VIRT_PREFIX/bin/xdg-open" \
+                |    FREECODE_ANDROID_BRIDGE="${'$'}{FREECODE_ANDROID_BRIDGE:-}" \
+                |    FREECODE_ANDROID_TOKEN="${'$'}{FREECODE_ANDROID_TOKEN:-}" \
+                |    FREECODE_GATEWAY_PORT="${'$'}{FREECODE_GATEWAY_PORT:-}" \
+                |    FREECODE_ACTIVE_ROOT="${'$'}{FREECODE_ACTIVE_ROOT:-}" \
+                |    FREECODE_PROMPT_STYLE="${'$'}{FREECODE_PROMPT_STYLE:-}" \
+                |    FREECODE_NERD_ICONS="${'$'}{FREECODE_NERD_ICONS:-}" \
+                |    FREECODE_LS_CLEAN="${'$'}{FREECODE_LS_CLEAN:-}" \
+                |    NO_COLOR="${'$'}{NO_COLOR:-}" \
+                |    ENV="$innerRc" \
+                |    BASH_ENV="$innerRc" \
+                |    "${'$'}VIRT_PREFIX/bin/bash" ${'$'}INNER_BASH_ARGS "$@"
+                """.trimMargin() + "\n"
+            )
+            runCatching { vterm.setExecutable(true, false) }
+            runCatching { Os.chmod(vterm.absolutePath, 493) } // 0755
+            return vterm
         }
 
         fun ensureSystemShims(prefixDir: File, homeDir: File) {

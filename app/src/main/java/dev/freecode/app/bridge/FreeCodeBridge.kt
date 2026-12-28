@@ -618,6 +618,16 @@ class FreeCodeBridge(
             val saved = prefs.edit().putString(KEY_TERMINAL_PREFS_JSON, json).commit()
             if (saved) {
                 val detail = runCatching { JSONObject(json) }.getOrElse { JSONObject() }
+                // next12.md Phase 4: Mirror prompt & clean-ls settings to ~/.config/opencode/terminal-style.json
+                runCatching {
+                    val homeDir = File(context.filesDir, "home")
+                    val cur = BootstrapManager.readTerminalStyle(homeDir)
+                    val style = detail.optString("promptStyle", cur.promptStyle)
+                        .let { if (it == "classic" || it == "powerline") it else cur.promptStyle }
+                    val icons = if (detail.has("nerdFontIcons")) detail.optBoolean("nerdFontIcons", cur.nerdFontIcons) else cur.nerdFontIcons
+                    val clean = if (detail.has("cleanLs")) detail.optBoolean("cleanLs", cur.cleanLs) else cur.cleanLs
+                    BootstrapManager.writeTerminalStyle(homeDir, style, icons, clean)
+                }
                 onEmitWebEvent("freecode:terminal-prefs-changed", detail)
             }
             saved
@@ -902,6 +912,6 @@ class FreeCodeBridge(
         private const val TERMINAL_PREFS_NAME = "freecode_terminal_prefs"
         private const val KEY_TERMINAL_PREFS_JSON = "prefs_json"
         private const val DEFAULT_TERMINAL_PREFS_JSON =
-            """{"logLevel":"normal","keyLogging":false,"pluginErrorNotifications":true,"crashReportNotifications":true,"softKeyboardEnabled":true,"softKeyboardOnlyIfNoHardware":false,"marginAdjustment":true,"fontSize":7,"themePreset":"ember-dark","cursorStyle":"underline","cursorBlink":true}"""
+            """{"logLevel":"normal","keyLogging":false,"pluginErrorNotifications":true,"crashReportNotifications":true,"softKeyboardEnabled":true,"softKeyboardOnlyIfNoHardware":false,"marginAdjustment":true,"fontSize":7,"themePreset":"ember-dark","cursorStyle":"underline","cursorBlink":true,"promptStyle":"powerline","nerdFontIcons":true,"cleanLs":true}"""
     }
 }

@@ -3361,6 +3361,76 @@ export class OpencodeApiClient {
     }>("/api/experimental/memory/mcp/flush", { method: "POST", body: JSON.stringify({ server }) }, true);
     return res.data;
   }
+
+  // next11.md Phase 4: Standalone proot Virtual-Termux runtime mode
+  async getRuntimeMode() {
+    const res = await this.request<{
+      data: {
+        version: number;
+        mode: "virtual-termux" | "native-fast";
+        noSeccomp: boolean;
+        prootAvailable: boolean;
+        vtermAvailable: boolean;
+        probeOk: boolean;
+        innerPrefix: string;
+        activeRoot: string;
+        updatedAt: number;
+        error?: string;
+      };
+    }>("/api/experimental/runtime/mode", {}, true);
+    return res.data;
+  }
+
+  async setRuntimeMode(patch: { mode: "virtual-termux" | "native-fast"; noSeccomp?: boolean }) {
+    const res = await this.request<{
+      data: {
+        version: number;
+        mode: "virtual-termux" | "native-fast";
+        noSeccomp: boolean;
+        prootAvailable: boolean;
+        vtermAvailable: boolean;
+        probeOk: boolean;
+        innerPrefix: string;
+        activeRoot: string;
+        updatedAt: number;
+        error?: string;
+      };
+    }>("/api/experimental/runtime/mode", { method: "PUT", body: JSON.stringify(patch) }, true);
+    return res.data;
+  }
+
+  // next12.md Phase 4: Shared Screenshot-3 bash prompt & clean ls style sync
+  async getTerminalStyle() {
+    const res = await this.request<{
+      data: {
+        version: number;
+        promptStyle: "powerline" | "classic";
+        nerdFontIcons: boolean;
+        cleanLs: boolean;
+        lsColumnOrder: "name-size-date";
+        updatedAt: number;
+      };
+    }>("/api/experimental/terminal/style", {}, true);
+    return res.data;
+  }
+
+  async setTerminalStyle(patch: {
+    promptStyle?: "powerline" | "classic";
+    nerdFontIcons?: boolean;
+    cleanLs?: boolean;
+  }) {
+    const res = await this.request<{
+      data: {
+        version: number;
+        promptStyle: "powerline" | "classic";
+        nerdFontIcons: boolean;
+        cleanLs: boolean;
+        lsColumnOrder: "name-size-date";
+        updatedAt: number;
+      };
+    }>("/api/experimental/terminal/style", { method: "PUT", body: JSON.stringify(patch) }, true);
+    return res.data;
+  }
 }
 
 export const opencodeClient = new OpencodeApiClient();

@@ -306,6 +306,11 @@ export const App: React.FC = () => {
   const importedMcpSignaturesRef = useRef<Map<string, string>>(new Map());
   const syncDebouncerRef = useRef(createKeyedDebouncer(200));
   const wasSseConnectedRef = useRef(false);
+  const runningSessionsRef = useRef<Set<string>>(new Set());
+  const lastMessagesSyncRef = useRef<{ sessionId: string; at: number }>({ sessionId: "", at: 0 });
+  useEffect(() => {
+    runningSessionsRef.current = runningSessions;
+  }, [runningSessions]);
 
   const syncConnectionFromNative = useCallback(() => {
     const conn = nativeBridge.getServerConnectionInfo();
@@ -762,8 +767,20 @@ export const App: React.FC = () => {
   }, [syncMcpJsonConfigs]);
 
   const loadSessionMessages = useCallback(
-    async (sessionId: string) => {
-      setLoadingMessages(true);
+    async (sessionId: string, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const now = Date.now();
+      // Dedupe overlapping background syncs (e.g. reconnect-sync + server.connected firing together)
+      if (
+        silent &&
+        lastMessagesSyncRef.current.sessionId === sessionId &&
+        now - lastMessagesSyncRef.current.at < 1500
+      ) {
+        return;
+      }
+      if (!silent) {
+        setLoadingMessages(true);
+      }
       try {
         const [msgs, perms, formsList, diffEntries, ctxUsage, presentedList, promptList, sugList] = await Promise.all([
           opencodeClient.listMessages(sessionId),
@@ -775,7 +792,30 @@ export const App: React.FC = () => {
           opencodeClient.listSessionPrompts(sessionId).catch(() => [] as InteractivePromptItem[]),
           opencodeClient.listSessionSuggestions(sessionId).catch(() => [] as SuggestedInstallItem[]),
         ]);
-        setMessages(msgs);
+        lastMessagesSyncRef.current = { sessionId, at: Date.now() };
+        const isStreamingNow = runningSessionsRef.current.has(sessionId);
+        setMessages((prev) => {
+          if (!silent || !isStreamingNow || prev.length === 0) {
+            return msgs;
+          }
+          // Preserve live in-flight assistant chunks that haven't been flushed to server DB yet
+          const prevById = new Map(prev.map((m) => [m.id, m]));
+          const serverIds = new Set(msgs.map((m) => m.id));
+          const merged = msgs.map((srvMsg) => {
+            if (srvMsg.type !== "assistant") return srvMsg;
+            const localMsg = prevById.get(srvMsg.id);
+            if (!localMsg || localMsg.type !== "assistant") return srvMsg;
+            const localLen = JSON.stringify(localMsg.content).length;
+            const srvLen = JSON.stringify(srvMsg.content).length;
+            return localLen > srvLen ? localMsg : srvMsg;
+          });
+          // Keep any trailing local placeholder/streaming assistant turn not yet returned by server
+          const trailingMsg = prev[prev.length - 1];
+          if (trailingMsg && trailingMsg.type === "assistant" && !serverIds.has(trailingMsg.id)) {
+            merged.push(trailingMsg);
+          }
+          return merged;
+        });
         if (perms.length > 0) setPendingPermissions(perms);
         if (formsList.length > 0) setPendingForms(formsList);
         setContextUsage(ctxUsage);
@@ -807,9 +847,13 @@ export const App: React.FC = () => {
           setDiffs(metaDiffs);
         }
       } catch (err) {
-        pushToast(`Failed to load messages: ${(err as Error).message}`, "danger");
+        if (!silent) {
+          pushToast(`Failed to load messages: ${(err as Error).message}`, "danger");
+        }
       } finally {
-        setLoadingMessages(false);
+        if (!silent) {
+          setLoadingMessages(false);
+        }
       }
     },
     [pushToast],
@@ -929,7 +973,7 @@ export const App: React.FC = () => {
                 syncDebouncerRef.current.schedule("reconnect-sync", () => {
                   void refreshMetadata(false);
                   if (activeSessionRef.current) {
-                    void loadSessionMessages(activeSessionRef.current);
+                    void loadSessionMessages(activeSessionRef.current, { silent: true });
                     void loadWorkspaceArtifacts(activeSessionRef.current);
                   }
                 });
@@ -999,7 +1043,7 @@ export const App: React.FC = () => {
             debouncer.schedule("full_resync", () => {
               void refreshMetadata(false);
               if (activeSessionRef.current) {
-                void loadSessionMessages(activeSessionRef.current);
+                void loadSessionMessages(activeSessionRef.current, { silent: true });
                 void loadWorkspaceArtifacts(activeSessionRef.current);
               }
             });
@@ -1021,7 +1065,7 @@ export const App: React.FC = () => {
             });
           } else if (slice === "messages" && sid && sid === activeSessionRef.current) {
             debouncer.schedule(`messages:${sid}`, () => {
-              void loadSessionMessages(sid);
+              void loadSessionMessages(sid, { silent: true });
             });
           } else if (slice === "context" && sid && sid === activeSessionRef.current) {
             debouncer.schedule(`context:${sid}`, () => {
@@ -1247,7 +1291,9 @@ export const App: React.FC = () => {
         evType === "freecode.marketplace.suggested" ||
         evType === "freecode.workspace.updated" ||
         evType === "freecode.workspace.clone.progress" ||
-        evType === "freecode.storage.updated"
+        evType === "freecode.storage.updated" ||
+        evType === "freecode.runtime.updated" ||
+        evType === "freecode.terminal.style.updated"
       ) {
         if (evType === "freecode.files.presented") {
           const payload = (ev.data || {}) as {
@@ -1341,6 +1387,28 @@ export const App: React.FC = () => {
         } else if (evType === "freecode.storage.updated") {
           const st = ev.data as unknown as StorageStatusInfo;
           if (st && typeof st.granted === "boolean") setStorageStatus(st);
+        } else if (evType === "freecode.terminal.style.updated") {
+          const ts = (ev.data || {}) as {
+            promptStyle?: "powerline" | "classic";
+            nerdFontIcons?: boolean;
+            cleanLs?: boolean;
+          };
+          const detail: Record<string, unknown> = {};
+          if (ts.promptStyle === "powerline" || ts.promptStyle === "classic") {
+            detail.promptStyle = ts.promptStyle;
+          }
+          if (typeof ts.nerdFontIcons === "boolean") detail.nerdFontIcons = ts.nerdFontIcons;
+          if (typeof ts.cleanLs === "boolean") detail.cleanLs = ts.cleanLs;
+          if (Object.keys(detail).length > 0 && typeof window !== "undefined") {
+            try {
+              const raw = localStorage.getItem("freecode:terminalPrefs");
+              const cur = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+              localStorage.setItem("freecode:terminalPrefs", JSON.stringify({ ...cur, ...detail }));
+            } catch {
+              // ignore storage errors
+            }
+            window.dispatchEvent(new CustomEvent("freecode:terminal-prefs-changed", { detail }));
+          }
         }
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent(evType, { detail: ev.data }));
@@ -2750,6 +2818,7 @@ export const App: React.FC = () => {
                   }
                 }}
                 onCycleAgent={handleCycleAgent}
+                onSelectAgent={(agentId) => void handleSelectAgent(agentId)}
                 contextUsed={contextUsed}
                 contextLimit={contextLimit}
                 sessionTokens={sessionTokens}

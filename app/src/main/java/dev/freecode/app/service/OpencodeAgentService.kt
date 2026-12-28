@@ -412,11 +412,28 @@ class OpencodeAgentService : Service() {
             val nodeBin = File(prefix, "bin/node")
             val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
             BootstrapManager.patchShebangsInPrefix(prefix)
-            runCatching { bootstrapManager.ensurePackageManagerReady() }
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
-
             val fcShell = BootstrapManager.ensureFreecodeShell(prefix, home)
+            val fcVterm = runCatching { bootstrapManager.ensureFreecodeVterm() }.getOrNull()
             BootstrapManager.ensureSystemShims(prefix, home)
+            val requestedMode = bootstrapManager.getRuntimeMode()
+            val vtermProbe = if (requestedMode == BootstrapManager.RUNTIME_MODE_VIRTUAL && fcVterm != null) {
+                bootstrapManager.probeVirtualTermux()
+            } else null
+            val useVirtualTermux = requestedMode == BootstrapManager.RUNTIME_MODE_VIRTUAL && vtermProbe?.ok == true
+            val effectiveMode = if (useVirtualTermux) BootstrapManager.RUNTIME_MODE_VIRTUAL else BootstrapManager.RUNTIME_MODE_NATIVE
+            val effectiveNoSeccomp = vtermProbe?.noSeccomp ?: bootstrapManager.getRuntimeProotNoSeccomp()
+            if (useVirtualTermux) {
+                BootstrapManager.restoreStockDpkgIfBackedUp(prefix)
+            } else {
+                runCatching { bootstrapManager.ensurePackageManagerReady() }
+            }
+            bootstrapManager.persistRuntimeMode(
+                effectiveMode,
+                noSeccomp = effectiveNoSeccomp,
+                probeOk = if (requestedMode == BootstrapManager.RUNTIME_MODE_VIRTUAL) (vtermProbe?.ok == true) else true,
+                error = if (requestedMode == BootstrapManager.RUNTIME_MODE_VIRTUAL && vtermProbe?.ok != true) vtermProbe?.error else null
+            )
             BootstrapManager.applySandboxEnvironment(env, prefix, home)
             ensureAndroidBridgeServer()
             if (bridgePort > 0 && bridgeToken.isNotEmpty()) {
@@ -424,7 +441,13 @@ class OpencodeAgentService : Service() {
                 env["FREECODE_ANDROID_TOKEN"] = bridgeToken
             }
             env["BROWSER"] = File(prefix, "bin/xdg-open").absolutePath
-            env["SHELL"] = fcShell.absolutePath
+            env["SHELL"] = if (useVirtualTermux && fcVterm != null) fcVterm.absolutePath else fcShell.absolutePath
+            env["FREECODE_RUNTIME_MODE"] = effectiveMode
+            env["FREECODE_PROOT_NO_SECCOMP"] = if (effectiveNoSeccomp) "1" else "0"
+            val termStyle = BootstrapManager.readTerminalStyle(home)
+            env["FREECODE_PROMPT_STYLE"] = termStyle.promptStyle
+            env["FREECODE_NERD_ICONS"] = if (termStyle.nerdFontIcons) "1" else "0"
+            env["FREECODE_LS_CLEAN"] = if (termStyle.cleanLs) "1" else "0"
             env["FREECODE_ACTIVE_ROOT"] = workspace.absolutePath
             env["FREECODE_GATEWAY_PORT"] = launchPort.toString()
             env["FREECODE_STORAGE_ROOT"] = bootstrapManager.sharedStorageDir.absolutePath
@@ -824,6 +847,17 @@ class OpencodeAgentService : Service() {
                             if (err != null) put("error", err)
                         }
                         reply(200, "OK", out.toString())
+                    }
+                    method == "GET" && path == "/runtime/mode" -> {
+                        reply(200, "OK", bootstrapManager.getRuntimeModeSnapshot().toString())
+                    }
+                    method == "POST" && path == "/runtime/mode" -> {
+                        val reqJson = runCatching { org.json.JSONObject(bodyText.ifBlank { "{}" }) }
+                            .getOrElse { org.json.JSONObject() }
+                        val requested = reqJson.optString("mode", BootstrapManager.RUNTIME_MODE_VIRTUAL)
+                        val noSec = if (reqJson.has("noSeccomp")) reqJson.optBoolean("noSeccomp") else null
+                        val updated = bootstrapManager.setRuntimeMode(requested, noSec)
+                        reply(200, "OK", updated.toString())
                     }
                     else -> reply(404, "Not Found", "Unknown endpoint")
                 }

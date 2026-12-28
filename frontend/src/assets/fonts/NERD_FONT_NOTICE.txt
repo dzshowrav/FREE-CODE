@@ -1,0 +1,6 @@
+JetBrainsMonoNL Nerd Font Mono Regular (single-weight Regular)
+Source: https://github.com/ryanoasis/nerd-fonts/raw/v3.3.0/patched-fonts/JetBrainsMono/NoLigatures/Regular/JetBrainsMonoNLNerdFontMono-Regular.ttf
+File: freecode_nerd_mono.ttf
+SHA-256: 6cfeffcad3f4f79f4b8899fc1dc628804bf88c40da70a684063d4e761b6dce78
+License: SIL Open Font License 1.1 (JetBrains Mono + Nerd Fonts patcher)
+Purpose: Full icon coverage (Powerline, box-drawing, Devicons, Octicons, Font Awesome, Codicons) for FREE-CODE bash prompt and clean ls/la/ll output.

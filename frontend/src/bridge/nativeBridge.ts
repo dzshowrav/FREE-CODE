@@ -188,6 +188,9 @@ export const nativeBridge = {
     themePreset: "ember-dark" | "oled" | "ember-light" | "catppuccin";
     cursorStyle: "underline" | "block" | "bar";
     cursorBlink: boolean;
+    promptStyle?: "powerline" | "classic";
+    nerdFontIcons?: boolean;
+    cleanLs?: boolean;
   }): boolean {
     const json = JSON.stringify(prefs);
     try {
@@ -214,6 +217,9 @@ export const nativeBridge = {
     themePreset: "ember-dark" | "oled" | "ember-light" | "catppuccin";
     cursorStyle: "underline" | "block" | "bar";
     cursorBlink: boolean;
+    promptStyle?: "powerline" | "classic";
+    nerdFontIcons?: boolean;
+    cleanLs?: boolean;
   } {
     const fallback = {
       logLevel: "normal" as const,
@@ -227,6 +233,9 @@ export const nativeBridge = {
       themePreset: "ember-dark" as const,
       cursorStyle: "underline" as const,
       cursorBlink: true,
+      promptStyle: "powerline" as const,
+      nerdFontIcons: true,
+      cleanLs: true,
     };
     const native = getNative();
     const raw = native?.getTerminalPreferences?.() ?? (() => {

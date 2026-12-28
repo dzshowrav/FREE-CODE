@@ -242,7 +242,8 @@ class BootstrapManagerUnitTest {
                 storageGranted = true,
                 storageReadable = true,
                 storageWritable = true,
-                sdCardRoots = listOf("/storage/ABCD-1234")
+                sdCardRoots = listOf("/storage/ABCD-1234"),
+                runtimeMode = BootstrapManager.RUNTIME_MODE_VIRTUAL
             )
             val txt = envFile.readText()
             assertTrue(txt.contains("Active root workspace: `${ws.absolutePath}`"))
@@ -250,6 +251,154 @@ class BootstrapManagerUnitTest {
             assertTrue(txt.contains("/storage/ABCD-1234"))
             assertTrue(txt.contains("OS-restricted"))
             assertTrue(txt.contains("token-optimizer"))
+            assertTrue(txt.contains("Shell runtime mode: `virtual-termux`"))
+            assertTrue(txt.contains("freecode-vterm"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun virtualTermuxPathMappingAndBindArgsWorkCleanly() {
+        val realPrefix = "/data/data/dev.freecode.app/files/usr"
+        val realHome = "/data/data/dev.freecode.app/files/home"
+        assertEquals(
+            BootstrapManager.TERMUX_VIRTUAL_PREFIX,
+            BootstrapManager.mapHostToVirtualPath(realPrefix, realPrefix, realHome)
+        )
+        assertEquals(
+            "${BootstrapManager.TERMUX_VIRTUAL_PREFIX}/bin/php",
+            BootstrapManager.mapHostToVirtualPath("$realPrefix/bin/php", realPrefix, realHome)
+        )
+        assertEquals(
+            "${BootstrapManager.TERMUX_VIRTUAL_HOME}/workspace",
+            BootstrapManager.mapHostToVirtualPath("$realHome/workspace", realPrefix, realHome)
+        )
+        // Prefix boundary guard: `/home2` must NOT be rewritten
+        assertEquals(
+            "/data/data/dev.freecode.app/files/home2/app",
+            BootstrapManager.mapHostToVirtualPath("/data/data/dev.freecode.app/files/home2/app", realPrefix, realHome)
+        )
+        // Shared storage stays verbatim
+        assertEquals(
+            "/storage/emulated/0/Download/gbazar-laravel",
+            BootstrapManager.mapHostToVirtualPath("/storage/emulated/0/Download/gbazar-laravel", realPrefix, realHome)
+        )
+
+        val binds = BootstrapManager.buildProotBindArgs(
+            realPrefix = realPrefix,
+            realHome = realHome,
+            sdCards = listOf("/storage/1234-5678", "/storage/missing-sd"),
+            pathExists = { it in setOf("/dev", "/proc", "/system", "/storage/emulated/0", "/storage/1234-5678") }
+        )
+        assertTrue(binds.contains("$realPrefix:${BootstrapManager.TERMUX_VIRTUAL_PREFIX}"))
+        assertTrue(binds.contains("$realHome:${BootstrapManager.TERMUX_VIRTUAL_HOME}"))
+        assertTrue(binds.contains("/storage/emulated/0:/storage/emulated/0"))
+        assertTrue(binds.contains("/storage/1234-5678:/storage/1234-5678"))
+        assertFalse(binds.contains("/storage/missing-sd:/storage/missing-sd"))
+        assertFalse(binds.contains("/vendor:/vendor"))
+    }
+
+    @Test
+    fun ensureFreecodeVtermWritesLauncherWithGuardsAndBridgePassthrough() {
+        val tmpRoot = Files.createTempDirectory("fc-vterm-test").toFile()
+        try {
+            val prefix = File(tmpRoot, "usr").apply { mkdirs() }
+            val home = File(tmpRoot, "home").apply { mkdirs() }
+            val vterm = BootstrapManager.ensureFreecodeVterm(prefix, home, emptyList())
+            assertTrue(vterm.exists())
+            assertTrue(vterm.canExecute())
+            val script = vterm.readText()
+            assertTrue(script.contains("FREECODE_IN_PROOT"))
+            assertTrue(script.contains("PROOT_TMP_DIR"))
+            assertTrue(script.contains("FREECODE_PROOT_NO_SECCOMP"))
+            assertTrue(script.contains("FREECODE_ANDROID_BRIDGE"))
+            assertTrue(script.contains("FREECODE_ACTIVE_ROOT"))
+            assertTrue(script.contains(BootstrapManager.TERMUX_VIRTUAL_PREFIX))
+            assertTrue(script.contains(BootstrapManager.TERMUX_VIRTUAL_HOME))
+            assertTrue(File(prefix, "etc/freecode-vterm.bashrc").exists())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoreStockDpkgIfBackedUpRestoresExecutableBinaries() {
+        val tmpRoot = Files.createTempDirectory("fc-dpkg-restore").toFile()
+        try {
+            val binDir = File(tmpRoot, "usr/bin").apply { mkdirs() }
+            val stockBytes = byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 1, 2, 3)
+            val patchedBytes = byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 9, 9, 9)
+            File(binDir, "dpkg.bak").writeBytes(stockBytes)
+            File(binDir, "dpkg").writeBytes(patchedBytes)
+            val count = BootstrapManager.restoreStockDpkgIfBackedUp(File(tmpRoot, "usr"))
+            assertEquals(1, count)
+            assertTrue(stockBytes.contentEquals(File(binDir, "dpkg").readBytes()))
+            assertTrue(File(binDir, "dpkg").canExecute())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ensureFreecodePromptAndLsProvisionBothModesAndCleanOrder() {
+        val tmpRoot = Files.createTempDirectory("fc-prompt-ls-test").toFile()
+        try {
+            val prefix = File(tmpRoot, "usr").apply { mkdirs() }
+            val home = File(tmpRoot, "home").apply { mkdirs() }
+            File(prefix, "bin").mkdirs()
+
+            BootstrapManager.ensureFreecodeShell(prefix, home)
+            BootstrapManager.ensureFreecodeVterm(prefix, home, emptyList())
+
+            val promptFile = File(prefix, "etc/freecode-prompt.sh")
+            val lsHelper = File(prefix, "bin/freecode-ls")
+            assertTrue(promptFile.exists())
+            assertTrue(lsHelper.exists())
+            assertTrue(lsHelper.canExecute())
+
+            val promptScript = promptFile.readText()
+            assertTrue(promptScript.contains("""\[\033["""))
+            assertTrue(promptScript.contains("--no-optional-locks"))
+            assertTrue(promptScript.contains("terminal-style.json"))
+            assertTrue(promptScript.contains("freecode-ls --all"))
+            assertTrue(promptScript.contains("freecode-ls --grid"))
+
+            val nativeRc = File(prefix, "etc/freecode.bashrc").readText()
+            val vtermRc = File(prefix, "etc/freecode-vterm.bashrc").readText()
+            assertTrue(nativeRc.contains("freecode-prompt.sh"))
+            assertTrue(vtermRc.contains("freecode-prompt.sh"))
+
+            val lsScript = lsHelper.readText()
+            assertTrue(lsScript.contains("lsd --group-dirs=first"))
+            assertTrue(lsScript.contains("--blocks name,size,date"))
+            assertTrue(lsScript.contains("exec ls"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun terminalStyleReadWriteIsAtomicAndPreservesDefaults() {
+        val tmpRoot = Files.createTempDirectory("fc-tstyle-test").toFile()
+        try {
+            val home = File(tmpRoot, "home").apply { mkdirs() }
+            val defaults = BootstrapManager.readTerminalStyle(home)
+            assertEquals("powerline", defaults.promptStyle)
+            assertTrue(defaults.nerdFontIcons)
+            assertTrue(defaults.cleanLs)
+
+            val saved = BootstrapManager.writeTerminalStyle(
+                homeDir = home,
+                promptStyle = "classic",
+                nerdFontIcons = false,
+                cleanLs = true
+            )
+            assertTrue(saved.exists())
+            val reloaded = BootstrapManager.readTerminalStyle(home)
+            assertEquals("classic", reloaded.promptStyle)
+            assertFalse(reloaded.nerdFontIcons)
+            assertTrue(reloaded.cleanLs)
         } finally {
             tmpRoot.deleteRecursively()
         }

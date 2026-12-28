@@ -49,6 +49,8 @@ export const CORE_SSE_EVENTS = [
   "freecode.workspace.updated",
   "freecode.workspace.clone.progress",
   "freecode.storage.updated",
+  "freecode.runtime.updated",
+  "freecode.terminal.style.updated",
 ] as const
 
 export function registerCoreMcpTool(def: CoreMcpToolDefinition, handler: CoreMcpToolHandler): void {

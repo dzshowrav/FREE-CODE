@@ -106,6 +106,16 @@ import {
   updateStorageStatusSnapshot,
   updateWorkspaceEntry,
 } from "./freecode-workspaces"
+import {
+  readRuntimeModeState,
+  resolveActiveShellLauncher,
+  syncRuntimeModeWithAndroidBridge,
+  writeRuntimeModeState,
+} from "./freecode-runtime-mode"
+import {
+  readTerminalStyleState,
+  writeTerminalStyleState,
+} from "./freecode-terminal-style"
 
 export interface ExtensionServerOptions {
   hostname: string
@@ -200,6 +210,8 @@ const MEMORY_MCP_CONFIG_RE = /^\/api\/experimental\/memory\/mcp\/config\/?$/
 const MEMORY_MCP_STATUS_RE = /^\/api\/experimental\/memory\/mcp\/status\/?$/
 const MEMORY_MCP_OUTBOX_RE = /^\/api\/experimental\/memory\/mcp\/outbox\/?$/
 const MEMORY_MCP_FLUSH_RE = /^\/api\/experimental\/memory\/mcp\/flush\/?$/
+const RUNTIME_MODE_RE = /^\/api\/experimental\/runtime\/mode\/?$/
+const TERMINAL_STYLE_RE = /^\/api\/experimental\/terminal\/style\/?$/
 const MEMORY_APPEND_RE = /^\/api\/experimental\/memory\/([^/]+)\/append\/?$/
 const MEMORY_ITEM_RE = /^\/api\/experimental\/memory\/([^/]+)\/?$/
 const PRESENTED_LIST_RE = /^\/api\/experimental\/session\/([^/]+)\/presented-files\/?$/
@@ -1351,6 +1363,56 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       emitCustomSseEvent("freecode.memory.updated", { action: "mcp_config_updated" })
       return sendJson(res, 200, { data: updated })
     }
+    if (RUNTIME_MODE_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const activeRoot = resolveRequestRootDir(req)
+      if (method === "GET") {
+        return sendJson(res, 200, { data: readRuntimeModeState(activeRoot) })
+      }
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const requested = body.mode === "native-fast" ? "native-fast" : "virtual-termux"
+        const noSec = typeof body.noSeccomp === "boolean" ? body.noSeccomp : undefined
+        const bridgeRes = await syncRuntimeModeWithAndroidBridge(requested, noSec)
+        const next = writeRuntimeModeState(
+          {
+            mode:
+              bridgeRes?.mode === "native-fast" || bridgeRes?.mode === "virtual-termux"
+                ? bridgeRes.mode
+                : requested,
+            noSeccomp: typeof bridgeRes?.noSeccomp === "boolean" ? bridgeRes.noSeccomp : noSec,
+            probeOk: typeof bridgeRes?.probeOk === "boolean" ? bridgeRes.probeOk : undefined,
+            error: typeof bridgeRes?.error === "string" ? bridgeRes.error : undefined,
+          },
+          activeRoot,
+        )
+        emitCustomSseEvent("freecode.runtime.updated", next as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: next })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to update runtime mode" })
+      }
+    }
+    if (TERMINAL_STYLE_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      if (method === "GET") {
+        return sendJson(res, 200, { data: readTerminalStyleState() })
+      }
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const next = writeTerminalStyleState({
+          promptStyle:
+            body.promptStyle === "classic" || body.promptStyle === "powerline"
+              ? body.promptStyle
+              : undefined,
+          nerdFontIcons: typeof body.nerdFontIcons === "boolean" ? body.nerdFontIcons : undefined,
+          cleanLs: typeof body.cleanLs === "boolean" ? body.cleanLs : undefined,
+        })
+        emitCustomSseEvent("freecode.terminal.style.updated", next as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: next })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to update terminal style" })
+      }
+    }
     if (method === "GET" && MEMORY_MCP_STATUS_RE.test(urlPath)) {
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
       const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
@@ -2482,13 +2544,22 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         if (!cmd) return sendJson(res, 400, { error: "command required" })
         const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : `sh_${Date.now()}`
         const prefix = process.env.PREFIX || ""
-        const fcShell = prefix ? join(prefix, "bin", "freecode-shell") : ""
-        const shellBin = fcShell && existsSync(fcShell) ? fcShell : "/bin/sh"
+        const launcher = resolveActiveShellLauncher(prefix)
+        const termStyle = readTerminalStyleState()
+        const shellBin = launcher.shellBin
+        const childEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          FREECODE_RUNTIME_MODE: launcher.mode,
+          FREECODE_PROOT_NO_SECCOMP: launcher.noSeccomp ? "1" : "0",
+          FREECODE_PROMPT_STYLE: termStyle.promptStyle,
+          FREECODE_NERD_ICONS: termStyle.nerdFontIcons ? "1" : "0",
+          FREECODE_LS_CLEAN: termStyle.cleanLs ? "1" : "0",
+        }
         const result = await new Promise<{ exitCode: number; stdout: string; stderr: string; killed: boolean }>((resolve) => {
           const child = execFile(
             shellBin,
             ["-c", cmd],
-            { cwd: resolveRequestRootDir(req), timeout: 30_000, maxBuffer: 1024 * 1024, env: process.env },
+            { cwd: resolveRequestRootDir(req), timeout: 30_000, maxBuffer: 1024 * 1024, env: childEnv },
             (err, stdout, stderr) => {
               activeShellJobs.delete(id)
               const killed = Boolean((err as { killed?: boolean } | null)?.killed)
@@ -2605,17 +2676,18 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       }
     }
 
-    // Transparent guard for POST /api/pty so Android PTY sessions always use freecode-shell + terminfo
+    // Transparent guard for POST /api/pty so Android PTY sessions use active launcher (freecode-vterm or freecode-shell)
     if (method === "POST" && /^\/api\/pty\/?$/.test(urlPath)) {
       try {
         const body = await readJsonBody(req)
         const prefix = process.env.PREFIX || ""
-        const fcShell = prefix ? join(prefix, "bin", "freecode-shell") : ""
-        const fcRc = prefix ? join(prefix, "etc", "freecode.bashrc") : ""
+        const launcher = resolveActiveShellLauncher(prefix)
+        const fcShell = launcher.shellBin
+        const fcRc = launcher.rcFile
         const terminfoDir = prefix ? join(prefix, "share", "terminfo") : ""
         const nextBody: Record<string, unknown> = { ...body }
         const requestedCmd = typeof body.command === "string" ? body.command.trim() : ""
-        if (fcShell && existsSync(fcShell) && (!requestedCmd || requestedCmd === "bash" || requestedCmd.endsWith("/bash"))) {
+        if (fcShell && fcShell !== "/bin/sh" && (!requestedCmd || requestedCmd === "bash" || requestedCmd.endsWith("/bash"))) {
           nextBody.command = fcShell
           if (Array.isArray(body.args)) {
             nextBody.args = body.args.filter((a) => a !== "-l" && a !== "--login")
@@ -2628,8 +2700,14 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         envObj.TERM = envObj.TERM || "xterm-256color"
         const activeRoot = resolveRequestRootDir(req)
         envObj.FREECODE_ACTIVE_ROOT = activeRoot
+        envObj.FREECODE_RUNTIME_MODE = launcher.mode
+        envObj.FREECODE_PROOT_NO_SECCOMP = launcher.noSeccomp ? "1" : "0"
+        const termStyle = readTerminalStyleState()
+        envObj.FREECODE_PROMPT_STYLE = termStyle.promptStyle
+        envObj.FREECODE_NERD_ICONS = termStyle.nerdFontIcons ? "1" : "0"
+        envObj.FREECODE_LS_CLEAN = termStyle.cleanLs ? "1" : "0"
         if (!nextBody.cwd) nextBody.cwd = activeRoot
-        if (fcShell && existsSync(fcShell)) envObj.SHELL = fcShell
+        if (fcShell && fcShell !== "/bin/sh") envObj.SHELL = fcShell
         if (fcRc && existsSync(fcRc)) {
           envObj.ENV = fcRc
           envObj.BASH_ENV = fcRc
@@ -2685,16 +2763,23 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       (upRes) => {
         const ct = String(upRes.headers["content-type"] || "")
         if (ct.includes("text/event-stream")) {
-          // Zero-buffering SSE pass-through + live fan-out hub for freecode.* events
+          // Zero-buffering SSE pass-through + keep-alive + live fan-out hub for freecode.* events
+          upstream.setTimeout(0)
+          res.setTimeout(0)
+          req.socket?.setKeepAlive?.(true, 15_000)
+          res.socket?.setKeepAlive?.(true, 15_000)
           res.writeHead(upRes.statusCode || 200, {
             ...upRes.headers,
             "cache-control": "no-cache, no-transform",
             "x-accel-buffering": "no",
+            connection: "keep-alive",
           })
           res.flushHeaders?.()
           activeSseClients.add(res)
           const dropClient = () => {
             activeSseClients.delete(res)
+            upRes.destroy()
+            upstream.destroy()
           }
           res.on("close", dropClient)
           res.on("error", dropClient)

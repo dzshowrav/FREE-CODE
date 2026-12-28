@@ -2843,4 +2843,273 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     mcpStatusSpy.mockRestore();
     approveSpy.mockRestore();
   });
+
+  it("uses silent background message sync & SSE keep-alive to prevent chat skeleton flashes during streaming", () => {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), "src/App.tsx"), "utf8");
+    const extSrc = fs.readFileSync(path.resolve(process.cwd(), "../opencode-runtime/src/freecode-extensions.ts"), "utf8");
+
+    // Silent background sync must never flash ThreadSkeleton or overwrite active streaming chunks
+    expect(appSrc).toContain("options?: { silent?: boolean }");
+    expect(appSrc).toContain("if (!silent) {\n        setLoadingMessages(true);");
+    expect(appSrc).toContain("lastMessagesSyncRef.current.at < 1500");
+    expect(appSrc).toContain("runningSessionsRef.current.has(sessionId)");
+    expect(appSrc).toContain("loadSessionMessages(activeSessionRef.current, { silent: true })");
+    expect(appSrc).toContain("loadSessionMessages(sid, { silent: true })");
+
+    // SSE proxy must disable idle socket timeouts and destroy upstream stream on client disconnect
+    expect(extSrc).toContain("upstream.setTimeout(0)");
+    expect(extSrc).toContain("res.setTimeout(0)");
+    expect(extSrc).toContain("setKeepAlive?.(true, 15_000)");
+    expect(extSrc).toContain("upRes.destroy()");
+  });
+
+  it("wires next11.md Shell Runtime Mode switcher in SettingsScreen & live vTerm/Native pill in TerminalDrawer", async () => {
+    const getSpy = vi.spyOn(opencodeClient, "getRuntimeMode").mockResolvedValue({
+      version: 1,
+      mode: "virtual-termux",
+      noSeccomp: false,
+      prootAvailable: true,
+      vtermAvailable: true,
+      probeOk: true,
+      innerPrefix: "/data/data/com.termux/files/usr",
+      activeRoot: "/storage/emulated/0/Download/gbazar-laravel",
+      updatedAt: Date.now(),
+    });
+    const setSpy = vi.spyOn(opencodeClient, "setRuntimeMode").mockResolvedValue({
+      version: 1,
+      mode: "native-fast",
+      noSeccomp: false,
+      prootAvailable: true,
+      vtermAvailable: true,
+      probeOk: true,
+      innerPrefix: "/data/data/dev.freecode.app/files/usr",
+      activeRoot: "/storage/emulated/0/Download/gbazar-laravel",
+      updatedAt: Date.now(),
+    });
+
+    const settingsRender = render(
+      <SettingsScreen
+        theme="light"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{
+          status: "idle",
+          label: "Ready",
+          detail: "Ready on 127.0.0.1:4096",
+          port: 4096,
+          wakeLockHeld: false,
+        }}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          homeDir: "/home",
+          workspaceDir: "/storage/emulated/0/Download/gbazar-laravel",
+          apiLevel: 33,
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProviderKey={vi.fn()}
+        logs={[]}
+        onRefreshData={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("Shell Runtime Mode")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("proot ready")).toBeInTheDocument());
+    expect(screen.getByText("seccomp on")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Native Fast/ }));
+    await waitFor(() => expect(setSpy).toHaveBeenCalledWith({ mode: "native-fast" }));
+    assertZeroNativeStockChrome(settingsRender.baseElement);
+    settingsRender.unmount();
+
+    const termRender = render(<TerminalDrawer open={true} onClose={vi.fn()} onToast={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("vTerm")).toBeInTheDocument());
+    window.dispatchEvent(
+      new CustomEvent("freecode.runtime.updated", {
+        detail: { mode: "native-fast", probeOk: true },
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("Native")).toBeInTheDocument());
+    assertZeroNativeStockChrome(termRender.baseElement);
+    termRender.unmount();
+
+    getSpy.mockRestore();
+    setSpy.mockRestore();
+  });
+
+  it("opens custom selectable popover menus for both Agent (build) and Effort pills in ChatThread", () => {
+    const onSelectAgent = vi.fn();
+    const onSelectVariant = vi.fn();
+    const rendered = render(
+      <ChatThread
+        messages={[]}
+        loading={false}
+        running={false}
+        activeModelLabel="claude-sonnet"
+        activeAgentId="build"
+        agents={[
+          { id: "build", name: "Build", mode: "primary", description: "Edit & run code" } as never,
+          { id: "plan", name: "Plan", mode: "primary", description: "Plan before editing" } as never,
+        ]}
+        availableVariants={["low", "high", "thinking"]}
+        activeVariant="thinking"
+        onSelectVariant={onSelectVariant}
+        onCycleAgent={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        contextUsed={0}
+        contextLimit={200000}
+        sessionTokens={{ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }}
+        sessionCost={0}
+        activeSubagents={[]}
+        serverCommands={[]}
+        skills={[]}
+        attachments={[]}
+        onRemoveAttachment={vi.fn()}
+        onAttachFile={vi.fn()}
+        onSend={vi.fn()}
+        onRunSlashCommand={vi.fn()}
+        onInterrupt={vi.fn()}
+        onOpenDiffPanel={vi.fn()}
+        onOpenModelPicker={vi.fn()}
+        onOpenContextModal={vi.fn()}
+        onOpenHub={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenCodeAsArtifact={vi.fn()}
+        onForkAtMessage={vi.fn()}
+        onRevertToMessage={vi.fn()}
+      />,
+    );
+
+    // Effort pill opens menu and selects "low"
+    fireEvent.click(screen.getByRole("button", { name: "Select reasoning effort variant" }));
+    expect(screen.getByRole("menu", { name: "Select reasoning effort" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: /auto/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "low" }));
+    expect(onSelectVariant).toHaveBeenCalledWith("low");
+
+    // Agent pill opens menu and selects "plan"
+    fireEvent.click(screen.getByRole("button", { name: "Switch active agent" }));
+    expect(screen.getByRole("menu", { name: "Select agent" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /plan/ }));
+    expect(onSelectAgent).toHaveBeenCalledWith("plan");
+
+    assertZeroNativeStockChrome(rendered.baseElement);
+  });
+
+  it("wires next12.md Screenshot-3 bash Prompt & Clean ls controls, Nerd Font & live SSE sync", async () => {
+    const tokensCss = fs.readFileSync(path.resolve(__dirname, "../styles/tokens.css"), "utf8");
+    expect(tokensCss).toContain('font-family: "Roboto Mono"');
+    expect(tokensCss).toContain('font-family: "FreeCodeNerdMono"');
+
+    const getStyleSpy = vi.spyOn(opencodeClient, "getTerminalStyle").mockResolvedValue({
+      version: 1,
+      promptStyle: "powerline",
+      nerdFontIcons: true,
+      cleanLs: true,
+      lsColumnOrder: "name-size-date",
+      updatedAt: Date.now(),
+    });
+    const setStyleSpy = vi.spyOn(opencodeClient, "setTerminalStyle").mockImplementation(async (patch) => ({
+      version: 1,
+      promptStyle: patch.promptStyle ?? "powerline",
+      nerdFontIcons: patch.nerdFontIcons ?? true,
+      cleanLs: patch.cleanLs ?? true,
+      lsColumnOrder: "name-size-date",
+      updatedAt: Date.now(),
+    }));
+    const getRtSpy = vi.spyOn(opencodeClient, "getRuntimeMode").mockResolvedValue({
+      version: 1,
+      mode: "virtual-termux",
+      noSeccomp: false,
+      prootAvailable: true,
+      vtermAvailable: true,
+      probeOk: true,
+      innerPrefix: "/data/data/com.termux/files/usr",
+      activeRoot: "/storage/emulated/0/Download/gbazar-laravel",
+      updatedAt: Date.now(),
+    });
+
+    const settingsRender = render(
+      <SettingsScreen
+        theme="light"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{
+          status: "idle",
+          label: "Ready",
+          detail: "Ready on 127.0.0.1:4096",
+          port: 4096,
+          wakeLockHeld: false,
+        }}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          homeDir: "/home",
+          workspaceDir: "/storage/emulated/0/Download/gbazar-laravel",
+          apiLevel: 33,
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProviderKey={vi.fn()}
+        logs={[]}
+        onRefreshData={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("Terminal Prompt & Listing")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Classic" }));
+    await waitFor(() => expect(setStyleSpy).toHaveBeenCalledWith({ promptStyle: "classic" }));
+    fireEvent.click(screen.getByRole("switch", { name: /Clean ls/i }));
+    await waitFor(() => expect(setStyleSpy).toHaveBeenCalledWith({ cleanLs: false }));
+
+    // SSE live sync flips back to Powerline without reload
+    window.dispatchEvent(
+      new CustomEvent("freecode.terminal.style.updated", {
+        detail: { promptStyle: "powerline", nerdFontIcons: true, cleanLs: true },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Powerline" })).toHaveAttribute("aria-pressed", "true"),
+    );
+    assertZeroNativeStockChrome(settingsRender.baseElement);
+    settingsRender.unmount();
+
+    // TerminalDrawer Settings sheet shows Prompt & Listing controls + live preview
+    const termRender = render(<TerminalDrawer open={true} onClose={vi.fn()} onToast={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal settings" }));
+    await waitFor(() => expect(screen.getByText("Prompt & Listing")).toBeInTheDocument());
+    expect(screen.getByText(/\.cache\/\s+3\.4 KB\s+Sep 13 22:55/)).toBeInTheDocument();
+    assertZeroNativeStockChrome(termRender.baseElement);
+    termRender.unmount();
+
+    getStyleSpy.mockRestore();
+    setStyleSpy.mockRestore();
+    getRtSpy.mockRestore();
+  });
 });

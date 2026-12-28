@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import type {
@@ -119,6 +120,102 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [crashOpen, setCrashOpen] = useState(false);
   const [pmStatus, setPmStatus] = useState(() => nativeBridge.getPackageManagerStatus());
   const [pmRepairing, setPmRepairing] = useState(false);
+  const [runtimeState, setRuntimeState] = useState<{
+    mode: "virtual-termux" | "native-fast";
+    noSeccomp: boolean;
+    prootAvailable: boolean;
+    vtermAvailable: boolean;
+    probeOk: boolean;
+    innerPrefix: string;
+    error?: string;
+  } | null>(null);
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [termStyle, setTermStyle] = useState<{
+    promptStyle: "powerline" | "classic";
+    nerdFontIcons: boolean;
+    cleanLs: boolean;
+  }>(() => {
+    const p = nativeBridge.getTerminalPreferences();
+    return {
+      promptStyle: p.promptStyle === "classic" ? "classic" : "powerline",
+      nerdFontIcons: p.nerdFontIcons !== false,
+      cleanLs: p.cleanLs !== false,
+    };
+  });
+  const [termStyleBusy, setTermStyleBusy] = useState(false);
+
+  useEffect(() => {
+    void opencodeClient
+      .getTerminalStyle()
+      .then((st) => {
+        if (st) {
+          setTermStyle({
+            promptStyle: st.promptStyle,
+            nerdFontIcons: st.nerdFontIcons,
+            cleanLs: st.cleanLs,
+          });
+        }
+      })
+      .catch(() => {});
+    const onTs = (e: Event) => {
+      const detail = (e as CustomEvent<Partial<typeof termStyle>>).detail;
+      if (!detail || typeof detail !== "object") return;
+      setTermStyle((prev) => ({
+        promptStyle:
+          detail.promptStyle === "classic" || detail.promptStyle === "powerline"
+            ? detail.promptStyle
+            : prev.promptStyle,
+        nerdFontIcons:
+          typeof detail.nerdFontIcons === "boolean" ? detail.nerdFontIcons : prev.nerdFontIcons,
+        cleanLs: typeof detail.cleanLs === "boolean" ? detail.cleanLs : prev.cleanLs,
+      }));
+    };
+    window.addEventListener("freecode.terminal.style.updated", onTs);
+    return () => window.removeEventListener("freecode.terminal.style.updated", onTs);
+  }, []);
+
+  const updateTermStyle = async (
+    patch: Partial<{ promptStyle: "powerline" | "classic"; nerdFontIcons: boolean; cleanLs: boolean }>,
+  ) => {
+    const prev = termStyle;
+    const optimistic = { ...prev, ...patch };
+    setTermStyle(optimistic);
+    setTermStyleBusy(true);
+    try {
+      const prefs = nativeBridge.getTerminalPreferences();
+      nativeBridge.saveTerminalPreferences({ ...prefs, ...patch });
+      const next = await opencodeClient.setTerminalStyle(patch);
+      setTermStyle({
+        promptStyle: next.promptStyle,
+        nerdFontIcons: next.nerdFontIcons,
+        cleanLs: next.cleanLs,
+      });
+    } catch (err) {
+      setTermStyle(prev);
+      const prefs = nativeBridge.getTerminalPreferences();
+      nativeBridge.saveTerminalPreferences({ ...prefs, ...prev });
+      notify((err as Error).message || "Could not update terminal style", "danger");
+    } finally {
+      setTermStyleBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void opencodeClient
+      .getRuntimeMode()
+      .then((st) => {
+        if (st) setRuntimeState(st);
+      })
+      .catch(() => {});
+    const onRt = (e: Event) => {
+      const detail = (e as CustomEvent<typeof runtimeState>).detail;
+      if (detail && (detail.mode === "virtual-termux" || detail.mode === "native-fast")) {
+        setRuntimeState(detail);
+      }
+    };
+    window.addEventListener("freecode.runtime.updated", onRt);
+    return () => window.removeEventListener("freecode.runtime.updated", onRt);
+  }, []);
 
   useEffect(() => {
     const onPm = (e: Event) => {
@@ -673,6 +770,180 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </div>
             );
           })()}
+        </section>
+
+        {/* Runtime Mode (next11.md: Standalone proot Virtual-Termux vs Native Fast) */}
+        <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-[var(--fc-accent)]" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
+                Shell Runtime Mode
+              </h2>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                runtimeState?.mode === "virtual-termux"
+                  ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/40 text-[var(--fc-accent)]"
+                  : "bg-[var(--fc-bg-tool)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+              }`}
+            >
+              {runtimeState?.mode === "virtual-termux" ? "vTerm (proot)" : "Native Fast"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Shell runtime mode">
+            {(
+              [
+                { id: "virtual-termux", title: "Virtual Termux", sub: "Zero path bugs" },
+                { id: "native-fast", title: "Native Fast", sub: "Max I/O speed" },
+              ] as const
+            ).map((opt) => {
+              const active = (runtimeState?.mode ?? "virtual-termux") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={runtimeBusy}
+                  aria-pressed={active}
+                  onClick={async () => {
+                    setRuntimeBusy(true);
+                    try {
+                      const next = await opencodeClient.setRuntimeMode({ mode: opt.id });
+                      setRuntimeState(next);
+                      notify(
+                        next.mode === "virtual-termux"
+                          ? "Switched to Virtual Termux (proot) — zero path bugs"
+                          : next.error
+                            ? `Fell back to Native Fast: ${next.error}`
+                            : "Switched to Native Fast mode",
+                        next.error ? "caution" : "success",
+                      );
+                    } catch (err) {
+                      notify((err as Error).message || "Runtime mode switch failed", "danger");
+                    } finally {
+                      setRuntimeBusy(false);
+                    }
+                  }}
+                  className={`fc-tap-target fc-focus-ring rounded-[var(--fc-radius-md)] border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                    active
+                      ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)] text-[var(--fc-text-primary)]"
+                      : "bg-[var(--fc-bg-elevated)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                  }`}
+                >
+                  <div className="text-[12.5px] font-semibold">{opt.title}</div>
+                  <div className="text-[10.5px] text-[var(--fc-text-muted)]">{opt.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 text-[10.5px] fc-mono">
+            <span className={`px-2 py-0.5 rounded border ${runtimeState?.prootAvailable ? "border-[#39845B]/40 text-[#39845B] bg-[#39845B]/10" : "border-[var(--fc-border)] text-[var(--fc-text-muted)] bg-[var(--fc-bg-tool)]"}`}>
+              {runtimeState?.prootAvailable ? "proot ready" : "proot missing"}
+            </span>
+            <span className="px-2 py-0.5 rounded border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)]">
+              {runtimeState?.noSeccomp ? "no-seccomp" : "seccomp on"}
+            </span>
+            {runtimeState?.innerPrefix && (
+              <span className="px-2 py-0.5 rounded border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-muted)] truncate max-w-full">
+                {runtimeState.innerPrefix}
+              </span>
+            )}
+          </div>
+
+          {runtimeState?.error && (
+            <div className="px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-caution-soft)] border border-[var(--fc-caution)]/40 text-[11.5px] text-[var(--fc-caution)]">
+              {runtimeState.error}
+            </div>
+          )}
+
+          <p className="text-[11px] text-[var(--fc-text-muted)] leading-relaxed">
+            Zero <span className="fc-mono">apt/dpkg/php</span> path bugs · ~1.5×–3× slower on heavy disk I/O · 0% conflict with real Termux. OpenCode server stays native for fast AI streaming.
+          </p>
+
+          <button
+            type="button"
+            disabled={runtimeBusy || !runtimeState?.prootAvailable}
+            onClick={async () => {
+              setRuntimeBusy(true);
+              try {
+                const next = await opencodeClient.setRuntimeMode({
+                  mode: "virtual-termux",
+                  noSeccomp: true,
+                });
+                setRuntimeState(next);
+                notify(
+                  next.probeOk ? "Virtual Termux verified (no-seccomp)" : next.error || "Probe failed",
+                  next.probeOk ? "success" : "caution",
+                );
+              } catch (err) {
+                notify((err as Error).message || "Re-check failed", "danger");
+              } finally {
+                setRuntimeBusy(false);
+              }
+            }}
+            className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[var(--fc-text-primary)] font-semibold text-[12.5px] disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${runtimeBusy ? "animate-spin" : ""}`} />
+            Re-check Virtual Termux (no-seccomp)
+          </button>
+        </section>
+
+        {/* next12.md Phase 5: Screenshot-3 bash Prompt & Clean ls Sync Card */}
+        <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-[var(--fc-accent)]" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
+                Terminal Prompt &amp; Listing
+              </h2>
+            </div>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold border bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/30">
+              bash
+            </span>
+          </div>
+          <p className="text-[12px] text-[var(--fc-text-secondary)]">
+            Live-synced across native-fast, Virtual Termux, and open shells on next Enter.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                { id: "powerline", label: "Powerline" },
+                { id: "classic", label: "Classic" },
+              ] as const
+            ).map((opt) => {
+              const active = termStyle.promptStyle === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={termStyleBusy}
+                  aria-pressed={active}
+                  onClick={() => void updateTermStyle({ promptStyle: opt.id })}
+                  className={`fc-tap-target fc-focus-ring rounded-[var(--fc-radius-md)] border px-3 py-2 text-[12.5px] font-semibold transition-colors ${
+                    active
+                      ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)] text-[var(--fc-accent)]"
+                      : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <CustomSwitch
+            label="Nerd Font Icons"
+            description="JetBrainsMono Nerd Font Mono glyphs for prompt & file icons"
+            checked={termStyle.nerdFontIcons}
+            onChange={(v) => void updateTermStyle({ nerdFontIcons: v })}
+          />
+          <CustomSwitch
+            label="Clean ls (hide drwx & owner)"
+            description="Show Name -> Size -> Date without permissions or u0_a*"
+            checked={termStyle.cleanLs}
+            onChange={(v) => void updateTermStyle({ cleanLs: v })}
+          />
         </section>
 
         {/* Package Manager Health & Repair (apt / dpkg / pkg) */}
