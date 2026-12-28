@@ -3192,6 +3192,52 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       return
     }
 
+    // Inject strict active permissionMode rules on POST /api/session when omitted by client
+    if (method === "POST" && /^\/api\/session\/?$/.test(urlPath)) {
+      try {
+        const body = await readJsonBody(req)
+        if (!Array.isArray(body.permissions)) {
+          const { data } = readGlobalConfig()
+          const fc =
+            typeof data.freecode === "object" && data.freecode !== null
+              ? (data.freecode as Record<string, unknown>)
+              : {}
+          const mode: "full" | "ask" | "readonly" =
+            fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
+          body.permissions = buildPermissionRulesForMode(mode)
+        }
+        const payload = Buffer.from(JSON.stringify(body), "utf8")
+        const outHeaders: http.OutgoingHttpHeaders = {
+          ...req.headers,
+          host: `${opts.hostname}:${opts.internalPort}`,
+          "content-type": "application/json",
+          "content-length": String(payload.byteLength),
+        }
+        delete outHeaders["transfer-encoding"]
+        const createReq = http.request(
+          {
+            hostname: opts.hostname,
+            port: opts.internalPort,
+            path: rawUrl,
+            method,
+            headers: outHeaders,
+          },
+          (upRes) => {
+            res.writeHead(upRes.statusCode || 502, upRes.headers)
+            upRes.pipe(res)
+          },
+        )
+        createReq.on("error", (err) => {
+          if (!res.headersSent) sendJson(res, 502, { error: "Upstream unavailable", message: err.message })
+          else res.end()
+        })
+        createReq.end(payload)
+        return
+      } catch (err) {
+        return sendJson(res, 400, { error: "Invalid session payload", message: (err as Error).message })
+      }
+    }
+
     // Transparent zero-buffering proxy for all HTTP & SSE requests to internal server
     const upstream = http.request(
       {

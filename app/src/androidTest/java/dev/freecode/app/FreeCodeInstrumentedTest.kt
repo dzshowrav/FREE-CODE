@@ -276,8 +276,9 @@ class FreeCodeInstrumentedTest {
                     }
                   }
                   var connected = bodyTxt.indexOf('Connected') !== -1;
+                  var splashVisible = Boolean(document.querySelector('.fc-launch-splash'));
                   return JSON.stringify({
-                    ok: Boolean(boot.ready && prompt && connected),
+                    ok: Boolean(boot.ready && prompt && connected && !splashVisible),
                     enteredWelcome: enteredWelcome,
                     step: boot.step,
                     msg: boot.message,
@@ -286,6 +287,7 @@ class FreeCodeInstrumentedTest {
                     svcDetail: svc.detail,
                     hasPrompt: Boolean(prompt),
                     connected: connected,
+                    splashVisible: splashVisible,
                     logs: logs,
                     bodyHead: bodyTxt.slice(0, 400)
                   });
@@ -366,7 +368,9 @@ class FreeCodeInstrumentedTest {
                 (function() {
                   var dock = document.querySelector('[role="region"][aria-label="Execution approval"]');
                   var txt = dock ? (dock.innerText || '') : '';
-                  return JSON.stringify({ ok: Boolean(dock && txt.indexOf('rm -rf /tmp/opencode-perm-test-target') !== -1), txt: txt });
+                  var bodyTail = (document.body.innerText || '').slice(-400);
+                  var logs = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getRecentLogs()).slice(-8) : [];
+                  return JSON.stringify({ ok: Boolean(dock && txt.indexOf('rm -rf /tmp/opencode-perm-test-target') !== -1), txt: txt, bodyTail: bodyTail, logs: logs });
                 })()
                 """.trimIndent()
             }
