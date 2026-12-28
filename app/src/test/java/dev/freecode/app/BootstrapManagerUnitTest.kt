@@ -370,8 +370,9 @@ class BootstrapManagerUnitTest {
             assertTrue(vtermRc.contains("freecode-prompt.sh"))
 
             val lsScript = lsHelper.readText()
-            assertTrue(lsScript.contains("lsd --group-dirs=first"))
+            assertTrue(lsScript.contains("_lsd_args=(--group-dirs=first)"))
             assertTrue(lsScript.contains("--blocks name,size,date"))
+            assertTrue(lsScript.contains("exec lsd"))
             assertTrue(lsScript.contains("exec ls"))
         } finally {
             tmpRoot.deleteRecursively()
