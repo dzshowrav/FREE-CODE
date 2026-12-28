@@ -154,14 +154,14 @@ export const QueueTray: React.FC<QueueTrayProps> = ({
 
       <div
         aria-live="polite"
-        className={`w-[calc(100%-16px)] mx-auto rounded-t-[13px] border border-b-0 px-2.5 overflow-hidden transition-all duration-200 ${
+        className={`w-[calc(100%-16px)] mx-auto rounded-[13px] border px-2.5 overflow-hidden transition-all duration-200 ${
           visible
-            ? `${retry ? "max-h-[96px]" : "max-h-[72px]"} pt-1 pb-4 -mb-3 opacity-100 ${
+            ? `${retry ? "max-h-[96px]" : "max-h-[72px]"} py-1 mb-1.5 opacity-100 ${
                 escalated
                   ? "border-[var(--fc-caution)]/50 bg-[var(--fc-caution-soft)]"
                   : "border-[var(--fc-border)] bg-[var(--fc-bg-secondary)]"
               } shadow-[var(--fc-shadow-sm)]`
-            : "max-h-0 pt-0 pb-0 mb-0 opacity-0 border-transparent bg-[var(--fc-bg-secondary)] pointer-events-none"
+            : "max-h-0 py-0 mb-0 opacity-0 border-transparent bg-[var(--fc-bg-secondary)] pointer-events-none"
         }`}
       >
         <div

@@ -30,6 +30,7 @@ import { triggerHaptic } from "../utils/haptics";
 import { CustomSwitch } from "./ui/CustomSwitch";
 import { Modal } from "./ui/Modal";
 import { SlideOverDrawer } from "./ui/SlideOverDrawer";
+import { TerminalLogo } from "./ui/TerminalLogo";
 
 export type TerminalThemePreset = "ember-dark" | "oled" | "ember-light" | "catppuccin";
 export type TerminalCursorStyle = "underline" | "block" | "bar";
@@ -1265,6 +1266,7 @@ const HIDDEN_SCROLLBAR_THEME = {
           >
             <X className="w-4 h-4" />
           </button>
+          <TerminalLogo size={16} animated={!connected} />
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
               connected

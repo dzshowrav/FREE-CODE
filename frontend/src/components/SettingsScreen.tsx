@@ -22,9 +22,9 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
-  Terminal,
   Trash2,
 } from "lucide-react";
+import { TerminalLogo } from "./ui/TerminalLogo";
 import type {
   AppUpdateState,
   CustomProviderConfig,
@@ -960,7 +960,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-[var(--fc-accent)]" />
+              <TerminalLogo size={16} animated={false} />
               <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
                 Shell Runtime Mode
               </h2>
@@ -1078,7 +1078,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-[var(--fc-accent)]" />
+              <TerminalLogo size={16} animated={false} />
               <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
                 Terminal Prompt &amp; Listing
               </h2>

@@ -76,7 +76,7 @@ export const GitHubPanel: React.FC<GitHubPanelProps> = ({
     <div className="flex flex-col min-h-0">
       {/* Compact connected header */}
       {connected && (
-        <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-1.5">
+        <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setAuthExpanded((v) => !v)}
@@ -122,11 +122,11 @@ export const GitHubPanel: React.FC<GitHubPanelProps> = ({
       )}
 
       {/* Swipe-safe horizontal sub-tabs */}
-      <div className="px-2.5 pb-2">
+      <div className="px-2.5 pb-2 shrink-0">
         <div
           role="tablist"
           aria-label="GitHub sections"
-          className="flex items-center gap-1 p-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] overflow-x-auto fc-scroll-x"
+          className="flex items-center gap-0.5 p-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] overflow-x-auto fc-scroll-x"
         >
           {tabs.map((t) => (
             <button
@@ -138,7 +138,7 @@ export const GitHubPanel: React.FC<GitHubPanelProps> = ({
                 setTab(t.id);
                 triggerHaptic("tick");
               }}
-              className={`fc-focus-ring px-2 py-1 rounded-[var(--fc-radius-sm)] text-[10.5px] font-semibold whitespace-nowrap shrink-0 ${
+              className={`fc-focus-ring px-1.5 py-1 rounded-[var(--fc-radius-sm)] text-[10.5px] font-semibold whitespace-nowrap shrink-0 ${
                 tab === t.id
                   ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
                   : "text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)]"

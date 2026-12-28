@@ -162,6 +162,20 @@ export function listMaskedMcpSecrets(serverName: string): MaskedServerSecrets {
   }
 }
 
+export function listMcpSecretsSummary(): Record<string, { envCount: number; headerCount: number; total: number }> {
+  const vault = readVault()
+  const out: Record<string, { envCount: number; headerCount: number; total: number }> = {}
+  for (const [name, entry] of Object.entries(vault.servers)) {
+    const envCount = Object.values(entry.env).filter((v) => v.length > 0).length
+    const headerCount = Object.values(entry.headers).filter((v) => v.length > 0).length
+    const total = envCount + headerCount
+    if (total > 0) {
+      out[name] = { envCount, headerCount, total }
+    }
+  }
+  return out
+}
+
 export function getRawMcpServerSecrets(serverName: string): ServerSecretEntry {
   const key = normalizeServerKey(serverName)
   const vault = readVault()

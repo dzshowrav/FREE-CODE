@@ -11,9 +11,9 @@ import {
   Loader2,
   Search,
   Sparkles,
-  Terminal,
   Wrench,
 } from "lucide-react";
+import { TerminalGlyph } from "./ui/TerminalLogo";
 import type { ToolPart } from "../types/opencode";
 
 interface ToolCallCardProps {
@@ -25,7 +25,7 @@ interface ToolCallCardProps {
 function toolMeta(name: string) {
   const lower = name.toLowerCase();
   if (lower === "shell" || lower === "bash" || lower === "execute") {
-    return { Icon: Terminal, kind: "shell" };
+    return { Icon: TerminalGlyph, kind: "shell" };
   }
   if (lower === "grep" || lower === "glob" || lower === "websearch" || lower === "session_search") {
     return { Icon: Search, kind: "search" };

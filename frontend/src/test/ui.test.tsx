@@ -434,7 +434,16 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       />,
     );
     assertZeroNativeStockChrome(container);
-    expect(screen.getByText("42.1k/128.0k")).toBeInTheDocument();
+    // Token/Context HUD pill moved from ChatThread composer bottom to App.tsx top-right header
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    const slashSrc = fs.readFileSync(path.resolve(__dirname, "../components/SlashCommandSheet.tsx"), "utf8");
+    expect(screen.queryByRole("button", { name: "Inspect token and context usage" })).not.toBeInTheDocument();
+    expect(appSrc).toContain('aria-label="Inspect token and context usage"');
+    expect(appSrc).not.toContain('aria-label="Open capabilities hub"');
+    expect(appSrc).not.toContain('aria-label="Open command palette"');
+    expect(appSrc).not.toContain('aria-label="Toggle files and diffs panel"');
+    expect(appSrc).toContain('case "command":');
+    expect(slashSrc).toContain('name: "command"');
     expect(screen.getByText("Build HUD")).toBeInTheDocument();
     const textarea = screen.getByLabelText("Message prompt");
     fireEvent.change(textarea, { target: { value: "/rev" } });
@@ -1056,7 +1065,10 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       </>,
     );
     assertZeroNativeStockChrome(document.body);
-    expect(screen.getByText("42 tok/s")).toBeInTheDocument();
+    // Live tok/s HUD now lives inside App.tsx top-right header pill
+    const appSrcP2 = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    expect(appSrcP2).toContain("liveStreamStats!.tokensPerSec");
+    expect(appSrcP2).toContain("tok/s");
     fireEvent.click(screen.getByRole("button", { name: "Delete user message" }));
     expect(onDelete).toHaveBeenCalledWith("usr_p2", "user");
     fireEvent.click(screen.getByRole("button", { name: "Delete response" }));
@@ -2442,9 +2454,17 @@ describe("FREE-CODE custom UI & DOM audit", () => {
   it("fixes v1.0.36: ErrorBoundary, Marketplace safe guards, transparent composer, NaraRouter 401 fallback, InterruptedIOException & Terminal actions menu", async () => {
     const root = path.resolve(process.cwd(), "..");
 
-    // 1. Composer outer strip is transparent
+    // 1. Composer is a true floating 100%-transparent overlay above the scroll container
     const chatSrc = fs.readFileSync(path.join(root, "frontend/src/components/ChatThread.tsx"), "utf8");
-    expect(chatSrc).toContain("fc-composer-shell bg-transparent");
+    const metaSrc = fs.readFileSync(path.join(root, "frontend/src/components/composer/ComposerMetaBar.tsx"), "utf8");
+    expect(chatSrc).toContain("fc-composer-shell bg-transparent absolute inset-x-0 bottom-0 z-20");
+    expect(chatSrc).toContain("pointer-events-none");
+    expect(chatSrc).toContain("pointer-events-auto");
+    expect(chatSrc).toContain("composerShellRef");
+    expect(chatSrc).toContain("rounded-[var(--fc-radius-lg)] bg-transparent border border-[var(--fc-border)]");
+    expect(metaSrc).toContain("bg-transparent");
+    expect(metaSrc).not.toContain("bg-[#FBF4EC]");
+    expect(metaSrc).not.toContain("bg-[#EFF6FF]");
 
     // 2. Marketplace ErrorBoundary catches runtime crash cleanly with Back/Retry
     const Crasher: React.FC = () => {
@@ -3634,6 +3654,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
   });
 
   it("wires next14.md MCP Secrets Vault modal, masked keys, Auth form & needs_auth Authenticate button", async () => {
+    const sumSecSpy = vi.spyOn(opencodeClient, "listMcpSecretsSummary").mockResolvedValue({});
     const getSecSpy = vi.spyOn(opencodeClient, "getMcpSecrets").mockResolvedValue({
       server: "github",
       env: [{ key: "GITHUB_TOKEN", masked: "••••••••", configured: true }],
@@ -3685,9 +3706,10 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     fireEvent.click(screen.getByRole("button", { name: /Auth \/ API Key \/ Env Vars/i }));
     expect(screen.getByRole("button", { name: /Add Env Var/i })).toBeInTheDocument();
 
-    // 401 hint + needs_auth Authenticate button
+    // 401 hint + needs_auth Authenticate button; Keys only renders when auth error or saved secrets exist
     expect(screen.getByText(/Missing or invalid API key/i)).toBeInTheDocument();
     expect(screen.getByText(/Sign in required/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Keys for notion" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Authenticate notion" }));
     await waitFor(() => expect(oauthSpy).toHaveBeenCalledWith("notion"));
     expect(openSpy).toHaveBeenCalledWith("https://example.com/oauth", "_blank", "noopener,noreferrer");
@@ -3709,6 +3731,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
 
     assertZeroNativeStockChrome(hub.baseElement);
     hub.unmount();
+    sumSecSpy.mockRestore();
     getSecSpy.mockRestore();
     setSecSpy.mockRestore();
     delSecSpy.mockRestore();
@@ -3748,8 +3771,14 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByText("Auto-approve all tools")).toBeInTheDocument();
     expect(screen.getByText("Confirm shell, edits & tools")).toBeInTheDocument();
     expect(screen.getByText("Inspect only (blocks edits & shell)")).toBeInTheDocument();
-    // Google 4-color animated shell icon button present
-    expect(screen.getByRole("button", { name: "View active running tasks" })).toHaveClass("fc-google-shell-btn-busy");
+    // Google 4-color animated terminal logo button present (from ai_studio_code (1) (3).html)
+    const radialBtn = screen.getByRole("button", { name: "View active running tasks" });
+    expect(radialBtn).toHaveClass("fc-google-shell-btn-busy");
+    expect(radialBtn.querySelector(".fc-term-logo")).toBeTruthy();
+    expect(radialBtn.querySelector(".fc-term-frame-trace")).toBeTruthy();
+    expect(radialBtn.querySelector(".fc-term-chevron")).toBeTruthy();
+    expect(radialBtn.querySelector(".fc-term-cursor")).toBeTruthy();
+    expect(radialBtn.querySelector(".fc-term-logo-aura")).toBeTruthy();
     assertZeroNativeStockChrome(rendered.baseElement);
     rendered.unmount();
   });
@@ -3926,6 +3955,9 @@ describe("FREE-CODE custom UI & DOM audit", () => {
 
     // Terminal xterm v6 custom scrollbar hidden & full-width fit skips 14px reservation
     expect(tokensCss).toContain(".xterm .xterm-scrollable-element > .scrollbar");
+    expect(tokensCss).toContain("*::-webkit-scrollbar");
+    expect(tokensCss).not.toContain("scrollbar-width: thin");
+    expect(tokensCss).not.toContain("background: var(--fc-border);\n  border-radius: 9999px;");
     expect(tokensCss).toContain(".xterm .xterm-decoration-overview-ruler");
     // Horizontal chip bars inside `.fc-scroll` keep `pan-x pan-y` on Android WebView
     expect(tokensCss).toContain(".fc-scroll .fc-scroll-x button");

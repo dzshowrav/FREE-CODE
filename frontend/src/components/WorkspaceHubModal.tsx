@@ -218,11 +218,22 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [repairingMcp, setRepairingMcp] = useState<string | null>(null);
   const [secretsModalServer, setSecretsModalServer] = useState<string | null>(null);
+  const [secretCounts, setSecretCounts] = useState<Record<string, { envCount: number; headerCount: number; total: number }>>({});
   const [authOpen, setAuthOpen] = useState(false);
   const [mcpBearerToken, setMcpBearerToken] = useState("");
   const [mcpEnvRows, setMcpEnvRows] = useState<Array<{ key: string; value: string }>>([]);
   const [revealAddSecret, setRevealAddSecret] = useState(false);
   const [oauthBusyServer, setOauthBusyServer] = useState<string | null>(null);
+
+  const refreshSecretCounts = async () => {
+    const map = await opencodeClient.listMcpSecretsSummary().catch(() => ({}));
+    setSecretCounts(map);
+  };
+
+  useEffect(() => {
+    if (!open || tab !== "mcp") return;
+    void refreshSecretCounts();
+  }, [open, tab, mcpServers.length]);
 
   const handleStartOAuth = async (name: string) => {
     setOauthBusyServer(name);
@@ -751,18 +762,20 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                 const failed = s.status.status === "failed";
                 const rawErr = "error" in s.status ? s.status.error : "";
                 const diag = diagnoseMcpUiError(rawErr, s.status.status);
+                const hasSavedSecrets = (secretCounts[s.name]?.total ?? 0) > 0;
+                const showKeysBtn = (diag.isAuthError && !diag.isNeedsAuth) || hasSavedSecrets;
                 return (
                   <div
                     key={s.name}
-                    className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] px-3.5 py-3 flex items-center justify-between gap-2"
+                    className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] px-3.5 py-3 space-y-2.5"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[14px] font-semibold text-[var(--fc-text-primary)] truncate">
+                    <div className="space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[14px] font-semibold text-[var(--fc-text-primary)] break-words min-w-0 flex-1 leading-snug">
                           {s.title || s.name}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10.5px] font-medium ${
+                          className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10.5px] font-medium shrink-0 ${
                             connected
                               ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
                               : needsAuth
@@ -776,17 +789,52 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                         </span>
                       </div>
                       {rawErr && (
-                        <div className="text-[11.5px] text-[var(--fc-danger)] break-words mt-1">
+                        <div className="text-[11.5px] text-[var(--fc-danger)] break-words">
                           {diag.cleanedError}
                         </div>
                       )}
                       {diag.hint && (
-                        <div className="text-[11px] text-[var(--fc-caution)] break-words mt-1">
+                        <div className="text-[11px] text-[var(--fc-caution)] break-words">
                           {diag.hint}
                         </div>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                    <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-[var(--fc-border-subtle)]">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await onToggleMcp(s.name, !connected);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        aria-label={connected ? `Disconnect ${s.name}` : `Connect ${s.name}`}
+                        title={connected ? "Disconnect" : "Connect"}
+                        className={`fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] border transition-colors ${
+                          connected
+                            ? "border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
+                            : "border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-primary)]"
+                        }`}
+                      >
+                        <Power className="w-4 h-4" />
+                      </button>
+                      {showKeysBtn && (
+                        <button
+                          type="button"
+                          onClick={() => setSecretsModalServer(s.name)}
+                          aria-label={`Keys for ${s.name}`}
+                          title="API keys & headers"
+                          className={`fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] border transition-colors ${
+                            diag.isAuthError && !diag.isNeedsAuth
+                              ? "border-[var(--fc-caution)] bg-[var(--fc-caution-soft)] text-[var(--fc-caution)]"
+                              : "border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)]"
+                          }`}
+                        >
+                          <KeyRound className="w-4 h-4" />
+                        </button>
+                      )}
                       {diag.isNeedsAuth && (
                         <button
                           type="button"
@@ -813,36 +861,8 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => setSecretsModalServer(s.name)}
-                        aria-label={`Keys for ${s.name}`}
-                        className={`fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] border text-[12px] ${
-                          diag.isAuthError && !diag.isNeedsAuth
-                            ? "border-[var(--fc-caution)] bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] font-semibold"
-                            : "border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)]"
-                        }`}
-                      >
-                        <KeyRound className="w-3.5 h-3.5" />
-                        <span>Keys</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setBusy(true);
-                          try {
-                            await onToggleMcp(s.name, !connected);
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                        aria-label={connected ? `Disconnect ${s.name}` : `Connect ${s.name}`}
-                        className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[12px] text-[var(--fc-text-primary)]"
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                        <span>{connected ? "Disconnect" : "Connect"}</span>
-                      </button>
-                      <button
-                        type="button"
                         aria-label={`Remove ${s.name}`}
+                        title="Remove server"
                         onClick={async () => {
                           setBusy(true);
                           try {
@@ -851,7 +871,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                             setBusy(false);
                           }
                         }}
-                        className="fc-tap-target fc-focus-ring p-2 text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
+                        className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)] ml-auto"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1437,7 +1457,10 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
         open={Boolean(secretsModalServer)}
         serverName={secretsModalServer}
         onClose={() => setSecretsModalServer(null)}
-        onSaved={onRefresh}
+        onSaved={() => {
+          void refreshSecretCounts();
+          onRefresh();
+        }}
         onToast={onToast}
       />
     </div>

@@ -15,10 +15,10 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
+import { TerminalGlyph } from "./ui/TerminalLogo";
 import type {
   GitCommitEntry,
   GithubAuthStatusSnapshot,
@@ -558,7 +558,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                 onOpenTerminal && {
                   label: "Open Terminal",
                   sub: "Run git / gh directly",
-                  Icon: Terminal,
+                  Icon: TerminalGlyph,
                   action: onOpenTerminal,
                 },
               ],

@@ -128,6 +128,7 @@ import {
   applyMcpSecretsToConfig,
   deleteMcpServerSecrets,
   listMaskedMcpSecrets,
+  listMcpSecretsSummary,
   setMcpServerSecrets,
 } from "./freecode-mcp-secrets"
 import {
@@ -2155,6 +2156,10 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "MCP repair failed" })
       }
+    }
+    if (urlPath === "/api/experimental/mcp/secrets" && method === "GET") {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: { servers: listMcpSecretsSummary() } })
     }
     const mcpSecretsMatch = urlPath.match(MCP_SECRETS_RE)
     if (mcpSecretsMatch && (method === "GET" || method === "PUT" || method === "DELETE")) {

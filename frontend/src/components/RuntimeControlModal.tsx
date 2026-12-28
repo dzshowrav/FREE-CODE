@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from "lucide-react";
+import { Activity, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import { TerminalGlyph, TerminalLogo } from "./ui/TerminalLogo";
 import { opencodeClient } from "../api/opencodeClient";
 import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
@@ -159,7 +160,7 @@ export const RuntimeControlModal: React.FC<RuntimeControlModalProps> = ({
     <div className="space-y-4">
       <div className="grid grid-cols-3 gap-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] p-1 border border-[var(--fc-border)]">
         {[
-          { value: "terminal" as const, label: `Terminal (${ptys.length})`, Icon: Terminal },
+          { value: "terminal" as const, label: `Terminal (${ptys.length})`, Icon: TerminalGlyph },
           { value: "shells" as const, label: `Shells (${shells.length})`, Icon: Play },
           { value: "jobs" as const, label: `Jobs (${jobs.length})`, Icon: Activity },
         ].map(({ value, label, Icon }) => (
@@ -188,7 +189,7 @@ export const RuntimeControlModal: React.FC<RuntimeControlModalProps> = ({
               onClick={onOpenFullTerminal}
               className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)] text-[13px] font-semibold"
             >
-              <Terminal className="w-4 h-4" />
+              <TerminalLogo size={16} animated={wsConnected} />
               <span>Open Full-Screen Interactive Terminal</span>
             </button>
           )}

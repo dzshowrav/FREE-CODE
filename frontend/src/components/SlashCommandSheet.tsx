@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
-import { Bot, Command, Sparkles, Terminal } from "lucide-react";
+import { Bot, Command, Sparkles } from "lucide-react";
+import { TerminalLogo } from "./ui/TerminalLogo";
 import type { AgentInfo, CommandInfo, SkillInfo } from "../types/opencode";
 
 export interface BuiltinSlashCommand {
@@ -32,6 +33,7 @@ export const CLIENT_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "search", description: "Offline FTS5 search over memory & history", source: "client", argsHint: "<words>" },
   { name: "skill", description: "Save manual skill draft: /skill save <name>", source: "client", argsHint: "save <name>" },
   { name: "memory", description: "Undo or inspect memory git history (/memory undo)", source: "client", argsHint: "undo" },
+  { name: "command", description: "Open command palette (Ctrl+K)", source: "client" },
   { name: "help", description: "Show all available slash commands", source: "client" },
 ];
 
@@ -181,7 +183,7 @@ export const SlashCommandSheet: React.FC<SlashCommandSheetProps> = ({
             >
               <div className="flex items-center gap-2 min-w-0">
                 {cmd.source === "server" ? (
-                  <Terminal className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
+                  <TerminalLogo size={14} animated={false} />
                 ) : cmd.source === "skill" ? (
                   <Sparkles className="w-3.5 h-3.5 text-[var(--fc-caution)] shrink-0" />
                 ) : (

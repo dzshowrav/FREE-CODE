@@ -1,5 +1,6 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { triggerHaptic } from "../../utils/haptics";
+import { TerminalLogo } from "../ui/TerminalLogo";
 import {
   Check,
   ChevronDown,
@@ -12,55 +13,9 @@ import {
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
 
-const GoogleShellIcon: React.FC<{ busy: boolean }> = ({ busy }) => {
-  const gradId = useId();
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="15"
-      height="15"
-      fill="none"
-      aria-hidden="true"
-      className={busy ? "fc-google-shell-busy" : ""}
-    >
-      <defs>
-        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#4285F4" />
-          <stop offset="35%" stopColor="#EA4335" />
-          <stop offset="70%" stopColor="#FBBC05" />
-          <stop offset="100%" stopColor="#34A853" />
-          {busy && (
-            <animateTransform
-              attributeName="gradientTransform"
-              type="rotate"
-              from="0 0.5 0.5"
-              to="360 0.5 0.5"
-              dur="2.2s"
-              repeatCount="indefinite"
-            />
-          )}
-        </linearGradient>
-      </defs>
-      <path
-        d="M5 7l6 5-6 5"
-        stroke={`url(#${gradId})`}
-        strokeWidth="2.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <line
-        x1="12.5"
-        y1="17"
-        x2="19.5"
-        y2="17"
-        stroke={`url(#${gradId})`}
-        strokeWidth="2.6"
-        strokeLinecap="round"
-        className="fc-google-shell-cursor"
-      />
-    </svg>
-  );
-};
+const GoogleShellIcon: React.FC<{ busy: boolean }> = ({ busy }) => (
+  <TerminalLogo size={16} animated={busy} aura={busy} />
+);
 
 export type ComposerPermissionMode = "full" | "ask" | "readonly";
 
@@ -87,19 +42,19 @@ const PERM_META: Record<
   full: {
     label: "Full",
     sub: "Auto-approve all tools",
-    cls: "text-[#C9853B] border-[#C9853B]/35 bg-[#FBF4EC]",
+    cls: "text-[#C9853B] border-[#C9853B]/45 bg-transparent",
     Icon: ShieldAlert,
   },
   ask: {
     label: "Ask",
     sub: "Confirm shell, edits & tools",
-    cls: "text-[#2563EB] border-[#2563EB]/25 bg-[#EFF6FF]",
+    cls: "text-[#2563EB] border-[#2563EB]/35 bg-transparent",
     Icon: ShieldCheck,
   },
   readonly: {
     label: "Read Only",
     sub: "Inspect only (blocks edits & shell)",
-    cls: "text-[var(--fc-text-secondary)] border-[var(--fc-border)] bg-[var(--fc-bg-surface)]",
+    cls: "text-[var(--fc-text-secondary)] border-[var(--fc-border)] bg-transparent",
     Icon: Shield,
   },
 };
@@ -269,7 +224,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           type="button"
           onClick={onOpenEnvironment}
           aria-label="Execution environment"
-          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0 shadow-[var(--fc-shadow-sm)]"
+          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-transparent text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0"
         >
           <Monitor className="w-3 h-3 shrink-0" />
           <span>{environmentLabel}</span>
@@ -298,7 +253,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
             if (openMenu !== "branch") onRefreshBranches();
             setOpenMenu((m) => (m === "branch" ? null : "branch"));
           }}
-          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border-subtle)] bg-[var(--fc-bg-secondary)] text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0 ml-auto hover:bg-[var(--fc-bg-hover)]"
+          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border-subtle)] bg-transparent text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0 ml-auto hover:bg-[var(--fc-bg-hover)]"
         >
           <GitBranch className="w-3 h-3 shrink-0" />
           <span className="fc-mono max-w-[96px] truncate">{gitBranch || "no-git"}</span>
@@ -310,7 +265,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           type="button"
           onClick={onClickRadial}
           aria-label={isBusy ? "View active running tasks" : "Open terminal"}
-          className={`fc-focus-ring w-[26px] h-[26px] rounded-full border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] inline-flex items-center justify-center shrink-0 shadow-[var(--fc-shadow-sm)] ${
+          className={`fc-focus-ring w-[26px] h-[26px] rounded-full border border-[var(--fc-border)] bg-transparent inline-flex items-center justify-center shrink-0 ${
             isBusy ? "fc-google-shell-btn-busy border-transparent" : ""
           }`}
         >

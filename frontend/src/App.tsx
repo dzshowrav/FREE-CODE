@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Command,
-  FolderGit2,
-  Layers,
+  Gauge,
   Menu,
   PanelLeftOpen,
   RefreshCw,
@@ -72,7 +70,7 @@ import { PermissionDialog } from "./components/PermissionDialog";
 import { FormPromptDialog } from "./components/FormPromptDialog";
 import { AttachmentSheet } from "./components/AttachmentSheet";
 import { ModelPickerSheet } from "./components/ModelPickerSheet";
-import { ContextUsageModal } from "./components/ContextUsageModal";
+import { ContextUsageModal, formatTokenCount } from "./components/ContextUsageModal";
 import { WorkspaceHubModal, type HubTab, type RegisteredToolInfo } from "./components/WorkspaceHubModal";
 import {
   SystemInstructionsModal,
@@ -2222,6 +2220,11 @@ export const App: React.FC = () => {
           setArtifactOpen(true);
           void loadWorkspaceArtifacts(activeSessionId);
           return;
+        case "command":
+        case "commands":
+        case "palette":
+          setPaletteOpen(true);
+          return;
         case "usage":
           if (activeSessionId) {
             const u = await opencodeClient.getSessionContextUsage(activeSessionId);
@@ -3055,60 +3058,58 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
-            <Tooltip label="Capabilities Hub (MCP, Skills, Plugins, Agents)">
-              <button
-                type="button"
-                aria-label="Open capabilities hub"
-                onClick={() => {
-                  void loadCapabilities();
-                  setHubOpen(true);
-                }}
-                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
-              >
-                <Layers className="w-4 h-4" />
-              </button>
-            </Tooltip>
-
-            <Tooltip label="Command palette (Ctrl+K)">
-              <button
-                type="button"
-                aria-label="Open command palette"
-                onClick={() => setPaletteOpen(true)}
-                className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
-              >
-                <Command className="w-4 h-4" />
-              </button>
-            </Tooltip>
-
-            <Tooltip label="Artifacts, diffs & workspace">
-              <button
-                type="button"
-                aria-label="Toggle files and diffs panel"
-                onClick={() => {
-                  setActiveTab("chat");
-                  setArtifactOpen((v) => {
-                    const next = !v;
-                    if (next) {
-                      setArtifactInitialTab(
-                        diffs.length > 0 && !localPreview && artifacts.length === 0
-                          ? "diffs"
-                          : "artifacts",
-                      );
-                    }
-                    return next;
-                  });
-                  void loadWorkspaceArtifacts(activeSessionId);
-                }}
-                className={`fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
-                  artifactOpen
-                    ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                    : "text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
-                }`}
-              >
-                <FolderGit2 className="w-4 h-4" />
-              </button>
-            </Tooltip>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(() => {
+              const headerPct =
+                contextLimit > 0 ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0;
+              return (
+                <Tooltip label="Token & context usage (/usage)">
+                  <button
+                    type="button"
+                    aria-label="Inspect token and context usage"
+                    onClick={() => {
+                      if (activeSessionId) {
+                        void opencodeClient
+                          .getSessionContextUsage(activeSessionId)
+                          .then((u) => {
+                            if (u) setContextUsage(u);
+                          })
+                          .catch(() => {});
+                      }
+                      setContextModalOpen(true);
+                    }}
+                    className="fc-focus-ring inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[11px] shrink-0 fc-mono"
+                  >
+                    <Gauge
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        headerPct >= 85
+                          ? "text-[var(--fc-danger)]"
+                          : headerPct >= 65
+                            ? "text-[var(--fc-caution)]"
+                            : "text-[var(--fc-accent)]"
+                      }`}
+                    />
+                    <span className="text-[var(--fc-text-primary)]">
+                      {formatTokenCount(
+                        contextUsed + (isActiveRunning ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0),
+                      )}
+                      /{formatTokenCount(contextLimit)}
+                    </span>
+                    <span className="text-[var(--fc-text-muted)]">{headerPct}%</span>
+                    {isActiveRunning && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
+                      <span className="text-[var(--fc-accent)] hidden sm:inline">
+                        {liveStreamStats!.tokensPerSec} tok/s
+                      </span>
+                    )}
+                    {sessionCost > 0 && (
+                      <span className="text-[var(--fc-accent)] hidden sm:inline">
+                        ${sessionCost.toFixed(3)}
+                      </span>
+                    )}
+                  </button>
+                </Tooltip>
+              );
+            })()}
 
             <Tooltip label="Settings">
               <button

@@ -713,6 +713,17 @@ export class OpencodeApiClient {
   }
 
   // next14.md Phase 3: Private 0600 MCP secrets vault & OAuth bridge
+  async listMcpSecretsSummary(): Promise<Record<string, { envCount: number; headerCount: number; total: number }>> {
+    try {
+      const res = await this.request<{
+        data: { servers: Record<string, { envCount: number; headerCount: number; total: number }> };
+      }>("/api/experimental/mcp/secrets", {}, true);
+      return res.data?.servers ?? {};
+    } catch {
+      return {};
+    }
+  }
+
   async getMcpSecrets(server: string): Promise<{
     server: string;
     env: Array<{ key: string; masked: string; configured: boolean }>;

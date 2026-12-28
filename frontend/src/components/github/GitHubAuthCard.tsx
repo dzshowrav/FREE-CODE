@@ -9,8 +9,8 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
-  Terminal,
 } from "lucide-react";
+import { TerminalLogo } from "../ui/TerminalLogo";
 import type { GithubAuthStatusSnapshot } from "../../types/opencode";
 import { opencodeClient } from "../../api/opencodeClient";
 import { triggerHaptic } from "../../utils/haptics";
@@ -183,7 +183,7 @@ export const GitHubAuthCard: React.FC<GitHubAuthCardProps> = ({
     const acc = status.activeAccount;
     const needsReauth = status.status === "needs_reauth";
     return (
-      <div className="p-2.5 space-y-2.5">
+      <div className="p-2.5 space-y-2.5 shrink-0">
         {needsReauth && (
           <div className="p-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-caution-soft)] border border-[var(--fc-caution)]/40 text-[11.5px] text-[var(--fc-text-primary)] space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-[var(--fc-caution)]">
@@ -311,7 +311,7 @@ export const GitHubAuthCard: React.FC<GitHubAuthCardProps> = ({
   // Active Device Flow code approval view
   if (deviceFlow) {
     return (
-      <div className="p-2.5">
+      <div className="p-2.5 shrink-0">
         <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-accent)]/40 p-3 space-y-2.5">
           <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
             <Loader2 className="w-4 h-4 text-[var(--fc-accent)] animate-spin shrink-0" />
@@ -345,7 +345,7 @@ export const GitHubAuthCard: React.FC<GitHubAuthCardProps> = ({
   }
 
   return (
-    <div className="p-2.5 space-y-2">
+    <div className="p-2.5 space-y-2 shrink-0">
       <div className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] p-3 space-y-2.5">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--fc-text-primary)]">
           <GitBranch className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
@@ -380,7 +380,7 @@ export const GitHubAuthCard: React.FC<GitHubAuthCardProps> = ({
               onClick={() => void handleImportGh()}
               className="fc-focus-ring w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] text-[11.5px] font-medium hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
             >
-              <Terminal className="w-3.5 h-3.5 text-[var(--fc-text-secondary)]" />
+              <TerminalLogo size={14} animated={false} />
               <span>Import from terminal gh</span>
             </button>
 
@@ -461,18 +461,18 @@ export const GitHubAuthCard: React.FC<GitHubAuthCardProps> = ({
             <p className="text-[10.5px] text-[var(--fc-text-muted)] leading-snug">
               Public OAuth App Client ID with Device Flow enabled (no client secret needed).
             </p>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 pt-0.5">
               <button
                 type="submit"
                 disabled={busy || !clientIdInput.trim()}
-                className="fc-focus-ring flex-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-50"
+                className="fc-focus-ring flex-1 min-h-[34px] px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-50"
               >
                 Save ID
               </button>
               <button
                 type="button"
                 onClick={() => setMode("main")}
-                className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] text-[11.5px] text-[var(--fc-text-secondary)]"
+                className="fc-focus-ring min-h-[34px] px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] text-[11.5px] text-[var(--fc-text-secondary)]"
               >
                 Back
               </button>

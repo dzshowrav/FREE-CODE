@@ -7,9 +7,9 @@ import {
   Settings as SettingsIcon,
   ShieldCheck,
   Sparkles,
-  Terminal,
 } from "lucide-react";
 import { triggerHaptic } from "../../utils/haptics";
+import { TerminalGlyph } from "../ui/TerminalLogo";
 
 export type SidebarPanelView = "chats" | "files" | "github" | "studio" | "security";
 
@@ -158,7 +158,7 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
       {onOpenTerminal && (
         <RailButton
           label="Terminal"
-          Icon={Terminal}
+          Icon={TerminalGlyph}
           onClick={onOpenTerminal}
         />
       )}

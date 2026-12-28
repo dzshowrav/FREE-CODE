@@ -2557,60 +2557,31 @@ class BootstrapManager(private val context: Context) {
                 |_fc_short_path() {
                 |  local p="${'$'}1"
                 |  local max_len="${'$'}2"
-                |  if [ -n "${'$'}HOME" ]; then
-                |    case "${'$'}p" in
-                |      "${'$'}HOME") p="~" ;;
-                |      "${'$'}HOME"/*) p="~${'$'}{p#${'$'}HOME}" ;;
-                |    esac
-                |  fi
-                |  case "${'$'}p" in
-                |    "$TERMUX_VIRTUAL_HOME") p="~" ;;
-                |    "$TERMUX_VIRTUAL_HOME"/*) p="~${'$'}{p#$TERMUX_VIRTUAL_HOME}" ;;
-                |  esac
-                |  if [ "${'$'}{#p}" -le "${'$'}max_len" ]; then
-                |    _FC_PATH_OUT="${'$'}p"
-                |    return 0
-                |  fi
-                |  local IFS='/'
-                |  local parts=()
-                |  read -r -a parts <<< "${'$'}p"
-                |  local n="${'$'}{#parts[@]}"
-                |  if [ "${'$'}n" -le 2 ]; then
-                |    _FC_PATH_OUT="${'$'}p"
-                |    return 0
-                |  fi
-                |  local out=""
-                |  local i=0
-                |  local last_idx=$((n - 1))
-                |  local prev_idx=$((n - 2))
-                |  while [ "${'$'}i" -lt "${'$'}n" ]; do
-                |    local seg="${'$'}{parts[${'$'}i]}"
-                |    if [ -z "${'$'}seg" ]; then
-                |      out="/"
-                |    elif [ "${'$'}i" -eq 0 ] || [ "${'$'}i" -eq "${'$'}last_idx" ]; then
-                |      if [ -z "${'$'}out" ] || [ "${'$'}out" = "/" ]; then
-                |        out="${'$'}out${'$'}seg"
-                |      else
-                |        out="${'$'}out/${'$'}seg"
-                |      fi
-                |    elif [ "${'$'}i" -eq "${'$'}prev_idx" ] && [ "${'$'}{#p}" -le $((max_len + 16)) ]; then
-                |      if [ "${'$'}out" = "/" ]; then out="/${'$'}seg"; else out="${'$'}out/${'$'}seg"; fi
-                |    else
-                |      if [ "${'$'}out" = "/" ]; then out="/${'$'}{seg:0:1}"; else out="${'$'}out/${'$'}{seg:0:1}"; fi
-                |    fi
-                |    i=$((i + 1))
+                |  # Strip trailing slashes (except root "/")
+                |  while [ "${'$'}{#p}" -gt 1 ] && [ "${'$'}{p: -1}" = "/" ]; do
+                |    p="${'$'}{p%/}"
                 |  done
-                |  if [ "${'$'}{#out}" -gt "${'$'}max_len" ]; then
-                |    local tail="${'$'}{parts[${'$'}last_idx]}"
+                |  if [ -n "${'$'}HOME" ] && [ "${'$'}p" = "${'$'}HOME" ]; then
+                |    _FC_PATH_OUT="~"
+                |    return 0
+                |  fi
+                |  if [ -n "$TERMUX_VIRTUAL_HOME" ] && [ "${'$'}p" = "$TERMUX_VIRTUAL_HOME" ]; then
+                |    _FC_PATH_OUT="~"
+                |    return 0
+                |  fi
+                |  if [ "${'$'}p" = "/" ] || [ -z "${'$'}p" ]; then
+                |    _FC_PATH_OUT="/"
+                |    return 0
+                |  fi
+                |  # Show current folder name only (never the full directory path)
+                |  p="${'$'}{p##*/}"
+                |  if [ -z "${'$'}p" ]; then p="/"; fi
+                |  if [ -n "${'$'}max_len" ] && [ "${'$'}{#p}" -gt "${'$'}max_len" ]; then
                 |    local keep=$((max_len - 2))
                 |    if [ "${'$'}keep" -lt 8 ]; then keep=8; fi
-                |    if [ "${'$'}{#tail}" -gt "${'$'}keep" ]; then
-                |      out="..${'$'}{tail: -${'$'}keep}"
-                |    else
-                |      out=".../${'$'}tail"
-                |    fi
+                |    p="..${'$'}{p: -${'$'}keep}"
                 |  fi
-                |  _FC_PATH_OUT="${'$'}out"
+                |  _FC_PATH_OUT="${'$'}p"
                 |}
                 |
                 |_fc_git_info() {
@@ -2653,7 +2624,7 @@ class BootstrapManager(private val context: Context) {
                 |  _fc_read_terminal_style
                 |
                 |  if [ "${'$'}_FC_STYLE" = "classic" ]; then
-                |    PS1='freecode:\w \$ '
+                |    PS1='freecode:\W \$ '
                 |    return 0
                 |  fi
                 |

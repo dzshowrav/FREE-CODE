@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ShieldAlert, Terminal, FileWarning } from "lucide-react";
+import { ShieldAlert, FileWarning } from "lucide-react";
+import { TerminalGlyph } from "./ui/TerminalLogo";
 import type { PermissionReplyDecision, PermissionRequest } from "../types/opencode";
 import { Modal } from "./ui/Modal";
 
@@ -19,7 +20,7 @@ export const PermissionDialog: React.FC<PermissionDialogProps> = ({
   if (!request) return null;
 
   const isShell = request.action === "shell";
-  const ActionIcon = isShell ? Terminal : FileWarning;
+  const ActionIcon = isShell ? TerminalGlyph : FileWarning;
 
   return (
     <Modal

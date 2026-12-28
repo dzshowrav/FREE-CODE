@@ -5,10 +5,10 @@ import {
   Maximize2,
   MessageSquarePlus,
   ShieldAlert,
-  Terminal,
   FileWarning,
   X,
 } from "lucide-react";
+import { TerminalGlyph } from "../ui/TerminalLogo";
 import type {
   PendingFormInfo,
   PermissionReplyDecision,
@@ -87,7 +87,7 @@ export const ComposerActionDock: React.FC<ComposerActionDockProps> = ({
 
   if (perm) {
     const isShell = perm.action === "shell";
-    const ActionIcon = isShell ? Terminal : FileWarning;
+    const ActionIcon = isShell ? TerminalGlyph : FileWarning;
     const canAlways = Boolean(perm.save && perm.save.length > 0);
     return (
       <div

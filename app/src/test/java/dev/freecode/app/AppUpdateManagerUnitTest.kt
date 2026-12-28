@@ -135,4 +135,57 @@ class AppUpdateManagerUnitTest {
         assertFalse(AppUpdateManager.shouldAutoCheck(10_000L, 20_000L, 30_000L))
         assertTrue(AppUpdateManager.shouldAutoCheck(10_000L, 45_000L, 30_000L))
     }
+
+    @Test
+    fun atomFallbackRateLimitMessageAndVaultTokenExtractionWorkSafely() {
+        val atomXml = """
+            <feed>
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v1.0.53</id>
+                <updated>2026-12-28T16:28:00Z</updated>
+                <title>v1.0.53</title>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v1.0.54-beta.1</id>
+                <updated>2026-12-28T18:00:00Z</updated>
+                <title>v1.0.54 Beta 1</title>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1/not-a-tag</id>
+                <title>Invalid</title>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val best = AppUpdateManager.selectBestAtomRelease(atomXml)
+        assertNotNull(best)
+        assertEquals("1.0.54-beta.1", best!!.version)
+        assertTrue(best.isPreRelease)
+        assertEquals(
+            "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.54-beta.1/app-release.apk",
+            best.downloadUrl
+        )
+
+        val nowMs = 1_700_000_000_000L
+        assertEquals(
+            "GitHub rate limit reached. Try again in 15 min.",
+            AppUpdateManager.formatRateLimitMessage("1700000900", nowMs)
+        )
+        assertEquals(
+            "GitHub rate limit reached. Try again later.",
+            AppUpdateManager.formatRateLimitMessage(null, nowMs)
+        )
+
+        val vault = JSONObject().apply {
+            put("activeAccountId", "acc_1")
+            put("accounts", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", "acc_1")
+                    put("token", "gho_example_token_value")
+                })
+            })
+        }.toString()
+        assertEquals("gho_example_token_value", AppUpdateManager.extractActiveGithubToken(vault))
+        assertNull(AppUpdateManager.extractActiveGithubToken("""{"activeAccountId":null,"accounts":[]}"""))
+        assertNull(AppUpdateManager.extractActiveGithubToken("not json"))
+    }
 }

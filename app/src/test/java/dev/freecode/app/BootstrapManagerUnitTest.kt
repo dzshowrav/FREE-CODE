@@ -425,6 +425,8 @@ class BootstrapManagerUnitTest {
             assertTrue(promptScript.contains("terminal-style.json"))
             assertTrue(promptScript.contains("freecode-ls --all"))
             assertTrue(promptScript.contains("freecode-ls --grid"))
+            assertTrue(promptScript.contains("p=\"\${p##*/}\""))
+            assertTrue(promptScript.contains("PS1='freecode:\\W \\$ '"))
 
             val nativeRc = File(prefix, "etc/freecode.bashrc").readText()
             val vtermRc = File(prefix, "etc/freecode-vterm.bashrc").readText()

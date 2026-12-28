@@ -6,7 +6,6 @@ import {
   Check,
   Copy,
   Folder,
-  Gauge,
   GitFork,
   Globe,
   Layers,
@@ -16,11 +15,11 @@ import {
   RotateCcw,
   Sparkles,
   Square,
-  Terminal,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
+import { TerminalLogo } from "./ui/TerminalLogo";
 import type {
   AgentInfo,
   CommandInfo,
@@ -236,6 +235,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   }>({ mode: null, query: "", atIndex: 0 });
   const endRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const composerShellRef = useRef<HTMLDivElement | null>(null);
+  const [composerHeight, setComposerHeight] = useState(148);
   const autoScrollRef = useRef(true);
   const scrollStopTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
@@ -366,6 +367,20 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   }, [externalDraftInsert, onClearExternalDraftInsert]);
 
   useEffect(() => {
+    const el = composerShellRef.current;
+    if (!el) return;
+    const updateHeight = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      if (next > 0) setComposerHeight(next);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
     if (!autoScrollRef.current) return;
     const el = scrollContainerRef.current;
     if (el && typeof el.scrollTo === "function") {
@@ -374,7 +389,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       endRef.current?.scrollIntoView({ behavior: running ? "auto" : "smooth" });
     }
     setIsAtBottom(true);
-  }, [messages, running, liveStreamStats?.estimatedOutputTokens]);
+  }, [messages, running, liveStreamStats?.estimatedOutputTokens, composerHeight]);
 
   // Extract latest todos from any todowrite tool calls
   const latestTodos = useMemo<TodoItem[]>(() => {
@@ -495,9 +510,6 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     }
   };
 
-  const pct =
-    contextLimit > 0 ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0;
-
   return (
     <div className="relative flex flex-col h-full min-h-0">
       <TaskChecklistBar
@@ -532,7 +544,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         onWheel={(e) => {
           if (e.deltaY < 0) autoScrollRef.current = false;
         }}
-        className="relative fc-scroll flex-1 overflow-y-auto overscroll-contain px-4 py-4"
+        style={{ paddingBottom: `${composerHeight + 12}px` }}
+        className="relative fc-scroll flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pt-4"
       >
         {loading ? (
           <ThreadSkeleton />
@@ -570,7 +583,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             </div>
           </div>
         ) : (
-          <div className="max-w-3xl mx-auto space-y-5 pb-4">
+          <div className="max-w-3xl mx-auto space-y-5 pb-4 min-w-0">
             {messages.map((msg, msgIdx) => {
               if (msg.type === "user") {
                 const isEditing = editingMsgId === msg.id;
@@ -635,7 +648,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="fc-selectable whitespace-pre-wrap break-words">{msg.text}</div>
+                        <div className="fc-selectable whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.text}</div>
                       )}
                     </div>
 
@@ -863,13 +876,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     key={msg.id}
                     className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-3 space-y-1.5"
                   >
-                    <div className="flex items-center justify-between gap-2 text-[12px] fc-mono text-[var(--fc-text-secondary)]">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fc-text-primary)]">
-                        <Terminal className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
-                        $ {msg.command}
+                    <div className="flex items-center justify-between gap-2 text-[12px] fc-mono text-[var(--fc-text-secondary)] min-w-0">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fc-text-primary)] min-w-0 break-all">
+                        <TerminalLogo size={14} animated={false} />
+                        <span className="min-w-0 [overflow-wrap:anywhere]">$ {msg.command}</span>
                       </span>
                       {typeof msg.exit === "number" && (
-                        <span>exit {msg.exit}</span>
+                        <span className="shrink-0">exit {msg.exit}</span>
                       )}
                     </div>
                     {out && (
@@ -983,15 +996,19 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           type="button"
           aria-label="Scroll to bottom"
           onClick={scrollToBottomAndResume}
-          className="fc-tap-target fc-focus-ring absolute right-4 bottom-[108px] z-20 inline-flex items-center justify-center w-11 h-11 rounded-full bg-[var(--fc-bg-surface)]/80 backdrop-blur-md border border-[var(--fc-border)] shadow-[var(--fc-shadow-md)] text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-surface)] transition-opacity duration-150"
+          style={{ bottom: `${composerHeight + 12}px` }}
+          className="fc-tap-target fc-focus-ring absolute right-4 z-30 inline-flex items-center justify-center w-11 h-11 rounded-full bg-[var(--fc-bg-surface)]/80 backdrop-blur-md border border-[var(--fc-border)] shadow-[var(--fc-shadow-md)] text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-surface)] transition-opacity duration-150"
         >
           <ArrowDown className="w-5 h-5" />
         </button>
       )}
 
-      {/* Composer + Live Token HUD */}
-      <div className="fc-composer-shell bg-transparent px-3 pt-1.5 pb-2.5">
-        <div className="max-w-3xl mx-auto">
+      {/* True floating transparent Composer + Live Token HUD */}
+      <div
+        ref={composerShellRef}
+        className="fc-composer-shell bg-transparent absolute inset-x-0 bottom-0 z-20 px-3 pt-1.5 pb-2.5 pointer-events-none"
+      >
+        <div className="max-w-3xl mx-auto pointer-events-auto">
           <SlashCommandSheet
             mode={trigger.mode}
             query={trigger.query}
@@ -1123,20 +1140,20 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   }}
                   className="fc-focus-ring w-full flex items-center gap-2 px-2.5 py-2 rounded-[var(--fc-radius-sm)] text-[12px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] text-left"
                 >
-                  <Terminal className="w-3.5 h-3.5 text-[#39845B]" />
+                  <TerminalLogo size={14} animated={false} />
                   <span>Run shell (!)</span>
                 </button>
               </div>
             )}
 
-            <div className="relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-2 shadow-[var(--fc-shadow-sm)] focus-within:border-[var(--fc-border-focus)] transition-colors">
+            <div className="relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] bg-transparent border border-[var(--fc-border)] p-2 focus-within:border-[var(--fc-border-focus)] transition-colors">
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {attachments.map((att, idx) => (
                     <span
                       key={idx}
                       title={att.path || att.uri}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-transparent border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
                     >
                       {att.kind === "directory" && (
                         <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
@@ -1224,14 +1241,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 </div>
               </div>
 
-              {/* Bottom Chips + Real Context / Token HUD */}
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fc-text-muted)] px-0.5">
-                <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto fc-scroll-x">
+              {/* Bottom Chips (Context/Token HUD moved to top-right header) */}
+              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto fc-scroll-x text-[11px] text-[var(--fc-text-muted)] px-0.5">
                   <button
                     type="button"
                     onClick={onOpenModelPicker}
                     aria-label="Change active model"
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
                   >
                     <span className="fc-mono text-[var(--fc-text-primary)] truncate">
                       {activeModelLabel}
@@ -1255,7 +1271,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     aria-label="Switch active agent"
                     aria-haspopup="menu"
                     aria-expanded={chipMenu?.kind === "agent"}
-                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border text-[var(--fc-text-secondary)] shrink-0 ${
+                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border text-[var(--fc-text-secondary)] shrink-0 ${
                       chipMenu?.kind === "agent"
                         ? "border-[var(--fc-accent)] text-[var(--fc-text-primary)]"
                         : "border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50"
@@ -1272,7 +1288,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                       aria-haspopup="menu"
                       aria-expanded={chipMenu?.kind === "effort"}
                       onClick={(e) => openChipMenu("effort", e.currentTarget)}
-                      className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border text-[var(--fc-text-primary)] shrink-0 ${
+                      className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border text-[var(--fc-text-primary)] shrink-0 ${
                         chipMenu?.kind === "effort"
                           ? "border-[var(--fc-accent)]"
                           : "border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50"
@@ -1291,7 +1307,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                       className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] border shrink-0 transition-colors ${
                         webSearchEnabled
                           ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/50 text-[var(--fc-accent)] font-semibold"
-                          : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                          : "bg-transparent border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
                       }`}
                     >
                       <Globe className="w-3 h-3" />
@@ -1303,40 +1319,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     type="button"
                     onClick={onOpenHub}
                     aria-label="Open registered tools"
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
                   >
                     <Layers className="w-3 h-3" />
                     <span>Tools</span>
                   </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onOpenContextModal}
-                  aria-label="Inspect token and context usage"
-                  className="fc-focus-ring inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 shrink-0 fc-mono"
-                >
-                  <Gauge
-                    className={`w-3 h-3 ${
-                      pct >= 85
-                        ? "text-[var(--fc-danger)]"
-                        : pct >= 65
-                          ? "text-[var(--fc-caution)]"
-                          : "text-[var(--fc-accent)]"
-                    }`}
-                  />
-                  <span className="text-[var(--fc-text-primary)]">
-                    {formatTokenCount(contextUsed + (running ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0))}/
-                    {formatTokenCount(contextLimit)}
-                  </span>
-                  <span className="text-[var(--fc-text-muted)]">{pct}%</span>
-                  {running && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
-                    <span className="text-[var(--fc-accent)]">{liveStreamStats!.tokensPerSec} tok/s</span>
-                  )}
-                  {sessionCost > 0 && (
-                    <span className="text-[var(--fc-accent)]">${sessionCost.toFixed(3)}</span>
-                  )}
-                </button>
               </div>
             </div>
 

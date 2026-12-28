@@ -378,21 +378,40 @@ class AppUpdateManager(
 
     private fun runCheckBlocking(manual: Boolean, prevStatus: String) {
         val now = System.currentTimeMillis()
+        val authToken = readActiveGithubToken()
         var conn: HttpURLConnection? = null
         try {
             val savedEtag = prefs.getString("etag", "").orEmpty()
-            conn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 15_000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-                setRequestProperty("User-Agent", "FREE-CODE-Android/${currentVersionName()}")
-                if (savedEtag.isNotBlank() && state.latestVersion.isNotBlank()) {
-                    setRequestProperty("If-None-Match", savedEtag)
+            var code = 0
+            var activeConn: HttpURLConnection? = null
+
+            // Try authenticated first (5,000 req/hr); if stale token gets 401, retry unauthenticated once.
+            val attempts = if (!authToken.isNullOrBlank()) listOf(authToken, null) else listOf(null)
+            for (token in attempts) {
+                activeConn?.disconnect()
+                val nextConn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 12_000
+                    readTimeout = 15_000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    setRequestProperty("User-Agent", "FREE-CODE-Android/${currentVersionName()}")
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                    // Always send saved ETag when available so 304 Not Modified costs 0 quota even while up_to_date.
+                    if (savedEtag.isNotBlank()) {
+                        setRequestProperty("If-None-Match", savedEtag)
+                    }
+                }
+                activeConn = nextConn
+                code = nextConn.responseCode
+                if (code != HttpURLConnection.HTTP_UNAUTHORIZED || token.isNullOrBlank()) {
+                    break
                 }
             }
-            val code = conn.responseCode
+            conn = activeConn ?: throw IllegalStateException("Could not open update connection")
+
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
                 val current = currentVersionName()
                 val hasNewer = state.latestVersion.isNotBlank() && isNewerVersion(state.latestVersion, current)
@@ -417,7 +436,11 @@ class AppUpdateManager(
             }
 
             if (code == 403 || code == 429) {
-                val msg = if (manual) "GitHub rate limit reached. Try again later." else null
+                val resetHeader = conn.getHeaderField("X-RateLimit-Reset")
+                if (tryAtomFallback(now)) {
+                    return
+                }
+                val msg = if (manual) formatRateLimitMessage(resetHeader, now) else null
                 updateState(
                     state.copy(
                         status = if (manual) STATUS_ERROR else prevStatus,
@@ -522,6 +545,64 @@ class AppUpdateManager(
             )
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    private fun readActiveGithubToken(): String? {
+        return runCatching {
+            val vaultFile = File(context.filesDir, "home/.config/opencode/github-auth.json")
+            if (!vaultFile.exists() || !vaultFile.isFile) return@runCatching null
+            extractActiveGithubToken(vaultFile.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    /**
+     * Zero-API-quota fallback via GitHub's public Atom feed when REST API hits 403/429.
+     */
+    private fun tryAtomFallback(now: Long): Boolean {
+        var atomConn: HttpURLConnection? = null
+        return runCatching {
+            atomConn = (URL(RELEASES_ATOM_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/atom+xml, application/xml, text/xml")
+                setRequestProperty("User-Agent", "FREE-CODE-Android/${currentVersionName()}")
+            }
+            if (atomConn!!.responseCode !in 200..299) return@runCatching false
+            val xml = atomConn!!.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val best = selectBestAtomRelease(xml) ?: return@runCatching false
+            val current = currentVersionName()
+            val newer = isNewerVersion(best.version, current)
+            val cachedMatches = newer && state.cachedApkVersion == best.version && apkFile.exists() && apkFile.length() > 0L
+            val nextStatus = when {
+                cachedMatches -> STATUS_READY_TO_INSTALL
+                newer -> STATUS_AVAILABLE
+                else -> STATUS_UP_TO_DATE
+            }
+            val keepExistingMetadata = state.latestVersion == best.version
+            updateState(
+                state.copy(
+                    status = nextStatus,
+                    latestVersion = best.version,
+                    releaseName = if (keepExistingMetadata && state.releaseName.isNotBlank()) state.releaseName else best.releaseName,
+                    releaseUrl = best.releaseUrl,
+                    publishedAt = best.publishedAt.ifBlank { if (keepExistingMetadata) state.publishedAt else "" },
+                    changelog = if (keepExistingMetadata && state.changelog.isNotBlank()) state.changelog else best.changelog,
+                    isPreRelease = best.isPreRelease,
+                    assetName = if (keepExistingMetadata && state.assetName.isNotBlank()) state.assetName else best.assetName,
+                    downloadUrl = if (keepExistingMetadata && isAllowedDownloadUrl(state.downloadUrl)) state.downloadUrl else best.downloadUrl,
+                    lastCheckedAt = now,
+                    error = null,
+                    errorCode = null
+                ),
+                forceEmit = true,
+                persist = true,
+                lastAttemptAt = now
+            )
+            true
+        }.getOrElse { false }.also {
+            atomConn?.disconnect()
         }
     }
 
@@ -883,6 +964,7 @@ class AppUpdateManager(
         private const val PREFS_NAME = "freecode_updater"
         private const val APK_FILE_NAME = "app-release.apk"
         const val RELEASES_API_URL = "https://api.github.com/repos/dzshowrav/FREE-CODE/releases?per_page=10"
+        const val RELEASES_ATOM_URL = "https://github.com/dzshowrav/FREE-CODE/releases.atom"
         const val AUTO_CHECK_DEBOUNCE_MS = 30_000L
         private const val PROGRESS_THROTTLE_MS = 120L
         private const val MAX_REDIRECTS = 5
@@ -992,6 +1074,73 @@ class AppUpdateManager(
                     assetName = asset.optString("name", "app-release.apk"),
                     assetSize = asset.optLong("size", 0L),
                     assetSha256 = parseSha256Digest(asset.optString("digest", null)),
+                    downloadUrl = downloadUrl
+                )
+                if (best == null || semver > best.first) {
+                    best = semver to candidate
+                }
+            }
+            return best?.second
+        }
+
+        fun extractActiveGithubToken(vaultJson: String): String? {
+            return runCatching {
+                val root = JSONObject(vaultJson)
+                val activeId = root.optString("activeAccountId", "").trim()
+                if (activeId.isEmpty()) return@runCatching null
+                val accounts = root.optJSONArray("accounts") ?: return@runCatching null
+                for (i in 0 until accounts.length()) {
+                    val acc = accounts.optJSONObject(i) ?: continue
+                    if (acc.optString("id", "").trim() == activeId) {
+                        val token = acc.optString("token", "").trim()
+                        return@runCatching token.ifEmpty { null }
+                    }
+                }
+                null
+            }.getOrNull()
+        }
+
+        fun formatRateLimitMessage(resetHeader: String?, nowMillis: Long): String {
+            val resetEpochSec = resetHeader?.trim()?.toLongOrNull()
+            if (resetEpochSec != null && resetEpochSec > 0L) {
+                val waitSec = resetEpochSec - (nowMillis / 1000L)
+                if (waitSec > 0L) {
+                    val mins = ((waitSec + 59L) / 60L).coerceAtLeast(1L)
+                    return "GitHub rate limit reached. Try again in $mins min."
+                }
+            }
+            return "GitHub rate limit reached. Try again later."
+        }
+
+        /**
+         * Parses GitHub's public releases.atom feed and selects the highest valid semver release.
+         */
+        fun selectBestAtomRelease(atomXml: String): ReleaseCandidate? {
+            val entryRegex = Regex("<entry>([\\s\\S]*?)</entry>")
+            val idRegex = Regex("<id>[^<]*/([^/<]+)</id>")
+            val updatedRegex = Regex("<updated>([^<]+)</updated>")
+            val titleRegex = Regex("<title>([^<]+)</title>")
+            var best: Pair<Semver, ReleaseCandidate>? = null
+            for (match in entryRegex.findAll(atomXml)) {
+                val block = match.groupValues[1]
+                val tag = idRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                val semver = parseSemver(tag) ?: continue
+                val version = tag.removePrefix("v").removePrefix("V")
+                val rawTitle = titleRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { tag }
+                val updated = updatedRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                val downloadUrl = "https://github.com/dzshowrav/FREE-CODE/releases/download/$tag/app-release.apk"
+                if (!isAllowedDownloadUrl(downloadUrl)) continue
+                val candidate = ReleaseCandidate(
+                    tagName = tag,
+                    version = version,
+                    releaseName = rawTitle,
+                    releaseUrl = "https://github.com/dzshowrav/FREE-CODE/releases/tag/$tag",
+                    publishedAt = updated,
+                    changelog = "",
+                    isPreRelease = semver.preRelease.isNotEmpty(),
+                    assetName = "app-release.apk",
+                    assetSize = 0L,
+                    assetSha256 = null,
                     downloadUrl = downloadUrl
                 )
                 if (best == null || semver > best.first) {
