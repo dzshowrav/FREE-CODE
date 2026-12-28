@@ -358,44 +358,44 @@ class FreeCodeInstrumentedTest {
             }
             assertTrue("Attachment prompt failed: $attachTurnDone", attachTurnDone.optBoolean("ok"))
 
-            // 2. Trigger bash tool call with destructive rm command -> verify custom PermissionDialog surfaces
+            // 2. Trigger bash tool call with destructive rm command -> verify non-blocking ComposerActionDock surfaces
             sendPromptViaComposer(scenario, "STEP_DESTRUCTIVE clean temp")
 
             val permShown = waitForJsCondition(scenario, 30_000L) {
                 """
                 (function() {
-                  var dlg = document.querySelector('[role="dialog"][aria-label="Execution approval required"]');
-                  var txt = dlg ? (dlg.innerText || '') : '';
-                  return JSON.stringify({ ok: Boolean(dlg && txt.indexOf('rm -rf /tmp/opencode-perm-test-target') !== -1), txt: txt });
+                  var dock = document.querySelector('[role="region"][aria-label="Execution approval"]');
+                  var txt = dock ? (dock.innerText || '') : '';
+                  return JSON.stringify({ ok: Boolean(dock && txt.indexOf('rm -rf /tmp/opencode-perm-test-target') !== -1), txt: txt });
                 })()
                 """.trimIndent()
             }
-            assertTrue("Custom PermissionDialog did not surface for bash rm command: $permShown", permShown.optBoolean("ok"))
-            assertZeroNativeChrome(scenario, "permission-dialog")
+            assertTrue("ComposerActionDock approval did not surface for bash rm command: $permShown", permShown.optBoolean("ok"))
+            assertZeroNativeChrome(scenario, "permission-dock")
 
-            // Approve the permission once via custom dialog button
+            // Approve the permission once via ComposerActionDock Allow button
             val approveRes = evalJs(
                 scenario,
                 """
                 (function() {
-                  var btns = Array.from(document.querySelectorAll('[role="dialog"] button'));
-                  var approve = btns.find(function(b) { return (b.innerText || '').indexOf('Approve once') !== -1; });
+                  var btns = Array.from(document.querySelectorAll('[role="region"][aria-label="Execution approval"] button'));
+                  var approve = btns.find(function(b) { return (b.innerText || '').trim() === 'Allow'; });
                   if (approve) approve.click();
                   return approve ? 'clicked' : 'missing';
                 })()
                 """.trimIndent()
             )
-            assertTrue("Approve once button missing: $approveRes", approveRes == "clicked")
+            assertTrue("Allow button missing in ComposerActionDock: $approveRes", approveRes == "clicked")
 
             val turn1Done = waitForJsCondition(scenario, 60_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
-                  var hasDlg = Boolean(document.querySelector('[role="dialog"]'));
+                  var hasDock = Boolean(document.querySelector('[role="region"][aria-label="Execution approval"]'));
                   var logs = window.FreeCodeNative ? JSON.parse(window.FreeCodeNative.getRecentLogs()).slice(-10) : [];
                   return JSON.stringify({
                     ok: txt.indexOf('Tool execution completed cleanly') !== -1,
-                    hasDialog: hasDlg,
+                    hasDock: hasDock,
                     bodyTail: txt.slice(-500),
                     logs: logs
                   });
@@ -404,12 +404,18 @@ class FreeCodeInstrumentedTest {
             }
             assertTrue("Streamed response did not finish after permission approval: $turn1Done", turn1Done.optBoolean("ok"))
 
-            // 3. Trigger file-edit tool call -> open ArtifactPanel -> verify diff view
+            // 3. Trigger file-edit tool call -> approve strict Ask-mode edit in ComposerActionDock -> verify diff view
             sendPromptViaComposer(scenario, "STEP_EDIT update demo.txt")
 
             val turn2Done = waitForJsCondition(scenario, 60_000L) {
                 """
                 (function() {
+                  var dock = document.querySelector('[role="region"][aria-label="Execution approval"]');
+                  if (dock) {
+                    var btns = Array.from(dock.querySelectorAll('button'));
+                    var allowBtn = btns.find(function(b) { return (b.innerText || '').trim() === 'Allow' && !b.disabled; });
+                    if (allowBtn) allowBtn.click();
+                  }
                   var txt = document.body.innerText || '';
                   var matches = txt.match(/Tool execution completed cleanly/g) || [];
                   return JSON.stringify({ ok: matches.length >= 2, count: matches.length, bodyTail: txt.slice(-500) });
