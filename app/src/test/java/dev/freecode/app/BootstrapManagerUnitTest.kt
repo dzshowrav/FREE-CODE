@@ -98,7 +98,11 @@ class BootstrapManagerUnitTest {
             assertTrue(aptConf.contains("Dir::Bin::gzip \"${prefixDir.absolutePath}/bin/gzip\""))
             assertTrue(aptConf.contains("Dir::Etc::trustedparts \"${prefixDir.absolutePath}/etc/apt/trusted.gpg.d/\""))
             assertTrue(aptConf.contains("Apt::Key::gpgvcommand \"${prefixDir.absolutePath}/bin/gpgv\""))
+            assertTrue(aptConf.contains("Dir::State::extended_states \"${prefixDir.absolutePath}/var/lib/apt/extended_states\""))
+            assertTrue(aptConf.contains("Dir::Etc \"${prefixDir.absolutePath}/etc/apt/\""))
             assertTrue(aptConf.contains("Dir::Etc::main \"${prefixDir.absolutePath}/etc/apt/apt.conf-local\""))
+            assertTrue(aptConf.contains("Dir::Etc::preferences \"${prefixDir.absolutePath}/etc/apt/preferences\""))
+            assertTrue(aptConf.contains("Dir::Etc::preferencesparts \"${prefixDir.absolutePath}/etc/apt/preferences.d/\""))
             assertTrue(aptConf.contains("Dir::Etc::sourcelist \"${prefixDir.absolutePath}/etc/apt/sources.list\""))
 
             // Verify apt-key body rewritten & backup saved
@@ -129,18 +133,28 @@ class BootstrapManagerUnitTest {
             val fcPkgText = File(binDir, "freecode-pkg").readText()
             assertTrue(fcPkgText.contains("relocate_deb"))
             assertTrue(fcPkgText.contains("fc-apt-err.log"))
+            assertTrue(fcPkgText.contains("99-freecode.ini"))
+            assertTrue(fcPkgText.contains("PHP_INI_SCAN_DIR"))
+            assertTrue(fcPkgText.contains("install|add|reinstall"))
+            assertTrue(fcPkgText.contains("md5sums"))
+            assertTrue(fcPkgText.contains("#!/usr/bin/env "))
+            assertTrue(File(prefixDir, "var/lock").isDirectory)
+            assertTrue(File(prefixDir, "tmp/fc-exec-cache").isDirectory)
 
-            // Verify freecode-shell exports APT_CONFIG, DPKG_ADMINDIR, GIT_EXEC_PATH, BROWSER & unsets LD_PRELOAD
+            // Verify freecode-shell exports PREFIX, HOME, TMPDIR, APT_CONFIG, DPKG_ADMINDIR, GIT_EXEC_PATH, BROWSER & unsets LD_PRELOAD
             BootstrapManager.ensureFreecodeShell(prefixDir, homeDir)
             val fcShellText = File(binDir, "freecode-shell").readText()
+            assertTrue(fcShellText.contains("export PREFIX="))
+            assertTrue(fcShellText.contains("export HOME="))
+            assertTrue(fcShellText.contains("export TMPDIR="))
             assertTrue(fcShellText.contains("export APT_CONFIG="))
             assertTrue(fcShellText.contains("export DPKG_ADMINDIR="))
             assertTrue(fcShellText.contains("export GIT_EXEC_PATH="))
             assertTrue(fcShellText.contains("export BROWSER="))
             assertTrue(fcShellText.contains("unset LD_PRELOAD"))
 
-            // Verify native clipboard & browser shims replace Termux:API & am.apk (prevents exit 134 SIGABRT)
-            for (shim in listOf("termux-clipboard-set", "termux-clipboard-get", "termux-open-url", "termux-open", "xdg-open")) {
+            // Verify native clipboard, browser & noexec-safe shims replace Termux:API & am.apk (prevents exit 134 SIGABRT)
+            for (shim in listOf("termux-clipboard-set", "termux-clipboard-get", "termux-open-url", "termux-open", "xdg-open", "fc-run-exec")) {
                 val f = File(binDir, shim)
                 assertTrue("Expected shim $shim to exist", f.exists())
                 val txt = f.readText()
@@ -327,6 +341,44 @@ class BootstrapManagerUnitTest {
             assertFalse(script.contains("/linkerconfig"))
             assertFalse(script.contains("/data/misc/apexdata"))
             assertTrue(File(prefix, "etc/freecode-vterm.bashrc").exists())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ensurePhpSandboxCompatWrapsElfAndRestoresCleanly() {
+        val tmpRoot = Files.createTempDirectory("fc-php-compat").toFile()
+        try {
+            val prefix = File(tmpRoot, "usr").apply { mkdirs() }
+            val home = File(tmpRoot, "home").apply { mkdirs() }
+            val binDir = File(prefix, "bin").apply { mkdirs() }
+            val phpBin = File(binDir, "php")
+            val elfBytes = byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1, 1, 0)
+            phpBin.writeBytes(elfBytes)
+
+            assertTrue(BootstrapManager.ensurePhpSandboxCompat(prefix, home))
+            val iniFile = File(prefix, "etc/php/conf.d/99-freecode.ini")
+            assertTrue(iniFile.exists())
+            val iniText = iniFile.readText()
+            assertTrue(iniText.contains("opcache.lockfile_path = \"${prefix.absolutePath}/tmp\""))
+            assertTrue(iniText.contains("sys_temp_dir = \"${prefix.absolutePath}/tmp\""))
+            assertTrue(iniText.contains("session.save_path = \"${prefix.absolutePath}/tmp\""))
+
+            val wrapperText = phpBin.readText()
+            assertTrue(wrapperText.contains("# FREE-CODE PHP native-fast wrapper"))
+            assertTrue(wrapperText.contains("LD_LIBRARY_PATH=\"${prefix.absolutePath}/lib\""))
+            assertTrue(wrapperText.contains("PHP_INI_SCAN_DIR="))
+            assertTrue(File(binDir, "php.fc-real").exists())
+
+            // Idempotent re-run must keep real ELF intact
+            assertTrue(BootstrapManager.ensurePhpSandboxCompat(prefix, home))
+            assertTrue(elfBytes.contentEquals(File(binDir, "php.fc-real").readBytes()))
+
+            // Restoring stock PHP puts original ELF bytes back
+            assertTrue(BootstrapManager.restoreStockPhpIfWrapped(prefix))
+            assertFalse(File(binDir, "php.fc-real").exists())
+            assertTrue(elfBytes.contentEquals(phpBin.readBytes()))
         } finally {
             tmpRoot.deleteRecursively()
         }

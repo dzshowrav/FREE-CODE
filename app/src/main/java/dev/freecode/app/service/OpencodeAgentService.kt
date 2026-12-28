@@ -429,6 +429,7 @@ class OpencodeAgentService : Service() {
             val effectiveNoSeccomp = vtermProbe?.noSeccomp ?: bootstrapManager.getRuntimeProotNoSeccomp()
             if (useVirtualTermux) {
                 BootstrapManager.restoreStockDpkgIfBackedUp(prefix)
+                BootstrapManager.restoreStockPhpIfWrapped(prefix)
             } else {
                 runCatching { bootstrapManager.ensurePackageManagerReady() }
             }

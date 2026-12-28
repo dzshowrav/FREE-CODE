@@ -132,6 +132,7 @@ class BootstrapManager(private val context: Context) {
             val probe = probeVirtualTermux()
             if (probe.ok) {
                 restoreStockDpkgIfBackedUp(prefixDir)
+                restoreStockPhpIfWrapped(prefixDir)
                 return persistRuntimeMode(
                     RUNTIME_MODE_VIRTUAL,
                     noSeccomp = noSeccomp ?: probe.noSeccomp,
@@ -647,6 +648,7 @@ class BootstrapManager(private val context: Context) {
             onProgress(ProgressState(StepId.INSTALL_OPENCODE, "Deploying opencode agent runtime", 85))
             installOpencodeRuntime()
             ensureNpmCliInstalled()
+            ensurePipIfMissing()
             patchShebangsInPrefix(prefixDir)
             ensurePackageManagerReady()
             verifyNodeExecutable()
@@ -767,6 +769,10 @@ class BootstrapManager(private val context: Context) {
             if (index.containsKey("git")) add("git")
             if (index.containsKey("python")) add("python")
             if (index.containsKey("curl")) add("curl")
+            // Common lightweight CLI utilities so fresh installs match Termux expectations
+            for (extra in listOf("openssl-tool", "sqlite", "wget", "zip", "unzip", "bzip2", "openssh")) {
+                if (index.containsKey(extra)) add(extra)
+            }
         }
         val needed = resolvePackageClosure(rootPackages, index)
         val stagingExtract = File(prefixDir, "tmp/deb-extract").apply {
@@ -785,6 +791,23 @@ class BootstrapManager(private val context: Context) {
             debFile.delete()
         }
         stagingExtract.deleteRecursively()
+    }
+
+    private fun ensurePipIfMissing() {
+        val python3 = File(prefixDir, "bin/python3")
+        val pip = File(prefixDir, "bin/pip")
+        val pip3 = File(prefixDir, "bin/pip3")
+        if (!python3.exists() || pip.exists() || pip3.exists()) return
+        runCatching {
+            val pb = ProcessBuilder(python3.absolutePath, "-m", "ensurepip", "--upgrade")
+            applySandboxEnvironment(pb.environment(), prefixDir, homeDir)
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            proc.inputStream.bufferedReader().readText()
+            proc.waitFor(45, TimeUnit.SECONDS)
+        }.onFailure { err ->
+            Log.w(TAG, "ensurepip skipped: ${err.message}")
+        }
     }
 
     private fun extractDebIntoPrefix(debFile: File, workDir: File) {
@@ -1282,11 +1305,15 @@ class BootstrapManager(private val context: Context) {
                 |Dir "/";
                 |Dir::State "$p/var/lib/apt/";
                 |Dir::State::lists "$p/var/lib/apt/lists/";
+                |Dir::State::extended_states "$p/var/lib/apt/extended_states";
                 |Dir::State::status "$p/var/lib/dpkg/status";
                 |Dir::Cache "$p/var/cache/apt/";
                 |Dir::Cache::archives "$p/var/cache/apt/archives/";
+                |Dir::Etc "$p/etc/apt/";
                 |Dir::Etc::main "$p/etc/apt/apt.conf-local";
                 |Dir::Etc::parts "$p/etc/apt/apt.conf.d/";
+                |Dir::Etc::preferences "$p/etc/apt/preferences";
+                |Dir::Etc::preferencesparts "$p/etc/apt/preferences.d/";
                 |Dir::Etc::sourcelist "$p/etc/apt/sources.list";
                 |Dir::Etc::sourceparts "$p/etc/apt/sources.list.d/";
                 |Dir::Etc::trusted "$p/etc/apt/trusted.gpg";
@@ -1600,11 +1627,51 @@ class BootstrapManager(private val context: Context) {
                 |      sed -i 's|/data/data/com.termux/files/usr|'"$p"'|g' "${'$'}TXT" 2>/dev/null || true
                 |    done
                 |  done
-                |  grep -rlI "^#!/usr/bin/env node" "${'$'}ROOT/bin" 2>/dev/null | while IFS= read -r NBIN; do
-                |    sed -i '1s|^#!/usr/bin/env node|#!'"$p"'/bin/node|' "${'$'}NBIN" 2>/dev/null || true
+                |  for SUB in bin libexec; do
+                |    [ -d "${'$'}ROOT/${'$'}SUB" ] || continue
+                |    grep -rlI "^#!/usr/bin/env " "${'$'}ROOT/${'$'}SUB" 2>/dev/null | while IFS= read -r EBIN; do
+                |      sed -i '1s|^#!/usr/bin/env node\([[:space:]]*${'$'}\)|#!'"$p"'/bin/node\1|; 1s|^#!/usr/bin/env |#!'"$p"'/bin/env |' "${'$'}EBIN" 2>/dev/null || true
+                |    done
+                |    grep -rlI "^#!/bin/" "${'$'}ROOT/${'$'}SUB" 2>/dev/null | while IFS= read -r BBIN; do
+                |      sed -i '1s|^#!/bin/|#!'"$p"'/bin/|' "${'$'}BBIN" 2>/dev/null || true
+                |    done
                 |  done
                 |  # Copy relocated tree into ${'$'}PREFIX
                 |  cp -af "${'$'}ROOT"/. "$p/" 2>/dev/null || cp -a "${'$'}ROOT"/* "$p/"
+                |  # Harden PHP in native-fast mode (OPcache/temp paths + child-process LD_LIBRARY_PATH)
+                |  if [ -f "$p/bin/php" ] && [ ! -L "$p/bin/php" ]; then
+                |    mkdir -p "$p/etc/php/conf.d" "$p/tmp" 2>/dev/null || true
+                |    cat > "$p/etc/php/conf.d/99-freecode.ini" <<'FC_PHP_INI'
+                |; FREE-CODE native-fast PHP sandbox overrides
+                |sys_temp_dir = "$p/tmp"
+                |opcache.lockfile_path = "$p/tmp"
+                |session.save_path = "$p/tmp"
+                |upload_tmp_dir = "$p/tmp"
+                |FC_PHP_INI
+                |    if ! head -c 2 "$p/bin/php" 2>/dev/null | grep -q '#!'; then
+                |      mv -f "$p/bin/php" "$p/bin/php.fc-real"
+                |      chmod 0755 "$p/bin/php.fc-real" 2>/dev/null || true
+                |      cat > "$p/bin/php" <<'FC_PHP_WRAP'
+                |#!$shBin
+                |# FREE-CODE PHP native-fast wrapper
+                |export PREFIX="$p"
+                |export HOME="$h"
+                |export TMPDIR="$p/tmp"
+                |mkdir -p "$p/tmp" 2>/dev/null || true
+                |export LD_LIBRARY_PATH="$p/lib"
+                |export PHP_INI_SCAN_DIR="${'$'}{PHP_INI_SCAN_DIR:-$p/etc/php/conf.d}"
+                |exec "$p/bin/php.fc-real" "${'$'}@"
+                |FC_PHP_WRAP
+                |      chmod 0755 "$p/bin/php" 2>/dev/null || true
+                |    fi
+                |  fi
+                |  # Copy control metadata (md5sums) so dpkg audit stays clean
+                |  STAGE_CTRL="$p/tmp/stage-ctrl"
+                |  rm -rf "${'$'}STAGE_CTRL" && mkdir -p "${'$'}STAGE_CTRL"
+                |  if dpkg-deb -e "${'$'}DEB_FILE" "${'$'}STAGE_CTRL" 2>/dev/null && [ -f "${'$'}STAGE_CTRL/md5sums" ] && [ -n "${'$'}PKG_NAME" ]; then
+                |    cp -f "${'$'}STAGE_CTRL/md5sums" "$p/var/lib/dpkg/info/${'$'}PKG_NAME.md5sums" 2>/dev/null || true
+                |  fi
+                |  rm -rf "${'$'}STAGE_CTRL"
                 |  # Replace control stanza cleanly in dpkg status DB (literal match, safe on upgrade)
                 |  CTRL="${'$'}(dpkg-deb -f "${'$'}DEB_FILE" 2>/dev/null || true)"
                 |  if [ -n "${'$'}CTRL" ] && [ -n "${'$'}PKG_NAME" ]; then
@@ -1624,7 +1691,7 @@ class BootstrapManager(private val context: Context) {
                 |  list-installed|list)
                 |    awk '/^Package: /{pkg=${'$'}2} /^Status: install ok installed/{if(pkg) print pkg; pkg=""}' "$p/var/lib/dpkg/status" | sort -u
                 |    ;;
-                |  install|add)
+                |  install|add|reinstall)
                 |    PKGS=""
                 |    for A in "${'$'}@"; do
                 |      case "${'$'}A" in
@@ -1784,7 +1851,9 @@ class BootstrapManager(private val context: Context) {
                 "etc/apt/preferences.d",
                 "etc/apt/sources.list.d",
                 "var/log/apt",
+                "var/lock",
                 "tmp/stage",
+                "tmp/fc-exec-cache",
             )
             for (rel in requiredDirs) {
                 File(prefixDir, rel).mkdirs()
@@ -1798,7 +1867,10 @@ class BootstrapManager(private val context: Context) {
                 statusDb.writeText("")
             }
 
-            // Rewrite hardcoded Termux paths inside $PREFIX/bin/apt-key BEFORE writing sources.list
+            // Rewrite dangling Termux symlinks in keyring, bin, libexec & patch apt-key BEFORE writing sources.list
+            rewriteAptTrustedKeyringSymlinks(prefixDir)
+            rewritePrefixSymlinksInDir(prefixDir, "bin")
+            rewritePrefixSymlinksInDir(prefixDir, "libexec")
             patchAptKeyScript(prefixDir, homeDir)
 
             // Write exact apt.conf & ensure apt.conf-local exists
@@ -1834,8 +1906,9 @@ class BootstrapManager(private val context: Context) {
             patchDpkgBinaries(prefixDir, dataDir)
             patchBashBinary(prefixDir, dataDir)
 
-            // Provision relocating freecode-pkg, smart pkg wrapper & native clipboard/browser CLI shims
+            // Provision relocating freecode-pkg, smart pkg wrapper, PHP native-fast compat & native CLI shims
             ensureFreecodePkgTools(prefixDir, homeDir, dataDir)
+            ensurePhpSandboxCompat(prefixDir, homeDir)
             ensureSystemShims(prefixDir, homeDir)
 
             // Rewrite any remaining Termux refs inside $PREFIX/bin/pkg helper scripts (non-binary)
@@ -1927,7 +2000,8 @@ class BootstrapManager(private val context: Context) {
                 |$toolLines
                 |
                 |## Android Quirks & Limits (Important)
-                |- `/usr/bin/env` does **not** exist on Android. Invoke scripts via `node <script>`, `python3 <script>`, or rewrite shebangs to `${prefixDir.absolutePath}/bin/...`.
+                |- `/usr/bin/env` does **not** exist on Android root `/`. In `native-fast` mode use `${prefixDir.absolutePath}/bin/env <cmd>`, `node <script>`, or `python3 <script>`. (`virtual-termux` mode maps `/data/data/com.termux/files/usr` transparently.)
+                |- Shared storage (`/storage/emulated/0`) is mounted **`noexec`** by the Android FUSE kernel. To execute scripts or binaries located there, run `fc-run-exec /storage/.../script [args...]` (stages into `${prefixDir.absolutePath}/tmp/fc-exec-cache` with `0755`).
                 |- Do **not** assume Docker, systemd, or native X11/Wayland GUI apps work locally. Use remote servers or GitHub Actions CI for heavy builds (Gradle/APK/Docker).
                 |- Never hardcode `/data/data/com.termux/...` paths — always use `${'$'}PREFIX` (`${prefixDir.absolutePath}`) and `${'$'}HOME` (`${homeDir.absolutePath}`).
                 |
@@ -2099,6 +2173,10 @@ class BootstrapManager(private val context: Context) {
                 |    *) set -- "$@" "${'$'}arg" ;;
                 |  esac
                 |done
+                |export PREFIX="${prefixDir.absolutePath}"
+                |export HOME="${homeDir.absolutePath}"
+                |export TMPDIR="${prefixDir.absolutePath}/tmp"
+                |mkdir -p "${prefixDir.absolutePath}/tmp" 2>/dev/null || true
                 |export TERM="${'$'}{TERM:-xterm-256color}"
                 |export TERMINFO="${prefixDir.absolutePath}/share/terminfo"
                 |export TERMINFO_DIRS="${prefixDir.absolutePath}/share/terminfo:${prefixDir.absolutePath}/etc/terminfo:/system/etc/terminfo"
@@ -2168,6 +2246,137 @@ class BootstrapManager(private val context: Context) {
                 }
             }
             return restored
+        }
+
+        /**
+         * Rewrites absolute symlinks under `<prefix>/<relDir>` that still point to
+         * `/data/data/com.termux/files/usr/...` so binaries (`bzcmp`, `bzless`, `zipinfo`)
+         * and apt keyring links (`etc/apt/trusted.gpg.d/*.gpg`) resolve inside `dev.freecode.app`.
+         */
+        fun rewritePrefixSymlinksInDir(prefixDir: File, relDir: String): Int {
+            val targetDir = File(prefixDir, relDir)
+            if (!targetDir.isDirectory) return 0
+            val p = prefixDir.absolutePath.trimEnd('/')
+            var rewritten = 0
+            targetDir.listFiles()?.forEach { entry ->
+                val target = runCatching { Os.readlink(entry.absolutePath) }.getOrNull() ?: return@forEach
+                if (target.startsWith(TERMUX_PREFIX_STR)) {
+                    val newTarget = p + target.removePrefix(TERMUX_PREFIX_STR)
+                    runCatching {
+                        entry.delete()
+                        Os.symlink(newTarget, entry.absolutePath)
+                        rewritten++
+                    }
+                }
+            }
+            return rewritten
+        }
+
+        /**
+         * Rewrites absolute symlinks in `etc/apt/trusted.gpg.d/` that still point to
+         * `/data/data/com.termux/files/usr/...` so `apt` can verify repo signatures inside
+         * `dev.freecode.app` without `NO_PUBKEY` errors.
+         */
+        fun rewriteAptTrustedKeyringSymlinks(prefixDir: File): Int {
+            return rewritePrefixSymlinksInDir(prefixDir, "etc/apt/trusted.gpg.d")
+        }
+
+        private fun isElfBinaryFile(file: File): Boolean {
+            if (!file.exists() || !file.isFile) return false
+            val magic = ByteArray(4)
+            return runCatching {
+                file.inputStream().use { inp ->
+                    inp.read(magic) == 4 &&
+                        magic[0] == 0x7f.toByte() &&
+                        magic[1] == 'E'.code.toByte() &&
+                        magic[2] == 'L'.code.toByte() &&
+                        magic[3] == 'F'.code.toByte()
+                }
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Configures PHP for `native-fast` mode: points temp/opcache/session paths into
+         * `$PREFIX/tmp` via `etc/php/conf.d/99-freecode.ini` and wraps an ELF `bin/php`
+         * so child processes (e.g. Laravel `php artisan serve` via Symfony Process) keep
+         * `LD_LIBRARY_PATH`, `TMPDIR`, and `PHP_INI_SCAN_DIR`.
+         */
+        fun ensurePhpSandboxCompat(prefixDir: File, homeDir: File): Boolean {
+            val binDir = File(prefixDir, "bin")
+            val phpBin = File(binDir, "php")
+            val phpEtcDir = File(prefixDir, "etc/php")
+            if (!phpBin.exists() && !phpEtcDir.exists()) return false
+
+            val p = prefixDir.absolutePath
+            val h = homeDir.absolutePath
+            val tmpDir = File(prefixDir, "tmp").apply { mkdirs() }
+            val confDir = File(prefixDir, "etc/php/conf.d").apply { mkdirs() }
+            val iniFile = File(confDir, "99-freecode.ini")
+            iniFile.writeText(
+                """
+                |; FREE-CODE native-fast PHP sandbox overrides
+                |sys_temp_dir = "${tmpDir.absolutePath}"
+                |opcache.lockfile_path = "${tmpDir.absolutePath}"
+                |session.save_path = "${tmpDir.absolutePath}"
+                |upload_tmp_dir = "${tmpDir.absolutePath}"
+                """.trimMargin() + "\n",
+                Charsets.UTF_8
+            )
+
+            if (phpBin.exists() && !phpBin.isDirectory && isElfBinaryFile(phpBin)) {
+                val realPhp = File(binDir, "php.fc-real")
+                val shBin = File(binDir, "sh").let { if (it.exists()) it.absolutePath else "/system/bin/sh" }
+                if (realPhp.exists()) realPhp.delete()
+                if (!phpBin.renameTo(realPhp)) {
+                    runCatching {
+                        phpBin.copyTo(realPhp, overwrite = true)
+                        phpBin.delete()
+                    }.onFailure { return false }
+                }
+                runCatching { realPhp.setExecutable(true, false) }
+                runCatching { Os.chmod(realPhp.absolutePath, 493) }
+                phpBin.writeText(
+                    """
+                    |#!$shBin
+                    |# FREE-CODE PHP native-fast wrapper
+                    |export PREFIX="$p"
+                    |export HOME="$h"
+                    |export TMPDIR="${tmpDir.absolutePath}"
+                    |mkdir -p "${tmpDir.absolutePath}" 2>/dev/null || true
+                    |export LD_LIBRARY_PATH="$p/lib"
+                    |export PHP_INI_SCAN_DIR="${'$'}{PHP_INI_SCAN_DIR:-${confDir.absolutePath}}"
+                    |exec "${realPhp.absolutePath}" "$@"
+                    """.trimMargin() + "\n",
+                    Charsets.UTF_8
+                )
+                runCatching { phpBin.setExecutable(true, false) }
+                runCatching { Os.chmod(phpBin.absolutePath, 493) }
+            }
+            return true
+        }
+
+        /**
+         * Restores stock ELF `bin/php` when switching back to `proot` Virtual-Termux mode.
+         */
+        fun restoreStockPhpIfWrapped(prefixDir: File): Boolean {
+            val binDir = File(prefixDir, "bin")
+            val phpBin = File(binDir, "php")
+            val realPhp = File(binDir, "php.fc-real")
+            if (!realPhp.exists() || !realPhp.isFile) return false
+            val isWrapper = phpBin.exists() && runCatching {
+                phpBin.readText(Charsets.UTF_8).contains("# FREE-CODE PHP native-fast wrapper")
+            }.getOrDefault(false)
+            if (!isWrapper && phpBin.exists()) return false
+            return runCatching {
+                if (phpBin.exists()) phpBin.delete()
+                if (!realPhp.renameTo(phpBin)) {
+                    realPhp.copyTo(phpBin, overwrite = true)
+                    realPhp.delete()
+                }
+                phpBin.setExecutable(true, false)
+                runCatching { Os.chmod(phpBin.absolutePath, 493) }
+                true
+            }.getOrDefault(false)
         }
 
         // Excludes SELinux-restricted Android 12+ paths (/linkerconfig, /data/misc/apexdata)
@@ -3134,6 +3343,26 @@ class BootstrapManager(private val context: Context) {
             backupAndWrite("termux-open-url", openUrl)
             backupAndWrite("termux-open", openUrl)
             backupAndWrite("xdg-open", openUrl)
+
+            val runExec = """
+                |#!$shBin
+                |# FREE-CODE native shim: executes scripts/binaries from noexec /storage via private cache
+                |SRC="${'$'}1"
+                |if [ -z "${'$'}SRC" ] || [ ! -f "${'$'}SRC" ]; then
+                |  echo "Usage: fc-run-exec <path-to-script-or-binary> [args...]" >&2
+                |  exit 1
+                |fi
+                |shift || true
+                |CACHE="${prefixDir.absolutePath}/tmp/fc-exec-cache"
+                |mkdir -p "${'$'}CACHE" 2>/dev/null || true
+                |DST="${'$'}CACHE/${'$'}(basename "${'$'}SRC")"
+                |cp -f "${'$'}SRC" "${'$'}DST" || exit 1
+                |chmod 0755 "${'$'}DST" || exit 1
+                |export TMPDIR="${prefixDir.absolutePath}/tmp"
+                |export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
+                |exec "${'$'}DST" "${'$'}@"
+                |""".trimMargin() + "\n"
+            backupAndWrite("fc-run-exec", runExec)
         }
 
         /**
@@ -3305,6 +3534,7 @@ class BootstrapManager(private val context: Context) {
             }
 
             fixEnvShebangsInDir(binDir, prefixDir)
+            fixEnvShebangsInDir(File(prefixDir, "libexec"), prefixDir)
             fixEnvShebangsInDir(File(prefixDir, "lib/node_modules/.bin"), prefixDir)
             fixEnvShebangsInDir(File(prefixDir, "lib/node_modules/npm/bin"), prefixDir)
         }
