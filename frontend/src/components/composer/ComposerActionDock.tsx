@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   Terminal,
   FileWarning,
+  X,
 } from "lucide-react";
 import type {
   PendingFormInfo,
@@ -27,11 +28,13 @@ interface ComposerActionDockProps {
     message?: string,
   ) => void;
   onExpandPermission?: (request: PermissionRequest) => void;
+  onDismissPermission?: (request: PermissionRequest) => void;
   pendingForms?: PendingFormInfo[];
   submittingForm?: boolean;
   onSubmitForm?: (form: PendingFormInfo, answer: Record<string, unknown>) => void;
   onCancelForm?: (form: PendingFormInfo) => void;
   onExpandForm?: (form: PendingFormInfo) => void;
+  onDismissForm?: (form: PendingFormInfo) => void;
   activePrompt?: InteractivePromptItem | null;
   pendingPromptCount?: number;
   submittingPrompt?: boolean;
@@ -49,11 +52,13 @@ export const ComposerActionDock: React.FC<ComposerActionDockProps> = ({
   replyingPermission = false,
   onReplyPermission,
   onExpandPermission,
+  onDismissPermission,
   pendingForms = [],
   submittingForm = false,
   onSubmitForm,
   onCancelForm,
   onExpandForm,
+  onDismissForm,
   activePrompt = null,
   pendingPromptCount = 0,
   submittingPrompt = false,
@@ -112,6 +117,20 @@ export const ComposerActionDock: React.FC<ComposerActionDockProps> = ({
                 className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onDismissPermission && (
+              <button
+                type="button"
+                aria-label="Dismiss approval card"
+                title="Dismiss"
+                onClick={() => {
+                  triggerHaptic("tap");
+                  onDismissPermission(perm);
+                }}
+                className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)] shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -248,6 +267,20 @@ export const ComposerActionDock: React.FC<ComposerActionDockProps> = ({
                 className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onDismissForm && (
+              <button
+                type="button"
+                aria-label="Dismiss input form"
+                title="Dismiss"
+                onClick={() => {
+                  triggerHaptic("tap");
+                  onDismissForm(form);
+                }}
+                className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)] shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>

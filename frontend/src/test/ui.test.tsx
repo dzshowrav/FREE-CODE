@@ -43,7 +43,11 @@ import {
   triggerHaptic,
 } from "../utils/haptics";
 import { nativeBridge } from "../bridge/nativeBridge";
-import { opencodeClient } from "../api/opencodeClient";
+import {
+  isFormNotFoundError,
+  isPermissionNotFoundError,
+  opencodeClient,
+} from "../api/opencodeClient";
 import { ACTIVE_EVENT_SET, ACTIVE_OPENCODE_EVENTS, EVENT_INVALIDATION_MAP } from "../sync/opencodeEvents";
 import { App } from "../App";
 import fs from "node:fs";
@@ -3618,5 +3622,56 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(appSrc).not.toContain("if (showLaunchSplash) {\n    return <LaunchSplash");
     expect(mainSrc).toContain('Color.parseColor("#0B0C0F")');
     expect(htmlSrc).toContain('localStorage.getItem("freecode:theme")');
+  });
+
+  it("clears stale PermissionNotFoundError/FormNotFoundError deadlocks and exposes dock dismiss buttons", () => {
+    expect(
+      isPermissionNotFoundError(new Error('HTTP 404: {"_tag":"PermissionNotFoundError"}')),
+    ).toBe(true);
+    expect(isPermissionNotFoundError(new Error("HTTP 404: Not Found"))).toBe(true);
+    expect(isPermissionNotFoundError(new Error("HTTP 500: Internal"))).toBe(false);
+    expect(isFormNotFoundError(new Error('HTTP 404: {"_tag":"FormNotFoundError"}'))).toBe(true);
+    expect(isFormNotFoundError(new Error("Network error"))).toBe(false);
+
+    const onDismissPerm = vi.fn();
+    const permDock = render(
+      <ComposerActionDock
+        pendingPermissions={[
+          { id: "p_stale", sessionID: "s_1", action: "edit", resources: ["test-access.txt"] },
+        ]}
+        onReplyPermission={vi.fn()}
+        onDismissPermission={onDismissPerm}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss approval card" }));
+    expect(onDismissPerm).toHaveBeenCalledTimes(1);
+    permDock.unmount();
+
+    const onDismissForm = vi.fn();
+    const formDock = render(
+      <ComposerActionDock
+        pendingForms={[
+          {
+            id: "f_stale",
+            sessionID: "s_1",
+            title: "Stale Form",
+            fields: [{ key: "name", label: "Name", type: "text" }],
+          },
+        ]}
+        onSubmitForm={vi.fn()}
+        onCancelForm={vi.fn()}
+        onDismissForm={onDismissForm}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss input form" }));
+    expect(onDismissForm).toHaveBeenCalledTimes(1);
+    formDock.unmount();
+
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    expect(appSrc).toContain("if (isPermissionNotFoundError(err))");
+    expect(appSrc).toContain("if (isFormNotFoundError(err))");
+    expect(appSrc).toContain("if (perms !== null)");
+    expect(appSrc).toContain("onDismissPermission={handleDismissPermission}");
+    expect(appSrc).toContain("onDismissForm={handleDismissForm}");
   });
 });

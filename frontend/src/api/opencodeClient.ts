@@ -364,6 +364,8 @@ export class OpencodeApiClient {
   async listPendingPermissions(sessionId: string): Promise<PermissionRequest[]> {
     const res = await this.request<{ data: PermissionRequest[] }>(
       `/api/session/${encodeURIComponent(sessionId)}/permission`,
+      {},
+      true,
     );
     return res.data ?? [];
   }
@@ -380,6 +382,7 @@ export class OpencodeApiClient {
         method: "POST",
         body: JSON.stringify({ decision, ...(message ? { message } : {}) }),
       },
+      true,
     );
   }
 
@@ -3550,6 +3553,16 @@ export class OpencodeApiClient {
     }>("/api/experimental/haptics", { method: "PUT", body: JSON.stringify({ intensity }) }, true);
     return res.data;
   }
+}
+
+export function isPermissionNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /PermissionNotFoundError|SessionNotFoundError|\bHTTP 404\b/i.test(msg);
+}
+
+export function isFormNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /FormNotFoundError|SessionNotFoundError|\bHTTP 404\b/i.test(msg);
 }
 
 export const opencodeClient = new OpencodeApiClient();

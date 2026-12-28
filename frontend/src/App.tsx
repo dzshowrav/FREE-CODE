@@ -8,7 +8,11 @@ import {
   RefreshCw,
   Settings as SettingsIcon,
 } from "lucide-react";
-import { opencodeClient } from "./api/opencodeClient";
+import {
+  isFormNotFoundError,
+  isPermissionNotFoundError,
+  opencodeClient,
+} from "./api/opencodeClient";
 import { setHapticIntensity, triggerHaptic, type HapticIntensity } from "./utils/haptics";
 import { nativeBridge } from "./bridge/nativeBridge";
 import type {
@@ -658,6 +662,10 @@ export const App: React.FC = () => {
         setPresentedFiles([]);
         setSessionPrompts([]);
         setSessionSuggestions([]);
+        setPendingPermissions([]);
+        setPendingForms([]);
+        setExpandedPermissionId(null);
+        setExpandedFormId(null);
         setContextUsage(null);
         setCompacting(false);
         setCompactionError(null);
@@ -861,8 +869,8 @@ export const App: React.FC = () => {
       try {
         const [msgs, perms, formsList, diffEntries, ctxUsage, presentedList, promptList, sugList] = await Promise.all([
           opencodeClient.listMessages(sessionId),
-          opencodeClient.listPendingPermissions(sessionId).catch(() => [] as PermissionRequest[]),
-          opencodeClient.listPendingForms(sessionId).catch(() => [] as PendingFormInfo[]),
+          opencodeClient.listPendingPermissions(sessionId).catch(() => null),
+          opencodeClient.listPendingForms(sessionId).catch(() => null),
           opencodeClient.listSessionDiffs(sessionId).catch(() => [] as FileDiffInfo[]),
           opencodeClient.getSessionContextUsage(sessionId).catch(() => null),
           opencodeClient.listPresentedFiles(sessionId).catch(() => [] as PresentedFileItem[]),
@@ -893,8 +901,18 @@ export const App: React.FC = () => {
           }
           return merged;
         });
-        if (perms.length > 0) setPendingPermissions(perms);
-        if (formsList.length > 0) setPendingForms(formsList);
+        if (perms !== null) {
+          setPendingPermissions(perms);
+          setExpandedPermissionId((prev) =>
+            prev && perms.some((p) => p.id === prev) ? prev : null,
+          );
+        }
+        if (formsList !== null) {
+          setPendingForms(formsList);
+          setExpandedFormId((prev) =>
+            prev && formsList.some((f) => f.id === prev) ? prev : null,
+          );
+        }
         setContextUsage(ctxUsage);
         setPresentedFiles(presentedList);
         setSessionPrompts(promptList);
@@ -1173,7 +1191,8 @@ export const App: React.FC = () => {
           void opencodeClient
             .replyPermission(req.sessionID, req.id, "once")
             .then(() => pushToast(`Auto-approved ${req.action} (Full mode)`, "info"))
-            .catch(() => {
+            .catch((err) => {
+              if (isPermissionNotFoundError(err)) return;
               setPendingPermissions((prev) =>
                 prev.some((p) => p.id === req.id) ? prev : [...prev, req],
               );
@@ -1225,8 +1244,13 @@ export const App: React.FC = () => {
       }
 
       if (evType === "tui.session.select" && ev.data?.sessionID) {
-        setActiveSessionId(String(ev.data.sessionID));
-        void loadSessionMessages(String(ev.data.sessionID));
+        const nextSid = String(ev.data.sessionID);
+        setPendingPermissions([]);
+        setPendingForms([]);
+        setExpandedPermissionId(null);
+        setExpandedFormId(null);
+        setActiveSessionId(nextSid);
+        void loadSessionMessages(nextSid);
         return;
       }
 
@@ -2219,6 +2243,25 @@ export const App: React.FC = () => {
     try {
       await opencodeClient.interruptSession(activeSessionId);
       pushToast(hadShells ? "Stopped task & shell jobs" : "Stopped running task", "caution");
+      // Re-sync pending prompts so stopped runs never leave stale approval cards
+      void opencodeClient
+        .listPendingPermissions(activeSessionId)
+        .then((perms) => {
+          setPendingPermissions(perms);
+          setExpandedPermissionId((prev) =>
+            prev && perms.some((p) => p.id === prev) ? prev : null,
+          );
+        })
+        .catch(() => {});
+      void opencodeClient
+        .listPendingForms(activeSessionId)
+        .then((formsList) => {
+          setPendingForms(formsList);
+          setExpandedFormId((prev) =>
+            prev && formsList.some((f) => f.id === prev) ? prev : null,
+          );
+        })
+        .catch(() => {});
     } catch (err) {
       if (!hadShells) {
         pushToast(`Interrupt failed: ${(err as Error).message}`, "danger");
@@ -2237,15 +2280,36 @@ export const App: React.FC = () => {
     try {
       await opencodeClient.replyPermission(request.sessionID, request.id, decision, message);
       setPendingPermissions((prev) => prev.filter((p) => p.id !== request.id));
+      setExpandedPermissionId((prev) => (prev === request.id ? null : prev));
       pushToast(
         decision === "reject" ? "Tool call denied" : "Tool call approved",
         decision === "reject" ? "caution" : "success",
       );
     } catch (err) {
+      if (isPermissionNotFoundError(err)) {
+        // Stale/expired request no longer exists on server — clear immediately instead of deadlocking
+        setPendingPermissions((prev) => prev.filter((p) => p.id !== request.id));
+        setExpandedPermissionId((prev) => (prev === request.id ? null : prev));
+        void opencodeClient
+          .listPendingPermissions(request.sessionID)
+          .then((perms) => setPendingPermissions(perms))
+          .catch(() => {});
+        pushToast("Permission already resolved or expired", "info");
+        return;
+      }
       pushToast(`Permission reply failed: ${(err as Error).message}`, "danger");
     } finally {
       setReplyingPermission(false);
     }
+  };
+
+  const handleDismissPermission = (request: PermissionRequest) => {
+    setPendingPermissions((prev) => prev.filter((p) => p.id !== request.id));
+    setExpandedPermissionId((prev) => (prev === request.id ? null : prev));
+    // Best-effort reject on backend; silently ignore stale/network errors
+    void opencodeClient
+      .replyPermission(request.sessionID, request.id, "reject", "Dismissed by user")
+      .catch(() => {});
   };
 
   const handleSubmitForm = async (form: PendingFormInfo, answer: Record<string, unknown>) => {
@@ -2253,7 +2317,18 @@ export const App: React.FC = () => {
     try {
       await opencodeClient.replyForm(form.sessionID, form.id, answer);
       setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+      setExpandedFormId((prev) => (prev === form.id ? null : prev));
     } catch (err) {
+      if (isFormNotFoundError(err)) {
+        setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+        setExpandedFormId((prev) => (prev === form.id ? null : prev));
+        void opencodeClient
+          .listPendingForms(form.sessionID)
+          .then((formsList) => setPendingForms(formsList))
+          .catch(() => {});
+        pushToast("Prompt already resolved or expired", "info");
+        return;
+      }
       pushToast(`Form reply failed: ${(err as Error).message}`, "danger");
     } finally {
       setSubmittingForm(false);
@@ -2265,12 +2340,27 @@ export const App: React.FC = () => {
     try {
       await opencodeClient.cancelForm(form.sessionID, form.id, "Cancelled by user");
       setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+      setExpandedFormId((prev) => (prev === form.id ? null : prev));
       pushToast("Cancelled prompt", "caution");
     } catch (err) {
+      if (isFormNotFoundError(err)) {
+        setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+        setExpandedFormId((prev) => (prev === form.id ? null : prev));
+        pushToast("Prompt already resolved or expired", "info");
+        return;
+      }
       pushToast(`Cancel failed: ${(err as Error).message}`, "danger");
     } finally {
       setSubmittingForm(false);
     }
+  };
+
+  const handleDismissForm = (form: PendingFormInfo) => {
+    setPendingForms((prev) => prev.filter((f) => f.id !== form.id));
+    setExpandedFormId((prev) => (prev === form.id ? null : prev));
+    void opencodeClient
+      .cancelForm(form.sessionID, form.id, "Dismissed by user")
+      .catch(() => {});
   };
 
   const handleSelectModel = async (
@@ -3000,11 +3090,13 @@ export const App: React.FC = () => {
                   void handleReplyPermission(req, decision, msg)
                 }
                 onExpandPermission={(req) => setExpandedPermissionId(req.id)}
+                onDismissPermission={handleDismissPermission}
                 pendingForms={pendingForms}
                 submittingForm={submittingForm}
                 onSubmitForm={(f, ans) => void handleSubmitForm(f, ans)}
                 onCancelForm={(f) => void handleCancelForm(f)}
                 onExpandForm={(f) => setExpandedFormId(f.id)}
+                onDismissForm={handleDismissForm}
                 suggestions={sessionSuggestions}
                 onDismissSuggestion={handleDismissSuggestion}
                 onMarketplaceInstalled={() => void loadCapabilities()}

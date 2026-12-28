@@ -128,11 +128,13 @@ interface ChatThreadProps {
     message?: string,
   ) => void;
   onExpandPermission?: (request: PermissionRequest) => void;
+  onDismissPermission?: (request: PermissionRequest) => void;
   pendingForms?: PendingFormInfo[];
   submittingForm?: boolean;
   onSubmitForm?: (form: PendingFormInfo, answer: Record<string, unknown>) => void;
   onCancelForm?: (form: PendingFormInfo) => void;
   onExpandForm?: (form: PendingFormInfo) => void;
+  onDismissForm?: (form: PendingFormInfo) => void;
   // next7.md Phase 6: AI marketplace suggestion cards
   suggestions?: SuggestedInstallItem[];
   onDismissSuggestion?: (id: string) => void;
@@ -209,11 +211,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   replyingPermission = false,
   onReplyPermission,
   onExpandPermission,
+  onDismissPermission,
   pendingForms = [],
   submittingForm = false,
   onSubmitForm,
   onCancelForm,
   onExpandForm,
+  onDismissForm,
   suggestions = [],
   onDismissSuggestion,
   onMarketplaceInstalled,
@@ -1016,11 +1020,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               replyingPermission={replyingPermission}
               onReplyPermission={onReplyPermission}
               onExpandPermission={onExpandPermission}
+              onDismissPermission={onDismissPermission}
               pendingForms={pendingForms}
               submittingForm={submittingForm}
               onSubmitForm={onSubmitForm}
               onCancelForm={onCancelForm}
               onExpandForm={onExpandForm}
+              onDismissForm={onDismissForm}
               activePrompt={
                 prompts.find((p) => p.status === "pending" || p.status === "pending_async") ?? null
               }
