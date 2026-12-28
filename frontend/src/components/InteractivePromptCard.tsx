@@ -187,7 +187,7 @@ export const InteractivePromptCard: React.FC<InteractivePromptCardProps> = ({
                         q.multiSelect ? "rounded-[4px]" : "rounded-full"
                       } ${
                         selected
-                          ? "bg-[var(--fc-accent)] border-[var(--fc-accent)] text-[var(--fc-text-inverse)]"
+                          ? "bg-[var(--fc-accent)] border-[var(--fc-accent)] text-[var(--fc-text-on-accent)]"
                           : "border-[var(--fc-border-strong)] bg-[var(--fc-bg-canvas)]"
                       }`}
                     >
@@ -195,7 +195,7 @@ export const InteractivePromptCard: React.FC<InteractivePromptCardProps> = ({
                         q.multiSelect ? (
                           <Check className="w-3 h-3" strokeWidth={3} />
                         ) : (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--fc-text-inverse)]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--fc-text-on-accent)]" />
                         )
                       )}
                     </span>
@@ -248,7 +248,7 @@ export const InteractivePromptCard: React.FC<InteractivePromptCardProps> = ({
           type="button"
           disabled={submitting || !canSubmit}
           onClick={() => onAnswer(prompt.id, builtAnswers)}
-          className="fc-focus-ring px-3.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12px] font-semibold disabled:opacity-45"
+          className="fc-focus-ring px-3.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold disabled:opacity-45"
         >
           {submitting ? "Sending..." : "Submit"}
         </button>

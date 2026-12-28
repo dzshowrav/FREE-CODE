@@ -411,6 +411,10 @@ class OpencodeAgentService : Service() {
             val workspace = bootstrapManager.getActiveWorkspaceDir().apply { mkdirs() }
             val nodeBin = File(prefix, "bin/node")
             val serverScript = File(prefix, "lib/freecode-opencode/opencode-server.mjs")
+            val syncedAssets = runCatching { bootstrapManager.syncBundledRuntimeIfChanged() }.getOrDefault(0)
+            if (syncedAssets > 0) {
+                appendSanitizedLog("[runtime] Auto-synced $syncedAssets updated runtime asset(s) from APK")
+            }
             BootstrapManager.patchShebangsInPrefix(prefix)
             val env = LinkedHashMap(TermuxShellEnvironment().getEnvironment(this@OpencodeAgentService, false))
             val fcShell = BootstrapManager.ensureFreecodeShell(prefix, home)

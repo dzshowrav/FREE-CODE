@@ -39,6 +39,13 @@ import { SegmentedControl } from "./ui/SegmentedControl";
 import { CustomProviderDrawer } from "./CustomProviderDrawer";
 import { opencodeClient } from "../api/opencodeClient";
 import { formatModelPrice } from "../utils/modelPricing";
+import {
+  getHapticIntensity,
+  setHapticIntensity,
+  subscribeHaptics,
+  triggerHaptic,
+  type HapticIntensity,
+} from "../utils/haptics";
 
 interface SettingsScreenProps {
   theme: "dark" | "light";
@@ -240,6 +247,43 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [naraBusy, setNaraBusy] = useState(false);
   const [gatewayDrawerOpen, setGatewayDrawerOpen] = useState(false);
   const [editingGateway, setEditingGateway] = useState<CustomProviderConfig | null>(null);
+  const [hapticLevel, setHapticLevel] = useState<HapticIntensity>(() => getHapticIntensity());
+
+  useEffect(() => {
+    const unsub = subscribeHaptics(setHapticLevel);
+    const onSse = (e: Event) => {
+      const detail = (e as CustomEvent<{ intensity?: HapticIntensity }>).detail;
+      if (
+        detail?.intensity === "off" ||
+        detail?.intensity === "light" ||
+        detail?.intensity === "medium" ||
+        detail?.intensity === "strong"
+      ) {
+        setHapticIntensity(detail.intensity);
+      }
+    };
+    window.addEventListener("freecode.haptics.updated", onSse);
+    void opencodeClient
+      .getHaptics()
+      .then((res) => {
+        if (res?.intensity) setHapticIntensity(res.intensity);
+      })
+      .catch(() => {});
+    return () => {
+      unsub();
+      window.removeEventListener("freecode.haptics.updated", onSse);
+    };
+  }, []);
+
+  const handleChangeHaptics = (next: HapticIntensity) => {
+    const prev = hapticLevel;
+    setHapticIntensity(next);
+    if (next !== "off") triggerHaptic("tap");
+    void opencodeClient.setHaptics(next).catch((err) => {
+      setHapticIntensity(prev);
+      onToast?.(`Haptics update failed: ${(err as Error).message}`, "danger");
+    });
+  };
   const [testingGatewayId, setTestingGatewayId] = useState<string | null>(null);
 
   const naraConfig = useMemo(
@@ -1165,6 +1209,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 { value: "system", label: "System" },
                 { value: "full", label: "Full" },
                 { value: "reduced", label: "Reduced" },
+              ]}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <div className="text-[12px] text-[var(--fc-text-secondary)]">Haptic feedback</div>
+            <SegmentedControl
+              ariaLabel="Haptic feedback intensity"
+              value={hapticLevel}
+              onChange={handleChangeHaptics}
+              options={[
+                { value: "off", label: "Off" },
+                { value: "light", label: "Light" },
+                { value: "medium", label: "Medium" },
+                { value: "strong", label: "Strong" },
               ]}
             />
           </div>

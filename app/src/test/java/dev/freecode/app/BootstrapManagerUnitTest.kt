@@ -404,4 +404,36 @@ class BootstrapManagerUnitTest {
             tmpRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun fixEnvShebangsInDirRewritesScriptsSkipsElfAndSmartNpxWraps() {
+        val tmpRoot = Files.createTempDirectory("fc-shebang-test").toFile()
+        try {
+            val prefix = File(tmpRoot, "usr").apply { mkdirs() }
+            val home = File(tmpRoot, "home").apply { mkdirs() }
+            val binDir = File(prefix, "bin").apply { mkdirs() }
+
+            val jsScript = File(binDir, "mcp-demo")
+            jsScript.writeText("#!/usr/bin/env node\nconsole.log('ok')\n")
+            val elfFile = File(binDir, "native-elf")
+            val elfBytes = byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0)
+            elfFile.writeBytes(elfBytes)
+
+            val patchedCount = BootstrapManager.fixEnvShebangsInDir(binDir, prefix)
+            assertEquals(1, patchedCount)
+            assertTrue(jsScript.readText().startsWith("#!${binDir.absolutePath}/node\n"))
+            assertTrue(elfBytes.contentEquals(elfFile.readBytes()))
+
+            val npxBin = BootstrapManager.ensureSmartNpxWrapper(prefix, home)
+            assertTrue(npxBin.exists())
+            assertTrue(npxBin.canExecute())
+            val npxText = npxBin.readText()
+            assertTrue(npxText.contains("npm_config_loglevel"))
+            assertTrue(npxText.contains("npm_config_script_shell"))
+            assertTrue(npxText.contains("_npx"))
+            assertTrue(File(binDir, "freecode-npx-shell").exists())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
 }

@@ -17,6 +17,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.ActionMode
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.webkit.MimeTypeMap
@@ -202,7 +203,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#FAF7F2"))
+            setBackgroundColor(Color.parseColor("#0B0C0F"))
         }
 
         webView = object : WebView(this) {
@@ -220,7 +221,7 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#FAF7F2"))
+            setBackgroundColor(Color.parseColor("#0B0C0F"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = WebView.OVER_SCROLL_NEVER
@@ -279,6 +280,7 @@ class MainActivity : AppCompatActivity() {
             onWorkspaceChanged = { runOnUiThread { startConfigFileObservers() } },
             onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } },
             onSetSystemBarTheme = { theme -> runOnUiThread { applySystemBarTheme(theme) } },
+            onTriggerHaptic = { kind -> runOnUiThread { performWebHaptic(kind) } },
             onInstallCppToolchain = {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val res = bootstrapManager.installOptionalCppToolchain { msg, pct ->
@@ -372,6 +374,27 @@ class MainActivity : AppCompatActivity() {
         if (this::bridge.isInitialized && this::webView.isInitialized) {
             syncStorageStatusToWeb()
         }
+    }
+
+    private fun performWebHaptic(kind: String) {
+        if (!this@MainActivity::webView.isInitialized) return
+        val constant = when (kind) {
+            "tick" -> HapticFeedbackConstants.CLOCK_TICK
+            "tap" -> HapticFeedbackConstants.KEYBOARD_TAP
+            "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            "reject" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.REJECT
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+            "long_press" -> HapticFeedbackConstants.LONG_PRESS
+            else -> return
+        }
+        webView.performHapticFeedback(constant)
     }
 
     override fun onDestroy() {

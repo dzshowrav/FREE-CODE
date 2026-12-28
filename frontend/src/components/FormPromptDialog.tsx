@@ -11,7 +11,7 @@ interface FormPromptDialogProps {
   onCancel: (form: PendingFormInfo) => void;
 }
 
-function fieldVisible(field: FormFieldInfo, answers: Record<string, unknown>): boolean {
+export function fieldVisible(field: FormFieldInfo, answers: Record<string, unknown>): boolean {
   if (field.hidden) return false;
   if (!field.when || field.when.length === 0) return true;
   return field.when.every((cond) => {
@@ -24,7 +24,7 @@ function fieldVisible(field: FormFieldInfo, answers: Record<string, unknown>): b
   });
 }
 
-function buildInitialAnswers(form: PendingFormInfo | null): Record<string, unknown> {
+export function buildInitialAnswers(form: PendingFormInfo | null): Record<string, unknown> {
   if (!form) return {};
   const init: Record<string, unknown> = {};
   for (const field of form.fields) {

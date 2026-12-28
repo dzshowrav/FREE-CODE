@@ -18,6 +18,7 @@ import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
 import { QueueTray, loadPersistedTrayToasts, STORAGE_TRAY_TOASTS } from "../components/composer/QueueTray";
+import { ComposerActionDock } from "../components/composer/ComposerActionDock";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ComposerMetaBar } from "../components/composer/ComposerMetaBar";
 import { SystemInstructionsModal } from "../components/SystemInstructionsModal";
@@ -36,6 +37,12 @@ import { BootstrapSplash } from "../components/BootstrapSplash";
 import { WorkspaceWelcomeScreen } from "../components/WorkspaceWelcomeScreen";
 import { DirectoryBrowserModal } from "../components/DirectoryBrowserModal";
 import { formatModelPrice, isFreeModel } from "../utils/modelPricing";
+import {
+  resolveHapticKind,
+  setHapticIntensity,
+  triggerHaptic,
+} from "../utils/haptics";
+import { nativeBridge } from "../bridge/nativeBridge";
 import { opencodeClient } from "../api/opencodeClient";
 import { ACTIVE_EVENT_SET, ACTIVE_OPENCODE_EVENTS, EVENT_INVALIDATION_MAP } from "../sync/opencodeEvents";
 import { App } from "../App";
@@ -1581,7 +1588,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
         onSwitchModel={onSwitch}
       />,
     );
-    expect(screen.getByText(/Retrying request · Attempt 4/i)).toBeInTheDocument();
+    expect(screen.getByText(/Retry 3\/10/i)).toBeInTheDocument();
     expect(screen.getByText(/Free usage limit reached/i)).toBeInTheDocument();
     expect(screen.getByText(/Next attempt in/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop retrying" }));
@@ -1645,8 +1652,10 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(drawerSrc).toContain("<BrandMark size={26} showWordmark={false} />");
 
     const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");
+    const clampSrc = fs.readFileSync(path.join(root, "frontend/src/utils/viewportClamp.ts"), "utf8");
     expect(clipSrc).toContain("useLayoutEffect");
-    expect(clipSrc).toContain("window.innerWidth - half - 8");
+    expect(clipSrc).toContain("clampToVisualViewport");
+    expect(clampSrc).toContain("vp.left + vp.width - half - margin");
 
     const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
     expect(appSrc).toContain("<LaunchSplash");
@@ -2092,8 +2101,10 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(hubView.queryByText(/onToast is not defined/i)).toBeNull();
     expect(termSrc).not.toMatch(/setTimeout\(\(\) => \{\s*if \(!touchStateRef\.current\.moved\) \{\s*setMoreOpen\(true\);/);
     const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");
+    const clampSrc = fs.readFileSync(path.join(root, "frontend/src/utils/viewportClamp.ts"), "utf8");
     expect(clipSrc).toContain("handleDeleteSelected");
-    expect(clipSrc).toContain("calc(100vw - 16px)");
+    expect(clipSrc).toContain("maxWidth: `${menu.maxWidth}px`");
+    expect(clampSrc).toContain("vp.width - margin * 2");
     const bridgeSrc = fs.readFileSync(
       path.join(root, "app/src/main/java/dev/freecode/app/bridge/FreeCodeBridge.kt"),
       "utf8",
@@ -3111,5 +3122,501 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     getStyleSpy.mockRestore();
     setStyleSpy.mockRestore();
     getRtSpy.mockRestore();
+  });
+
+  it("wires next13.md MCP exit-127 clean diagnostics & Repair / Repair All in WorkspaceHubModal", async () => {
+    const repairSpy = vi.spyOn(opencodeClient, "repairMcpServers").mockResolvedValue({
+      ok: true,
+      repaired: [
+        { name: "filesystem", command: ["node", "/usr/lib/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js", "/storage/emulated/0/Download/gitvault"] },
+      ],
+      skipped: [],
+      failed: [],
+    });
+    const onRefresh = vi.fn();
+    const onToast = vi.fn();
+
+    const fsErr =
+      "Connection closed: MCP server process exited with code 127: npm notice run gitvault-cloud@1.0.0 npx npm notice run 'mcp-server-filesystem' . sh: 1: mcp-server-filesystem: not found";
+    const stErr =
+      "Connection closed: MCP server process exited with code 127: npm notice run gitvault-cloud@1.0.0 npx npm notice run 'mcp-server-sequential-thinking' sh: 1: mcp-server-sequential-thinking: not found";
+
+    const hub = render(
+      <WorkspaceHubModal
+        open
+        initialTab="mcp"
+        onClose={vi.fn()}
+        mcpServers={[
+          { name: "filesystem", status: { status: "failed", error: fsErr } },
+          { name: "sequential-thinking", status: { status: "failed", error: stErr } },
+        ]}
+        mcpResources={{ resources: [], templates: [] }}
+        skills={[]}
+        plugins={[]}
+        agents={[]}
+        activeAgentId="build"
+        onRefresh={onRefresh}
+        onAddMcp={vi.fn().mockResolvedValue(undefined)}
+        onToggleMcp={vi.fn().mockResolvedValue(undefined)}
+        onRemoveMcp={vi.fn().mockResolvedValue(undefined)}
+        onRunSkill={vi.fn().mockResolvedValue(undefined)}
+        onCheckPluginUpdates={vi.fn().mockResolvedValue(undefined)}
+        onUpdatePlugins={vi.fn().mockResolvedValue(undefined)}
+        onAddPluginPackage={vi.fn().mockResolvedValue(undefined)}
+        onSelectAgent={vi.fn().mockResolvedValue(undefined)}
+        onMentionAgent={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+
+    // Stripped noisy npm notice run text, shows Android /usr/bin/env hint + Repair All + per-server Repair
+    expect(screen.queryByText(/gitvault-cloud@1\.0\.0 npx/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/missing \/usr\/bin\/env/i).length).toBe(2);
+    expect(screen.getByRole("button", { name: "Repair All" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair filesystem" }));
+    await waitFor(() => expect(repairSpy).toHaveBeenCalledWith("filesystem"));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair All" }));
+    await waitFor(() => expect(repairSpy).toHaveBeenCalledWith(undefined));
+
+    assertZeroNativeStockChrome(hub.baseElement);
+    hub.unmount();
+    repairSpy.mockRestore();
+  });
+
+  it("wires next14.md MCP Secrets Vault modal, masked keys, Auth form & needs_auth Authenticate button", async () => {
+    const getSecSpy = vi.spyOn(opencodeClient, "getMcpSecrets").mockResolvedValue({
+      server: "github",
+      env: [{ key: "GITHUB_TOKEN", masked: "••••••••", configured: true }],
+      headers: [],
+    });
+    const setSecSpy = vi.spyOn(opencodeClient, "setMcpSecrets").mockResolvedValue({
+      server: "github",
+      env: [{ key: "GITHUB_TOKEN", masked: "••••••••", configured: true }],
+      headers: [{ key: "Authorization", masked: "••••••••", configured: true }],
+    });
+    const delSecSpy = vi.spyOn(opencodeClient, "deleteMcpSecrets").mockResolvedValue(undefined);
+    const oauthSpy = vi.spyOn(opencodeClient, "startMcpOAuth").mockResolvedValue({
+      ok: true,
+      server: "notion",
+      url: "https://example.com/oauth",
+      status: "pending",
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const hub = render(
+      <WorkspaceHubModal
+        open
+        initialTab="mcp"
+        onClose={vi.fn()}
+        mcpServers={[
+          { name: "github", status: { status: "failed", error: "HTTP 401 Unauthorized" } },
+          { name: "notion", status: { status: "needs_auth" } },
+        ]}
+        mcpResources={{ resources: [], templates: [] }}
+        skills={[]}
+        plugins={[]}
+        agents={[]}
+        activeAgentId="build"
+        onRefresh={vi.fn()}
+        onAddMcp={vi.fn().mockResolvedValue(undefined)}
+        onToggleMcp={vi.fn().mockResolvedValue(undefined)}
+        onRemoveMcp={vi.fn().mockResolvedValue(undefined)}
+        onRunSkill={vi.fn().mockResolvedValue(undefined)}
+        onCheckPluginUpdates={vi.fn().mockResolvedValue(undefined)}
+        onUpdatePlugins={vi.fn().mockResolvedValue(undefined)}
+        onAddPluginPackage={vi.fn().mockResolvedValue(undefined)}
+        onSelectAgent={vi.fn().mockResolvedValue(undefined)}
+        onMentionAgent={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Collapsible Auth / API Key section in Add MCP form
+    fireEvent.click(screen.getByRole("button", { name: /Auth \/ API Key \/ Env Vars/i }));
+    expect(screen.getByRole("button", { name: /Add Env Var/i })).toBeInTheDocument();
+
+    // 401 hint + needs_auth Authenticate button
+    expect(screen.getByText(/Missing or invalid API key/i)).toBeInTheDocument();
+    expect(screen.getByText(/Sign in required/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Authenticate notion" }));
+    await waitFor(() => expect(oauthSpy).toHaveBeenCalledWith("notion"));
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/oauth", "_blank", "noopener,noreferrer");
+
+    // Keys modal opens with masked value, saves Bearer token, deletes env key
+    fireEvent.click(screen.getByRole("button", { name: "Keys for github" }));
+    await waitFor(() => expect(getSecSpy).toHaveBeenCalledWith("github"));
+    expect(screen.getByText("GITHUB_TOKEN")).toBeInTheDocument();
+    expect(screen.getByText("••••••••")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Bearer token"), { target: { value: "tok_demo_99" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set" }));
+    await waitFor(() =>
+      expect(setSecSpy).toHaveBeenCalledWith("github", { headers: { Authorization: "Bearer tok_demo_99" } }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove env GITHUB_TOKEN" }));
+    await waitFor(() => expect(delSecSpy).toHaveBeenCalledWith("github", { env: ["GITHUB_TOKEN"] }));
+
+    assertZeroNativeStockChrome(hub.baseElement);
+    hub.unmount();
+    getSecSpy.mockRestore();
+    setSecSpy.mockRestore();
+    delSecSpy.mockRestore();
+    oauthSpy.mockRestore();
+    openSpy.mockRestore();
+  });
+
+  it("wires next15.md strict Read Only / Ask / Full permission labels, rollback guard & Google shell icon", () => {
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    const extSrc = fs.readFileSync(path.resolve(__dirname, "../../../opencode-runtime/src/freecode-extensions.ts"), "utf8");
+    expect(appSrc).toContain('evType === "freecode.permission.mode.updated"');
+    expect(appSrc).toContain("setPermissionMode(prevMode)");
+    expect(appSrc).toContain("permissionModeRef.current");
+    expect(extSrc).toContain("freecode.permission.mode.updated");
+    expect(extSrc).toContain("READ_ONLY_PERMISSION_ACTIONS");
+    expect(extSrc).toContain("MUTATING_OR_EXEC_ACTIONS");
+
+    const rendered = render(
+      <ComposerMetaBar
+        environmentLabel="Local"
+        permissionMode="ask"
+        onChangePermissionMode={vi.fn()}
+        gitBranch="main"
+        gitBranches={["main"]}
+        gitIsRepo={true}
+        gitDirty={false}
+        onCheckoutBranch={vi.fn()}
+        onRefreshBranches={vi.fn()}
+        running={true}
+        activeShellCount={0}
+        onClickRadial={vi.fn()}
+      />,
+    );
+
+    // Open permission dropdown and verify honest role subtitles
+    fireEvent.click(screen.getByRole("button", { name: /Permission mode/i }));
+    expect(screen.getByText("Auto-approve all tools")).toBeInTheDocument();
+    expect(screen.getByText("Confirm shell, edits & tools")).toBeInTheDocument();
+    expect(screen.getByText("Inspect only (blocks edits & shell)")).toBeInTheDocument();
+    // Google 4-color animated shell icon button present
+    expect(screen.getByRole("button", { name: "View active running tasks" })).toHaveClass("fc-google-shell-btn-busy");
+    assertZeroNativeStockChrome(rendered.baseElement);
+    rendered.unmount();
+  });
+
+  it("omits stale hardcoded permissions in createSession and resets active session on root switch", async () => {
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    expect(appSrc).toContain("activeWorkspaceRootRef");
+    expect(appSrc).toContain("applyWorkspaceUpdate");
+    expect(appSrc).toContain("localStorage.removeItem(STORAGE_ACTIVE_SESSION)");
+    expect(appSrc).toContain("Switched root to");
+
+    const prevWs = opencodeClient.getWorkspaceDir();
+    opencodeClient.setWorkspaceDir("/storage/emulated/0/Download/gbazar-laravel");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({
+        data: { id: "ses_new_root", title: "Fresh", time: { created: 1, updated: 1 } },
+      }),
+      text: async () => "",
+    } as unknown as Response);
+
+    try {
+      const created = await opencodeClient.createSession({ title: "Fresh" });
+      expect(created.id).toBe("ses_new_root");
+      const sentInit = fetchMock.mock.calls[0]?.[1];
+      const sentBody = JSON.parse(String(sentInit?.body || "{}"));
+      expect(sentBody.location).toEqual({ directory: "/storage/emulated/0/Download/gbazar-laravel" });
+      expect(sentBody.permissions).toBeUndefined();
+    } finally {
+      fetchMock.mockRestore();
+      opencodeClient.setWorkspaceDir(prevWs);
+    }
+  });
+
+  it("enforces next16.md --fc-text-inverse tokens, unified toasts, QueueTray retry strip & ComposerActionDock", () => {
+    const tokensCss = fs.readFileSync(path.resolve(__dirname, "../styles/tokens.css"), "utf8");
+    expect(tokensCss).toContain("--fc-text-inverse: #FFFFFF;");
+    expect(tokensCss).toContain("--fc-text-inverse: #171310;");
+
+    // No accent background anywhere paired with --fc-text-inverse
+    const srcRoot = path.resolve(__dirname, "..");
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) return ent.name === "test" ? [] : walk(full);
+        return /\.(ts|tsx)$/.test(ent.name) ? [full] : [];
+      });
+    const mismatches = walk(srcRoot).filter((file) =>
+      /bg-\[var\(--fc-accent\)\][^\n"]*fc-text-inverse/.test(fs.readFileSync(file, "utf8")),
+    );
+    expect(mismatches).toEqual([]);
+
+    // Unified toast routing & stuck retryState clear guards in App.tsx
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    expect(appSrc).toContain("composerVisibleRef.current");
+    expect(appSrc).toContain('} else if (evType === "session.text.delta") {\n        setRetryState((prev) => (prev ? null : prev));');
+    expect(appSrc).toContain('} else if (evType === "session.reasoning.delta") {\n        setRetryState((prev) => (prev ? null : prev));');
+    expect(appSrc).toContain('} else if (evType === "session.tool.input.started") {\n        setRetryState((prev) => (prev ? null : prev));');
+    expect(appSrc).toContain('} else if (evType === "session.tool.called") {\n        setRetryState((prev) => (prev ? null : prev));');
+
+    // QueueTray compact 1-line retry row (ONLY [Switch], no duplicate Stop icon) + popover + tone toast
+    const onSwitch = vi.fn();
+    const onDismiss = vi.fn();
+    const tray = render(
+      <QueueTray
+        shells={[]}
+        toasts={[
+          {
+            id: "toast_1",
+            message: "Permission mode: ask",
+            tone: "success",
+            createdAt: Date.now(),
+            durationMs: 5000,
+          },
+        ]}
+        onDismissToast={onDismiss}
+        retry={{
+          sessionId: "ses_1",
+          attempt: 2,
+          at: Date.now() + 4000,
+          errorType: "provider",
+          errorMessage: "The service may be temporarily overloaded, please try again later",
+        }}
+        onSwitchModel={onSwitch}
+      />,
+    );
+    expect(screen.getByText(/Retry 1\/10 · Overloaded/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop retrying" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle retry details" }));
+    expect(screen.getByText(/temporarily overloaded/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Switch model" }));
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+    expect(onDismiss).toHaveBeenCalledWith("toast_1");
+    assertZeroNativeStockChrome(tray.baseElement);
+    tray.unmount();
+
+    // ComposerActionDock non-blocking Permission + Note + Expand
+    const onReply = vi.fn();
+    const onExpand = vi.fn();
+    const dockPerm = render(
+      <ComposerActionDock
+        pendingPermissions={[
+          {
+            id: "perm_1",
+            sessionID: "ses_1",
+            action: "shell",
+            resources: ["freecode-pkg install php"],
+            save: ["shell:freecode-pkg*"],
+          },
+          {
+            id: "perm_2",
+            sessionID: "ses_1",
+            action: "write",
+            resources: ["index.ts"],
+          },
+        ]}
+        onReplyPermission={onReply}
+        onExpandPermission={onExpand}
+      />,
+    );
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    expect(screen.getByText("freecode-pkg install php")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    fireEvent.change(screen.getByLabelText("Optional guidance if denying"), {
+      target: { value: "Check PHP version first" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(onReply).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "perm_1" }),
+      "reject",
+      "Check PHP version first",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Always" }));
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "perm_1" }), "always");
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "perm_1" }), "once");
+    fireEvent.click(screen.getByRole("button", { name: "Expand approval dialog" }));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    assertZeroNativeStockChrome(dockPerm.baseElement);
+    dockPerm.unmount();
+
+    // ComposerActionDock Form submit & cancel
+    const onSubmitForm = vi.fn();
+    const onCancelForm = vi.fn();
+    const dockForm = render(
+      <ComposerActionDock
+        pendingForms={[
+          {
+            id: "form_1",
+            sessionID: "ses_1",
+            title: "Project setup",
+            fields: [
+              { key: "framework", type: "string", title: "Framework", default: "laravel" },
+            ],
+          },
+        ]}
+        onSubmitForm={onSubmitForm}
+        onCancelForm={onCancelForm}
+      />,
+    );
+    expect(screen.getByText("Project setup")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmitForm).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "form_1" }),
+      { framework: "laravel" },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancelForm).toHaveBeenCalledTimes(1);
+    assertZeroNativeStockChrome(dockForm.baseElement);
+    dockForm.unmount();
+
+    // Terminal xterm v6 custom scrollbar hidden & full-width fit skips 14px reservation
+    expect(tokensCss).toContain(".xterm .xterm-scrollable-element > .scrollbar");
+    expect(tokensCss).toContain(".xterm .xterm-decoration-overview-ruler");
+    // Horizontal chip bars inside `.fc-scroll` keep `pan-x pan-y` on Android WebView
+    expect(tokensCss).toContain(".fc-scroll .fc-scroll-x button");
+    expect(tokensCss).toContain("touch-action: pan-x pan-y !important;");
+    const termSrc = fs.readFileSync(path.resolve(__dirname, "../components/TerminalDrawer.tsx"), "utf8");
+    expect(termSrc).toContain("HIDDEN_SCROLLBAR_THEME");
+    expect(termSrc).toContain('scrollbarSliderBackground: "transparent"');
+    expect(termSrc).toContain("overflow-x-auto fc-scroll-x fc-term-pop");
+
+    // CustomClipboardBar ignores xterm hidden textarea & clamps to visualViewport
+    const clipSrc = fs.readFileSync(path.resolve(__dirname, "../components/ui/CustomClipboardBar.tsx"), "utf8");
+    expect(clipSrc).toContain("isInsideTerminal");
+    expect(clipSrc).toContain("clampToVisualViewport");
+    expect(clipSrc).toContain("fc-scroll-x");
+    const clipRender = render(
+      <div>
+        <div className="xterm">
+          <textarea className="xterm-helper-textarea" aria-label="xterm mock" />
+        </div>
+        <CustomClipboardBar />
+      </div>,
+    );
+    const xtermInput = clipRender.getByLabelText("xterm mock");
+    xtermInput.focus();
+    fireEvent.contextMenu(xtermInput, { clientX: 180, clientY: 300 });
+    window.dispatchEvent(new CustomEvent("freecode:selection-menu"));
+    expect(screen.queryByRole("toolbar", { name: "FREE-CODE clipboard actions" })).not.toBeInTheDocument();
+    clipRender.unmount();
+
+    // LiveThinkingCard expanded reasoning body has bounded inner scroll
+    const thinkSrc = fs.readFileSync(path.resolve(__dirname, "../components/LiveThinkingCard.tsx"), "utf8");
+    expect(thinkSrc).toContain("max-h-[42dvh] overflow-y-auto fc-scroll");
+  });
+
+  it("wires next17.md native Android haptic feedback, intensity gating & live sync", async () => {
+    expect(resolveHapticKind("tap", "off")).toBeNull();
+    expect(resolveHapticKind("tap", "light")).toBe("tick");
+    expect(resolveHapticKind("long_press", "light")).toBe("tick");
+    expect(resolveHapticKind("confirm", "medium")).toBe("confirm");
+    expect(resolveHapticKind("tick", "strong")).toBe("tap");
+
+    const nativeSpy = vi.spyOn(nativeBridge, "triggerHaptic").mockImplementation(() => {});
+    setHapticIntensity("off");
+    triggerHaptic("tap");
+    expect(nativeSpy).not.toHaveBeenCalled();
+
+    setHapticIntensity("medium");
+    triggerHaptic("confirm");
+    expect(nativeSpy).toHaveBeenCalledWith("confirm");
+
+    // ComposerActionDock fires confirm on Allow & reject on Deny
+    nativeSpy.mockClear();
+    const dock = render(
+      <ComposerActionDock
+        pendingPermissions={[
+          { id: "p_h1", sessionID: "s_1", action: "shell", resources: ["ls"] },
+        ]}
+        onReplyPermission={vi.fn()}
+      />,
+    );
+    expect(nativeSpy).toHaveBeenCalledWith("tap");
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(nativeSpy).toHaveBeenCalledWith("confirm");
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(nativeSpy).toHaveBeenCalledWith("reject");
+    dock.unmount();
+
+    // SettingsScreen haptic pills call setHaptics & respond live to SSE
+    const getHapSpy = vi.spyOn(opencodeClient, "getHaptics").mockResolvedValue({
+      version: 1,
+      intensity: "medium",
+      updatedAt: Date.now(),
+    });
+    const setHapSpy = vi.spyOn(opencodeClient, "setHaptics").mockImplementation(async (intensity) => ({
+      version: 1,
+      intensity,
+      updatedAt: Date.now(),
+    }));
+    const settings = render(
+      <SettingsScreen
+        theme="light"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{ status: "idle", label: "Ready", detail: "", port: 4096, wakeLockHeld: false }}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          homeDir: "/home",
+          workspaceDir: "/home/workspace",
+          apiLevel: 33,
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProviderKey={vi.fn()}
+        logs={[]}
+        onRefreshData={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("Haptic feedback")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("radio", { name: "Strong" }));
+    await waitFor(() => expect(setHapSpy).toHaveBeenCalledWith("strong"));
+    window.dispatchEvent(new CustomEvent("freecode.haptics.updated", { detail: { intensity: "light" } }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Light" })).toHaveAttribute("aria-checked", "true"));
+    assertZeroNativeStockChrome(settings.baseElement);
+    settings.unmount();
+
+    getHapSpy.mockRestore();
+    setHapSpy.mockRestore();
+    nativeSpy.mockRestore();
+    setHapticIntensity("medium");
+  });
+
+  it("prevents startup splash flicker: cold stopped guard, overlay crossfade & matched colors", () => {
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    const mainSrc = fs.readFileSync(
+      path.resolve(__dirname, "../../../app/src/main/java/dev/freecode/app/ui/MainActivity.kt"),
+      "utf8",
+    );
+    const htmlSrc = fs.readFileSync(path.resolve(__dirname, "../../index.html"), "utf8");
+
+    expect(appSrc).toContain("serviceEverStartedRef");
+    expect(appSrc).toContain("!(serviceEverStartedRef.current && serviceStatus.status === \"stopped\")");
+    expect(appSrc).toContain("onDismissed={() => setLaunchSplashDismissed(true)}");
+    expect(appSrc).not.toContain("if (showLaunchSplash) {\n    return <LaunchSplash");
+    expect(mainSrc).toContain('Color.parseColor("#0B0C0F")');
+    expect(htmlSrc).toContain('localStorage.getItem("freecode:theme")');
   });
 });

@@ -86,7 +86,7 @@ export const PresentedFilesCard: React.FC<PresentedFilesCardProps> = ({
                 <button
                   type="button"
                   onClick={() => onPreview(file)}
-                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[11.5px] font-semibold"
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold"
                 >
                   <Eye className="w-3 h-3" />
                   Preview

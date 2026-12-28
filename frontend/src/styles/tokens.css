@@ -104,6 +104,7 @@
   --fc-text-secondary: #756D64;
   --fc-text-muted: #A69B90;
   --fc-text-on-accent: #FFFFFF;
+  --fc-text-inverse: #FFFFFF;
   --fc-text-link: #D65A1C;
 
   --fc-accent: #E96824;
@@ -148,6 +149,7 @@
   --fc-text-secondary: #BFB5AA;
   --fc-text-muted: #8E8276;
   --fc-text-on-accent: #FFFFFF;
+  --fc-text-inverse: #171310;
   --fc-text-link: #FFB47D;
 
   --fc-accent: #E96824;
@@ -282,9 +284,27 @@ textarea::placeholder {
 
 .fc-scroll-x {
   overflow-x: auto;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
   overscroll-behavior-y: auto;
+  scrollbar-width: none;
+}
+
+.fc-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Override parent `.fc-scroll button { touch-action: pan-y }` so horizontal chip bars swipe smoothly on Android WebView */
+.fc-scroll-x,
+.fc-scroll-x button,
+.fc-scroll-x [role="button"],
+.fc-scroll-x a,
+.fc-scroll .fc-scroll-x,
+.fc-scroll .fc-scroll-x button,
+.fc-scroll .fc-scroll-x [role="button"],
+.fc-scroll .fc-scroll-x a {
+  touch-action: pan-x pan-y !important;
 }
 
 /* Global tactile click/press feedback across every button */
@@ -580,11 +600,7 @@ button:not(:disabled):active,
     --fc-duration-base: 0ms;
   }
   .fc-animate-enter,
-  .fc-skeleton,
-  .fc-logo-thinking .fc-logo-aura,
-  .fc-logo-thinking .fc-logo-eye,
-  .fc-logo-thinking .fc-loop-line,
-  .fc-logo-complete .fc-brand-logo {
+  .fc-skeleton {
     animation: none !important;
   }
   *,
@@ -600,11 +616,7 @@ button:not(:disabled):active,
 }
 
 [data-motion="reduced"] .fc-animate-enter,
-[data-motion="reduced"] .fc-skeleton,
-[data-motion="reduced"] .fc-logo-thinking .fc-logo-aura,
-[data-motion="reduced"] .fc-logo-thinking .fc-logo-eye,
-[data-motion="reduced"] .fc-logo-thinking .fc-loop-line,
-[data-motion="reduced"] .fc-logo-complete .fc-brand-logo {
+[data-motion="reduced"] .fc-skeleton {
   animation: none !important;
 }
 
@@ -632,6 +644,16 @@ button:not(:disabled):active,
 
 .xterm-viewport::-webkit-scrollbar {
   display: none;
+}
+
+/* Hide xterm v6 custom VS Code-style scrollbar & overview ruler so terminal uses full width */
+.xterm .xterm-scrollable-element > .scrollbar,
+.xterm .xterm-scrollable-element > .shadow,
+.xterm .xterm-decoration-overview-ruler {
+  display: none !important;
+  width: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 /* Bold orange underscore cursor inside terminal */
@@ -669,4 +691,64 @@ button:not(:disabled):active,
   box-shadow:
     0 0 10px rgba(233, 104, 36, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Google 4-color Shell icon (ComposerMetaBar) */
+@keyframes fcGoogleShellGlow {
+  0% {
+    filter: drop-shadow(0 0 0 rgba(66, 133, 244, 0.35));
+    transform: scale(1);
+  }
+  25% {
+    filter: drop-shadow(0 0 5px rgba(234, 67, 53, 0.6));
+    transform: scale(1.06);
+  }
+  50% {
+    filter: drop-shadow(0 0 5px rgba(251, 188, 5, 0.6));
+    transform: scale(1.04);
+  }
+  75% {
+    filter: drop-shadow(0 0 5px rgba(52, 168, 83, 0.6));
+    transform: scale(1.06);
+  }
+  100% {
+    filter: drop-shadow(0 0 0 rgba(66, 133, 244, 0.35));
+    transform: scale(1);
+  }
+}
+
+@keyframes fcGoogleShellCursor {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.22;
+  }
+}
+
+@keyframes fcGoogleShellRing {
+  0% {
+    box-shadow: 0 0 0 1.5px rgba(66, 133, 244, 0.55), 0 0 10px rgba(66, 133, 244, 0.25);
+  }
+  33% {
+    box-shadow: 0 0 0 1.5px rgba(234, 67, 53, 0.55), 0 0 10px rgba(234, 67, 53, 0.25);
+  }
+  66% {
+    box-shadow: 0 0 0 1.5px rgba(251, 188, 5, 0.55), 0 0 10px rgba(251, 188, 5, 0.25);
+  }
+  100% {
+    box-shadow: 0 0 0 1.5px rgba(52, 168, 83, 0.55), 0 0 10px rgba(52, 168, 83, 0.25);
+  }
+}
+
+.fc-google-shell-btn-busy {
+  animation: fcGoogleShellRing 2.4s linear infinite;
+}
+
+.fc-google-shell-busy {
+  animation: fcGoogleShellGlow 2.4s ease-in-out infinite;
+}
+
+.fc-google-shell-busy .fc-google-shell-cursor {
+  animation: fcGoogleShellCursor 0.9s steps(1, end) infinite;
 }

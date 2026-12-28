@@ -116,6 +116,20 @@ import {
   readTerminalStyleState,
   writeTerminalStyleState,
 } from "./freecode-terminal-style"
+import {
+  readHapticsState,
+  writeHapticsState,
+} from "./freecode-haptics"
+import {
+  normalizeMcpServerConfig,
+  parseNpxCommand,
+} from "./freecode-mcp-exec"
+import {
+  applyMcpSecretsToConfig,
+  deleteMcpServerSecrets,
+  listMaskedMcpSecrets,
+  setMcpServerSecrets,
+} from "./freecode-mcp-secrets"
 
 export interface ExtensionServerOptions {
   hostname: string
@@ -212,6 +226,11 @@ const MEMORY_MCP_OUTBOX_RE = /^\/api\/experimental\/memory\/mcp\/outbox\/?$/
 const MEMORY_MCP_FLUSH_RE = /^\/api\/experimental\/memory\/mcp\/flush\/?$/
 const RUNTIME_MODE_RE = /^\/api\/experimental\/runtime\/mode\/?$/
 const TERMINAL_STYLE_RE = /^\/api\/experimental\/terminal\/style\/?$/
+const HAPTICS_RE = /^\/api\/experimental\/haptics\/?$/
+const MCP_REPAIR_RE = /^\/api\/experimental\/mcp\/repair\/?$/
+const MCP_SECRETS_RE = /^\/api\/experimental\/mcp\/([^/]+)\/secrets\/?$/
+const MCP_AUTH_START_RE = /^\/api\/experimental\/mcp\/([^/]+)\/auth\/start\/?$/
+const MCP_UPSERT_RE = /^\/api\/experimental\/mcp\/([^/]+)\/?$/
 const MEMORY_APPEND_RE = /^\/api\/experimental\/memory\/([^/]+)\/append\/?$/
 const MEMORY_ITEM_RE = /^\/api\/experimental\/memory\/([^/]+)\/?$/
 const PRESENTED_LIST_RE = /^\/api\/experimental\/session\/([^/]+)\/presented-files\/?$/
@@ -332,29 +351,56 @@ function ensureCoreMcpRegistered(opts: ExtensionServerOptions): void {
 
 const activeShellJobs = new Map<string, ChildProcess>()
 
-function buildPermissionRulesForMode(mode: "full" | "ask" | "readonly") {
+const READ_ONLY_PERMISSION_ACTIONS = [
+  "read",
+  "glob",
+  "grep",
+  "list",
+  "ls",
+  "ui_guide",
+  "memory_list",
+  "memory_search",
+  "memory_get",
+] as const
+
+const MUTATING_OR_EXEC_ACTIONS = [
+  "shell",
+  "bash",
+  "edit",
+  "write",
+  "patch",
+  "delete",
+  "remove",
+  "external_directory",
+  "artifact_publish",
+  "subagent",
+] as const
+
+const NETWORK_ACTIONS = ["webfetch", "websearch"] as const
+
+export function buildPermissionRulesForMode(mode: "full" | "ask" | "readonly") {
   if (mode === "full") {
     return [
-      { action: "shell", resource: "*", effect: "allow" },
-      { action: "edit", resource: "*", effect: "allow" },
-      { action: "write", resource: "*", effect: "allow" },
+      { action: "*", resource: "*", effect: "allow" },
+      ...READ_ONLY_PERMISSION_ACTIONS.map((action) => ({ action, resource: "*", effect: "allow" })),
+      ...NETWORK_ACTIONS.map((action) => ({ action, resource: "*", effect: "allow" })),
+      ...MUTATING_OR_EXEC_ACTIONS.map((action) => ({ action, resource: "*", effect: "allow" })),
     ]
   }
   if (mode === "readonly") {
     return [
-      { action: "shell", resource: "*", effect: "deny" },
-      { action: "edit", resource: "*", effect: "deny" },
-      { action: "write", resource: "*", effect: "deny" },
-      { action: "patch", resource: "*", effect: "deny" },
-      { action: "delete", resource: "*", effect: "deny" },
+      { action: "*", resource: "*", effect: "deny" },
+      ...READ_ONLY_PERMISSION_ACTIONS.map((action) => ({ action, resource: "*", effect: "allow" })),
+      ...NETWORK_ACTIONS.map((action) => ({ action, resource: "*", effect: "ask" })),
+      ...MUTATING_OR_EXEC_ACTIONS.map((action) => ({ action, resource: "*", effect: "deny" })),
     ]
   }
+  // Strict Ask mode: inspect-only allowed; every shell/edit/write/network/external/MCP action asks!
   return [
-    { action: "shell", resource: "rm *", effect: "ask" },
-    { action: "shell", resource: "*rm *", effect: "ask" },
-    { action: "shell", resource: "dd *", effect: "ask" },
-    { action: "shell", resource: "mkfs*", effect: "ask" },
-    { action: "shell", resource: "chmod -R*", effect: "ask" },
+    { action: "*", resource: "*", effect: "ask" },
+    ...READ_ONLY_PERMISSION_ACTIONS.map((action) => ({ action, resource: "*", effect: "allow" })),
+    ...NETWORK_ACTIONS.map((action) => ({ action, resource: "*", effect: "ask" })),
+    ...MUTATING_OR_EXEC_ACTIONS.map((action) => ({ action, resource: "*", effect: "ask" })),
   ]
 }
 
@@ -1413,6 +1459,231 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 400, { error: (err as Error).message || "Failed to update terminal style" })
       }
     }
+    if (HAPTICS_RE.test(urlPath) && (method === "GET" || method === "PUT")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      if (method === "GET") {
+        return sendJson(res, 200, { data: readHapticsState() })
+      }
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const next = writeHapticsState(body.intensity)
+        emitCustomSseEvent("freecode.haptics.updated", next as unknown as Record<string, unknown>)
+        return sendJson(res, 200, { data: next })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to update haptic preferences" })
+      }
+    }
+    if (method === "POST" && MCP_REPAIR_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const targetName = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined
+        const { path: cfgPath, data } = readGlobalConfig()
+        const nextData: Record<string, unknown> = { ...data }
+        const mcpObj = typeof nextData.mcp === "object" && nextData.mcp !== null
+          ? { ...(nextData.mcp as Record<string, unknown>) }
+          : {}
+        const servers = typeof mcpObj.servers === "object" && mcpObj.servers !== null
+          ? { ...(mcpObj.servers as Record<string, unknown>) }
+          : {}
+        const prefix = process.env.PREFIX || ""
+        const home = process.env.HOME || homedir()
+        const activeRoot = resolveRequestRootDir(req)
+        const repaired: Array<{ name: string; command: unknown; resolvedFrom?: string }> = []
+        const skipped: string[] = []
+        const failed: Array<{ name: string; error: string }> = []
+        let dirty = false
+
+        const processContainer = async (container: Record<string, unknown>, isServersMap: boolean) => {
+          for (const [name, entry] of Object.entries(container)) {
+            if (!isServersMap && name === "servers") continue
+            if (targetName && name !== targetName) continue
+            if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue
+            const cfg = entry as Record<string, unknown>
+            if (cfg.type === "remote" || !parseNpxCommand(cfg.command)) {
+              skipped.push(name)
+              continue
+            }
+            const norm = await normalizeMcpServerConfig(cfg, {
+              prefix,
+              home,
+              activeRoot,
+              allowInstall: true,
+            })
+            if (norm.error) {
+              failed.push({ name, error: norm.error })
+            } else if (norm.changed) {
+              container[name] = applyMcpSecretsToConfig(name, norm.config)
+              dirty = true
+              repaired.push({ name, command: norm.config.command, resolvedFrom: norm.resolvedFrom })
+            } else {
+              skipped.push(name)
+            }
+          }
+        }
+
+        await processContainer(servers, true)
+        await processContainer(mcpObj, false)
+        if (dirty) {
+          if (Object.keys(servers).length > 0) mcpObj.servers = servers
+          nextData.mcp = mcpObj
+          writeGlobalConfig(cfgPath, nextData)
+          await triggerUpstreamReload(opts)
+          emitCustomSseEvent("freecode.mcp.updated", {
+            action: "repaired",
+            repaired: repaired.map((r) => r.name),
+          })
+        }
+        return sendJson(res, 200, { ok: true, repaired, skipped, failed })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "MCP repair failed" })
+      }
+    }
+    const mcpSecretsMatch = urlPath.match(MCP_SECRETS_RE)
+    if (mcpSecretsMatch && (method === "GET" || method === "PUT" || method === "DELETE")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const serverName = decodeURIComponent(mcpSecretsMatch[1] || "").trim()
+      if (!serverName) return sendJson(res, 400, { error: "Server name required" })
+      if (method === "GET") {
+        return sendJson(res, 200, { data: listMaskedMcpSecrets(serverName) })
+      }
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const masked =
+          method === "PUT"
+            ? setMcpServerSecrets(serverName, {
+                env:
+                  typeof body.env === "object" && body.env !== null
+                    ? (body.env as Record<string, string | null | undefined>)
+                    : undefined,
+                headers:
+                  typeof body.headers === "object" && body.headers !== null
+                    ? (body.headers as Record<string, string | null | undefined>)
+                    : undefined,
+              })
+            : deleteMcpServerSecrets(serverName, {
+                env: Array.isArray(body.env) ? body.env.filter((x): x is string => typeof x === "string") : undefined,
+                headers: Array.isArray(body.headers)
+                  ? body.headers.filter((x): x is string => typeof x === "string")
+                  : undefined,
+              })
+
+        // Re-apply or strip matching keys inside global config so upstream server picks up changes
+        const { path: cfgPath, data } = readGlobalConfig()
+        const nextData: Record<string, unknown> = { ...data }
+        const mcpObj = typeof nextData.mcp === "object" && nextData.mcp !== null
+          ? { ...(nextData.mcp as Record<string, unknown>) }
+          : {}
+        const servers = typeof mcpObj.servers === "object" && mcpObj.servers !== null
+          ? { ...(mcpObj.servers as Record<string, unknown>) }
+          : {}
+        const updateTarget = (container: Record<string, unknown>) => {
+          const raw = container[serverName]
+          if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false
+          let cfg = { ...(raw as Record<string, unknown>) }
+          if (method === "DELETE") {
+            const delEnv = Array.isArray(body.env) ? body.env.filter((x): x is string => typeof x === "string") : []
+            const delHdr = Array.isArray(body.headers) ? body.headers.filter((x): x is string => typeof x === "string") : []
+            const deleteAll = delEnv.length === 0 && delHdr.length === 0
+            for (const field of ["environment", "env"] as const) {
+              if (typeof cfg[field] === "object" && cfg[field] !== null) {
+                const copy = { ...(cfg[field] as Record<string, unknown>) }
+                if (deleteAll) {
+                  delete cfg[field]
+                } else {
+                  for (const k of delEnv) delete copy[k]
+                  cfg[field] = copy
+                }
+              }
+            }
+            if (typeof cfg.headers === "object" && cfg.headers !== null) {
+              const copy = { ...(cfg.headers as Record<string, unknown>) }
+              if (deleteAll) {
+                delete cfg.headers
+              } else {
+                for (const k of delHdr) delete copy[k]
+                cfg.headers = copy
+              }
+            }
+          }
+          cfg = applyMcpSecretsToConfig(serverName, cfg)
+          container[serverName] = cfg
+          return true
+        }
+        const changedServers = updateTarget(servers)
+        const changedFlat = updateTarget(mcpObj)
+        if (changedServers || changedFlat) {
+          if (changedServers) mcpObj.servers = servers
+          nextData.mcp = mcpObj
+          writeGlobalConfig(cfgPath, nextData)
+          await triggerUpstreamReload(opts)
+        }
+        emitCustomSseEvent("freecode.mcp.updated", { action: "secrets_updated", name: serverName })
+        return sendJson(res, 200, { ok: true, data: masked })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to update MCP secrets" })
+      }
+    }
+    const mcpAuthStartMatch = urlPath.match(MCP_AUTH_START_RE)
+    if (mcpAuthStartMatch && method === "POST") {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const serverName = decodeURIComponent(mcpAuthStartMatch[1] || "").trim()
+      if (!serverName) return sendJson(res, 400, { error: "Server name required" })
+      try {
+        const upRes = await new Promise<{ status: number; body: Record<string, unknown> }>((resolveRes, rejectRes) => {
+          const authReq = http.request(
+            {
+              hostname: opts.hostname,
+              port: opts.internalPort,
+              path: `/api/integration/${encodeURIComponent(serverName)}/connect/oauth`,
+              method: "POST",
+              headers: {
+                authorization: req.headers.authorization || "",
+                "content-type": "application/json",
+                "content-length": "2",
+              },
+            },
+            (resIn) => {
+              const chunks: Buffer[] = []
+              resIn.on("data", (c) => chunks.push(Buffer.from(c)))
+              resIn.on("end", () => {
+                let parsed: Record<string, unknown> = {}
+                try {
+                  parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
+                } catch {
+                  // non-JSON upstream body
+                }
+                resolveRes({ status: resIn.statusCode || 502, body: parsed })
+              })
+            },
+          )
+          authReq.on("error", rejectRes)
+          authReq.end("{}")
+        })
+        const dataObj =
+          typeof upRes.body.data === "object" && upRes.body.data !== null
+            ? (upRes.body.data as Record<string, unknown>)
+            : upRes.body
+        const url =
+          (typeof dataObj.url === "string" && dataObj.url) ||
+          (typeof dataObj.authUrl === "string" && dataObj.authUrl) ||
+          (typeof dataObj.authorizationUrl === "string" && dataObj.authorizationUrl) ||
+          undefined
+        const attemptId =
+          (typeof dataObj.attemptId === "string" && dataObj.attemptId) ||
+          (typeof dataObj.id === "string" && dataObj.id) ||
+          undefined
+        return sendJson(res, upRes.status >= 200 && upRes.status < 300 ? 200 : upRes.status, {
+          ok: upRes.status >= 200 && upRes.status < 300,
+          server: serverName,
+          url,
+          attemptId,
+          status: typeof dataObj.status === "string" ? dataObj.status : url ? "pending" : "unknown",
+        })
+      } catch (err) {
+        return sendJson(res, 502, { error: (err as Error).message || "OAuth start failed" })
+      }
+    }
     if (method === "GET" && MEMORY_MCP_STATUS_RE.test(urlPath)) {
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
       const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
@@ -2294,12 +2565,35 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           const servers = typeof mcpObj.servers === "object" && mcpObj.servers !== null
             ? { ...(mcpObj.servers as Record<string, unknown>) }
             : {}
-          servers[key] = body.mcpConfig as Record<string, unknown>
+          const norm = await normalizeMcpServerConfig(body.mcpConfig as Record<string, unknown>, {
+            prefix: process.env.PREFIX || "",
+            home: process.env.HOME || homedir(),
+            activeRoot: resolveRequestRootDir(req),
+            allowInstall: true,
+          })
+          // next14.md Phase 2: Save optional credentials privately in 0600 vault & inject
+          if (typeof body.secrets === "object" && body.secrets !== null) {
+            const sec = body.secrets as {
+              env?: Record<string, string | null | undefined>
+              headers?: Record<string, string | null | undefined>
+            }
+            setMcpServerSecrets(key, { env: sec.env, headers: sec.headers })
+          }
+          servers[key] = applyMcpSecretsToConfig(key, norm.config)
           mcpObj.servers = servers
           nextData.mcp = mcpObj
           writeGlobalConfig(cfgPath, nextData)
           await triggerUpstreamReload(opts)
-          return sendJson(res, 200, { ok: true, kind, id: key, appliedTo: "mcp.servers" })
+          emitCustomSseEvent("freecode.mcp.updated", { action: "installed", name: key, resolvedDirectNode: norm.resolvedDirectNode })
+          return sendJson(res, 200, {
+            ok: true,
+            kind,
+            id: key,
+            appliedTo: "mcp.servers",
+            resolvedDirectNode: norm.resolvedDirectNode,
+            command: norm.config.command,
+            ...(norm.error ? { warning: norm.error } : {}),
+          })
         }
 
         if (kind === "skill" || kind === "plugin") {
@@ -2519,9 +2813,29 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const mode = body.mode === "full" || body.mode === "readonly" ? body.mode : "ask"
         const nextFc = { ...fc, permissionMode: mode }
         const rules = buildPermissionRulesForMode(mode)
+        let clearedSavedAllows = 0
+        if (body.clearSavedAllows === true && mode === "ask") {
+          try {
+            const db = await openSqlite(opts.dbPath)
+            const hasTable = db
+              .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='permission_saved'")
+              .get()
+            if (hasTable) {
+              const info = db.prepare("DELETE FROM permission_saved").run()
+              clearedSavedAllows = Number((info as { changes?: number } | undefined)?.changes || 0)
+            }
+          } catch {
+            // Keep mode update successful even if saved-permissions table differs
+          }
+        }
         writeGlobalConfig(cfgPath, { ...data, freecode: nextFc, permissions: rules })
         await triggerUpstreamReload(opts).catch(() => {})
-        return sendJson(res, 200, { data: { mode, rules } })
+        emitCustomSseEvent("freecode.permission.mode.updated", {
+          mode,
+          rules,
+          ...(clearedSavedAllows > 0 ? { clearedSavedAllows } : {}),
+        })
+        return sendJson(res, 200, { data: { mode, rules, clearedSavedAllows } })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Failed to update permission mode" })
       }
@@ -2746,6 +3060,109 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       } catch {
         // Fall through to normal transparent proxy if JSON parsing fails
       }
+    }
+
+    // next13.md Phase 2 & next14.md Phase 2: Auto-normalize local npx MCP configs & apply 0600 secrets
+    const mcpUpsertMatch = urlPath.match(MCP_UPSERT_RE)
+    if (method === "PUT" && mcpUpsertMatch && isAuthorized(req, opts.password)) {
+      try {
+        const serverName = decodeURIComponent(mcpUpsertMatch[1] || "").trim()
+        const body = await readJsonBody(req)
+        const rawSecrets =
+          typeof body.secrets === "object" && body.secrets !== null
+            ? (body.secrets as {
+                env?: Record<string, string | null | undefined>
+                headers?: Record<string, string | null | undefined>
+              })
+            : undefined
+        if (rawSecrets && serverName) {
+          setMcpServerSecrets(serverName, { env: rawSecrets.env, headers: rawSecrets.headers })
+        }
+        const cfgObj =
+          typeof body.config === "object" && body.config !== null
+            ? (body.config as Record<string, unknown>)
+            : body
+        let nextCfg: Record<string, unknown> = { ...cfgObj }
+        if (parseNpxCommand(cfgObj.command)) {
+          const norm = await normalizeMcpServerConfig(cfgObj, {
+            prefix: process.env.PREFIX || "",
+            home: process.env.HOME || homedir(),
+            activeRoot: resolveRequestRootDir(req),
+            allowInstall: true,
+          })
+          if (norm.changed) nextCfg = norm.config
+        }
+        if (serverName) {
+          nextCfg = applyMcpSecretsToConfig(serverName, nextCfg)
+        }
+        let nextBody: Record<string, unknown>
+        if (typeof body.config === "object" && body.config !== null) {
+          const { secrets: _dropSecrets, ...restBody } = body
+          nextBody = { ...restBody, config: nextCfg }
+        } else {
+          const { secrets: _dropSecrets, ...restCfg } = nextCfg
+          nextBody = restCfg
+        }
+        const payload = Buffer.from(JSON.stringify(nextBody), "utf8")
+        const headers: http.OutgoingHttpHeaders = {
+          ...req.headers,
+          host: `${opts.hostname}:${opts.internalPort}`,
+          "content-length": String(payload.byteLength),
+          "content-type": "application/json",
+        }
+        const mcpReq = http.request(
+          {
+            hostname: opts.hostname,
+            port: opts.internalPort,
+            path: rawUrl,
+            method,
+            headers,
+          },
+          (upRes) => {
+            if ((upRes.statusCode || 500) < 300) {
+              emitCustomSseEvent("freecode.mcp.updated", { action: "upserted", name: serverName })
+            }
+            res.writeHead(upRes.statusCode || 502, upRes.headers)
+            upRes.pipe(res)
+          },
+        )
+        mcpReq.on("error", (err) => {
+          if (!res.headersSent) sendJson(res, 502, { error: "Upstream unavailable", message: err.message })
+          else res.end()
+        })
+        mcpReq.end(payload)
+        return
+      } catch {
+        // Fall through to transparent proxy if JSON parsing fails
+      }
+    }
+
+    // next14.md Phase 2: Clean up private 0600 vault secrets when an MCP server is deleted
+    if (method === "DELETE" && mcpUpsertMatch && isAuthorized(req, opts.password)) {
+      const serverName = decodeURIComponent(mcpUpsertMatch[1] || "").trim()
+      const delReq = http.request(
+        {
+          hostname: opts.hostname,
+          port: opts.internalPort,
+          path: rawUrl,
+          method,
+          headers: { ...req.headers, host: `${opts.hostname}:${opts.internalPort}` },
+        },
+        (upRes) => {
+          if ((upRes.statusCode || 500) < 300 && serverName) {
+            deleteMcpServerSecrets(serverName)
+            emitCustomSseEvent("freecode.mcp.updated", { action: "deleted", name: serverName })
+          }
+          res.writeHead(upRes.statusCode || 502, upRes.headers)
+          upRes.pipe(res)
+        },
+      )
+      delReq.on("error", (err) => {
+        if (!res.headersSent) sendJson(res, 502, { error: "Upstream unavailable", message: err.message })
+        else res.end()
+      })
+      delReq.end()
+      return
     }
 
     // Transparent zero-buffering proxy for all HTTP & SSE requests to internal server

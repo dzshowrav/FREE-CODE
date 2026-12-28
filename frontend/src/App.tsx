@@ -9,6 +9,7 @@ import {
   Settings as SettingsIcon,
 } from "lucide-react";
 import { opencodeClient } from "./api/opencodeClient";
+import { setHapticIntensity, triggerHaptic, type HapticIntensity } from "./utils/haptics";
 import { nativeBridge } from "./bridge/nativeBridge";
 import type {
   AgentInfo,
@@ -107,13 +108,21 @@ export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapState>(() => nativeBridge.getBootstrapState());
   const [serviceStatus, setServiceStatus] = useState<ServiceStatusInfo>(() => nativeBridge.getServiceStatus());
   const prevServiceStatusRef = useRef<ServiceStatusInfo["status"]>(serviceStatus.status);
+  const serviceEverStartedRef = useRef<boolean>(
+    serviceStatus.status === "starting" ||
+      serviceStatus.status === "running" ||
+      serviceStatus.status === "idle",
+  );
+  if (
+    serviceStatus.status === "starting" ||
+    serviceStatus.status === "running" ||
+    serviceStatus.status === "idle"
+  ) {
+    serviceEverStartedRef.current = true;
+  }
   const [sseConnected, setSseConnected] = useState(false);
   const [initialHydrated, setInitialHydrated] = useState(false);
   const [launchSplashDismissed, setLaunchSplashDismissed] = useState(false);
-
-  useEffect(() => {
-    if (sseConnected && initialHydrated) setLaunchSplashDismissed(true);
-  }, [sseConnected, initialHydrated]);
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     const saved = localStorage.getItem(STORAGE_THEME);
@@ -172,7 +181,7 @@ export const App: React.FC = () => {
   const loadComposerMeta = useCallback(async () => {
     try {
       const [mode, git] = await Promise.all([
-        opencodeClient.getPermissionMode().catch(() => "ask" as ComposerPermissionMode),
+        opencodeClient.getPermissionMode().catch(() => permissionModeRef.current),
         opencodeClient.getGitBranches().catch(() => ({
           isRepo: false,
           current: "",
@@ -233,6 +242,10 @@ export const App: React.FC = () => {
     };
   });
   const [showWelcomeScreen, setShowWelcomeScreen] = useState(false);
+  const activeWorkspaceRootRef = useRef<string>(workspaceState.activeRoot || "");
+  useEffect(() => {
+    activeWorkspaceRootRef.current = workspaceState.activeRoot || "";
+  }, [workspaceState.activeRoot]);
 
   // Hydrate workspace registry & push native storage report to backend whenever connected
   useEffect(() => {
@@ -242,8 +255,17 @@ export const App: React.FC = () => {
       .then((ws) => {
         if (ws && Array.isArray(ws.workspaces)) {
           setWorkspaceState(ws);
-          if (ws.activeRoot) opencodeClient.setWorkspaceDir(ws.activeRoot);
+          if (ws.activeRoot) {
+            activeWorkspaceRootRef.current = ws.activeRoot;
+            opencodeClient.setWorkspaceDir(ws.activeRoot);
+          }
         }
+      })
+      .catch(() => {});
+    void opencodeClient
+      .getHaptics()
+      .then((hp) => {
+        if (hp?.intensity) setHapticIntensity(hp.intensity);
       })
       .catch(() => {});
     const report = nativeBridge.getFullStorageReport();
@@ -292,8 +314,10 @@ export const App: React.FC = () => {
 
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequest[]>([]);
   const [replyingPermission, setReplyingPermission] = useState(false);
+  const [expandedPermissionId, setExpandedPermissionId] = useState<string | null>(null);
   const [pendingForms, setPendingForms] = useState<PendingFormInfo[]>([]);
   const [submittingForm, setSubmittingForm] = useState(false);
+  const [expandedFormId, setExpandedFormId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [compactionDelta, setCompactionDelta] = useState("");
@@ -318,8 +342,21 @@ export const App: React.FC = () => {
     return conn;
   }, []);
 
+  const composerVisibleRef = useRef<boolean>(true);
+
   const pushToast = useCallback((message: string, tone: ToastItem["tone"] = "info") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    if (composerVisibleRef.current) {
+      const durationMs = tone === "danger" ? 4500 : 3200;
+      setTrayToasts((prev) => [
+        { id, message, tone, createdAt: Date.now(), durationMs },
+        ...prev.slice(0, 9),
+      ]);
+      setTimeout(() => {
+        setTrayToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs + 150);
+      return;
+    }
     setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -347,6 +384,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (activeSessionId) {
       localStorage.setItem(STORAGE_ACTIVE_SESSION, activeSessionId);
+    } else {
+      localStorage.removeItem(STORAGE_ACTIVE_SESSION);
     }
   }, [activeSessionId]);
 
@@ -594,6 +633,44 @@ export const App: React.FC = () => {
       }
     },
     [currentBrowseDir],
+  );
+
+  const applyWorkspaceUpdate = useCallback(
+    (wsData: WorkspaceState) => {
+      if (!wsData || !Array.isArray(wsData.workspaces)) return;
+      const prevNorm = (activeWorkspaceRootRef.current || "").replace(/\/+$/, "");
+      const nextRoot = wsData.activeRoot || "";
+      const nextNorm = nextRoot.replace(/\/+$/, "");
+      setWorkspaceState(wsData);
+      if (!nextRoot) return;
+      activeWorkspaceRootRef.current = nextRoot;
+      opencodeClient.setWorkspaceDir(nextRoot);
+      if (prevNorm === nextNorm) return;
+      nativeBridge.setActiveWorkspace(nextRoot, wsData.activeName);
+      setCurrentBrowseDir("");
+      const switchedRoot = Boolean(prevNorm && prevNorm !== nextNorm);
+      if (switchedRoot) {
+        activeSessionRef.current = null;
+        setActiveSessionId(null);
+        localStorage.removeItem(STORAGE_ACTIVE_SESSION);
+        setMessages([]);
+        setDiffs([]);
+        setPresentedFiles([]);
+        setSessionPrompts([]);
+        setSessionSuggestions([]);
+        setContextUsage(null);
+        setCompacting(false);
+        setCompactionError(null);
+        void loadWorkspaceArtifacts(null, "");
+        void loadComposerMeta();
+        const label = wsData.activeName || nextNorm.split("/").pop() || "workspace";
+        pushToast(`Switched root to ${label} — next message starts there`, "info");
+      } else {
+        void loadWorkspaceArtifacts(activeSessionRef.current, "");
+        void loadComposerMeta();
+      }
+    },
+    [loadComposerMeta, loadWorkspaceArtifacts, pushToast],
   );
 
   const persistMcpToConfig = useCallback(
@@ -1105,7 +1182,9 @@ export const App: React.FC = () => {
         }
         if (
           activeMode === "readonly" &&
-          /^(shell|bash|edit|write|patch|delete|remove)/i.test(req.action || "")
+          !/^(read|glob|grep|list|ls|ui_guide|memory_list|memory_search|memory_get|webfetch|websearch)$/i.test(
+            req.action || "",
+          )
         ) {
           void opencodeClient
             .replyPermission(req.sessionID, req.id, "reject", "Blocked by Read Only mode")
@@ -1246,6 +1325,7 @@ export const App: React.FC = () => {
         evType === "session.execution.interrupted" ||
         evType === "session.idle"
       ) {
+        const turnElapsedMs = streamStartMsRef.current ? Date.now() - streamStartMsRef.current : 0;
         if (sid === activeSessionRef.current) {
           streamCharsRef.current = 0;
           streamStartMsRef.current = 0;
@@ -1257,7 +1337,11 @@ export const App: React.FC = () => {
           next.delete(sid);
           return next;
         });
+        if (evType === "session.execution.succeeded" && turnElapsedMs > 5000) {
+          triggerHaptic("confirm");
+        }
         if (evType === "session.execution.failed") {
+          triggerHaptic("reject");
           const errMsg =
             (ev.data?.error?.message as string | undefined) ||
             (ev.data?.error?.type as string | undefined) ||
@@ -1293,7 +1377,10 @@ export const App: React.FC = () => {
         evType === "freecode.workspace.clone.progress" ||
         evType === "freecode.storage.updated" ||
         evType === "freecode.runtime.updated" ||
-        evType === "freecode.terminal.style.updated"
+        evType === "freecode.terminal.style.updated" ||
+        evType === "freecode.mcp.updated" ||
+        evType === "freecode.permission.mode.updated" ||
+        evType === "freecode.haptics.updated"
       ) {
         if (evType === "freecode.files.presented") {
           const payload = (ev.data || {}) as {
@@ -1371,19 +1458,7 @@ export const App: React.FC = () => {
           }
         } else if (evType === "freecode.workspace.updated") {
           const wsData = ev.data as unknown as WorkspaceState;
-          if (wsData && Array.isArray(wsData.workspaces)) {
-            setWorkspaceState(wsData);
-            if (wsData.activeRoot) {
-              const prevRoot = opencodeClient.getWorkspaceDir();
-              opencodeClient.setWorkspaceDir(wsData.activeRoot);
-              if (prevRoot !== wsData.activeRoot) {
-                nativeBridge.setActiveWorkspace(wsData.activeRoot, wsData.activeName);
-                setCurrentBrowseDir("");
-                void loadWorkspaceArtifacts(activeSessionRef.current, "");
-                void loadComposerMeta();
-              }
-            }
-          }
+          applyWorkspaceUpdate(wsData);
         } else if (evType === "freecode.storage.updated") {
           const st = ev.data as unknown as StorageStatusInfo;
           if (st && typeof st.granted === "boolean") setStorageStatus(st);
@@ -1408,6 +1483,23 @@ export const App: React.FC = () => {
               // ignore storage errors
             }
             window.dispatchEvent(new CustomEvent("freecode:terminal-prefs-changed", { detail }));
+          }
+        } else if (evType === "freecode.mcp.updated") {
+          void loadComposerMeta();
+        } else if (evType === "freecode.permission.mode.updated") {
+          const pm = (ev.data || {}) as { mode?: ComposerPermissionMode };
+          if (pm.mode === "full" || pm.mode === "ask" || pm.mode === "readonly") {
+            setPermissionMode(pm.mode);
+          }
+        } else if (evType === "freecode.haptics.updated") {
+          const hp = (ev.data || {}) as { intensity?: HapticIntensity };
+          if (
+            hp.intensity === "off" ||
+            hp.intensity === "light" ||
+            hp.intensity === "medium" ||
+            hp.intensity === "strong"
+          ) {
+            setHapticIntensity(hp.intensity);
           }
         }
         if (typeof window !== "undefined") {
@@ -1438,6 +1530,7 @@ export const App: React.FC = () => {
         const errMsg = (ev.data?.error?.message as string | undefined) || "Step failed";
         pushToast(errMsg, "danger");
       } else if (evType === "session.text.delta") {
+        setRetryState((prev) => (prev ? null : prev));
         const msgId = ev.data.assistantMessageID as string;
         const delta = (ev.data.delta as string) ?? "";
         if (sid === activeSessionRef.current && delta.length > 0) {
@@ -1469,6 +1562,7 @@ export const App: React.FC = () => {
           }),
         );
       } else if (evType === "session.reasoning.delta") {
+        setRetryState((prev) => (prev ? null : prev));
         const msgId = ev.data.assistantMessageID as string;
         const delta = (ev.data.delta as string) ?? "";
         if (sid === activeSessionRef.current && delta.length > 0) {
@@ -1500,6 +1594,7 @@ export const App: React.FC = () => {
           }),
         );
       } else if (evType === "session.tool.input.started") {
+        setRetryState((prev) => (prev ? null : prev));
         const msgId = ev.data.assistantMessageID as string;
         const callId = ev.data.id as string;
         const name = ev.data.name as string;
@@ -1541,6 +1636,7 @@ export const App: React.FC = () => {
           }),
         );
       } else if (evType === "session.tool.called") {
+        setRetryState((prev) => (prev ? null : prev));
         const msgId = ev.data.assistantMessageID as string;
         const callId = ev.data.id as string;
         setMessages((prev) =>
@@ -1628,6 +1724,7 @@ export const App: React.FC = () => {
     },
     [
       activeAgentId,
+      applyWorkspaceUpdate,
       loadCapabilities,
       loadSessionMessages,
       loadWorkspaceArtifacts,
@@ -2083,10 +2180,7 @@ export const App: React.FC = () => {
     (cmd: string) => {
       const jobId = `sh_${Date.now()}`;
       setTrayShells((prev) => [...prev, { id: jobId, cmd }]);
-      setTrayToasts((prev) => [
-        { id: `t_${Date.now()}`, message: `Running: ${cmd}`, createdAt: Date.now(), durationMs: 2600 },
-        ...prev.slice(0, 10),
-      ]);
+      pushToast(`Running: ${cmd}`, "info");
       void opencodeClient
         .runShellJob(cmd, jobId)
         .then((res) => {
@@ -2102,15 +2196,7 @@ export const App: React.FC = () => {
               time: { created: Date.now() },
             } as unknown as SessionMessage,
           ]);
-          setTrayToasts((prev) => [
-            {
-              id: `t_done_${Date.now()}`,
-              message: `Exit ${res.exitCode}: ${cmd}`,
-              createdAt: Date.now(),
-              durationMs: 2600,
-            },
-            ...prev.slice(0, 10),
-          ]);
+          pushToast(`Exit ${res.exitCode}: ${cmd}`, res.exitCode === 0 ? "success" : "danger");
         })
         .catch((e) => pushToast(`Shell command failed: ${(e as Error).message}`, "danger"))
         .finally(() => {
@@ -2544,8 +2630,16 @@ export const App: React.FC = () => {
     nativeBridge.isAndroidHost() &&
     !launchSplashDismissed &&
     serviceStatus.status !== "error" &&
-    serviceStatus.status !== "stopped" &&
-    serviceStatus.status !== "restarting";
+    serviceStatus.status !== "restarting" &&
+    !(serviceEverStartedRef.current && serviceStatus.status === "stopped");
+
+  const launchSplashOverlay = showLaunchSplash ? (
+    <LaunchSplash
+      serviceStatus={serviceStatus}
+      connected={sseConnected && initialHydrated}
+      onDismissed={() => setLaunchSplashDismissed(true)}
+    />
+  ) : null;
 
   if (showBootstrap) {
     return (
@@ -2557,18 +2651,16 @@ export const App: React.FC = () => {
     );
   }
 
-  if (showLaunchSplash) {
-    return <LaunchSplash serviceStatus={serviceStatus} connected={sseConnected} />;
-  }
-
   const showWelcomeGate =
     showWelcomeScreen ||
     (nativeBridge.isAndroidHost() &&
       (!workspaceState.firstRunCompleted || !workspaceState.activeRoot));
+  composerVisibleRef.current = activeTab === "chat" && !showLaunchSplash && !showWelcomeGate;
 
   if (showWelcomeGate) {
     return (
       <>
+        {launchSplashOverlay}
         <CustomClipboardBar />
         <ToastStack
           toasts={toasts}
@@ -2581,15 +2673,8 @@ export const App: React.FC = () => {
           onDismissToChat={() => setShowWelcomeScreen(false)}
           onRequestStorageAccess={() => nativeBridge.requestStorageAccess()}
           onWorkspaceActivated={(next) => {
-            setWorkspaceState(next);
-            if (next.activeRoot) {
-              opencodeClient.setWorkspaceDir(next.activeRoot);
-              nativeBridge.setActiveWorkspace(next.activeRoot, next.activeName);
-            }
-            setCurrentBrowseDir("");
+            applyWorkspaceUpdate(next);
             setShowWelcomeScreen(false);
-            void loadWorkspaceArtifacts(activeSessionRef.current, "");
-            void loadComposerMeta();
           }}
           onToast={pushToast}
         />
@@ -2898,6 +2983,7 @@ export const App: React.FC = () => {
                 onClearExternalDraftInsert={() => setExternalDraftInsert(undefined)}
                 trayShells={combinedTrayShells}
                 trayToasts={trayToasts}
+                onDismissTrayToast={(id) => setTrayToasts((prev) => prev.filter((t) => t.id !== id))}
                 permissionMode={permissionMode}
                 environmentLabel={serviceStatus.status === "running" || serviceStatus.status === "idle" ? "Local" : "Offline"}
                 presentedFiles={presentedFiles}
@@ -2908,21 +2994,35 @@ export const App: React.FC = () => {
                 submittingPromptId={submittingPromptId}
                 onAnswerPrompt={handleAnswerPrompt}
                 onDismissPrompt={handleDismissPrompt}
+                pendingPermissions={pendingPermissions}
+                replyingPermission={replyingPermission}
+                onReplyPermission={(req, decision, msg) =>
+                  void handleReplyPermission(req, decision, msg)
+                }
+                onExpandPermission={(req) => setExpandedPermissionId(req.id)}
+                pendingForms={pendingForms}
+                submittingForm={submittingForm}
+                onSubmitForm={(f, ans) => void handleSubmitForm(f, ans)}
+                onCancelForm={(f) => void handleCancelForm(f)}
+                onExpandForm={(f) => setExpandedFormId(f.id)}
                 suggestions={sessionSuggestions}
                 onDismissSuggestion={handleDismissSuggestion}
                 onMarketplaceInstalled={() => void loadCapabilities()}
                 onChangePermissionMode={(mode) => {
+                  const prevMode = permissionModeRef.current;
                   setPermissionMode(mode);
                   void opencodeClient
                     .setPermissionMode(mode)
-                    .then(() => {
-                      pushToast(`Permission mode: ${mode}`, "info");
-                      setTrayToasts((prev) => [
-                        { id: `t_${Date.now()}`, message: `Permissions: ${mode}`, createdAt: Date.now(), durationMs: 2600 },
-                        ...prev.slice(0, 10),
-                      ]);
+                    .then((applied) => {
+                      if (applied === "full" || applied === "ask" || applied === "readonly") {
+                        setPermissionMode(applied);
+                      }
+                      pushToast(`Permission mode: ${applied || mode}`, "info");
                     })
-                    .catch((e) => pushToast(`Permission update failed: ${(e as Error).message}`, "danger"));
+                    .catch((e) => {
+                      setPermissionMode(prevMode);
+                      pushToast(`Permission update failed (reverted to ${prevMode}): ${(e as Error).message}`, "danger");
+                    });
                 }}
                 gitBranch={gitState.current}
                 gitBranches={gitState.branches}
@@ -2955,9 +3055,15 @@ export const App: React.FC = () => {
             ) : (
               <SettingsScreen
                 theme={theme}
-                onChangeTheme={setTheme}
+                onChangeTheme={(next) => {
+                  triggerHaptic("tick");
+                  setTheme(next);
+                }}
                 motionPref={motionPref}
-                onChangeMotionPref={setMotionPref}
+                onChangeMotionPref={(next) => {
+                  triggerHaptic("tick");
+                  setMotionPref(next);
+                }}
                 serviceStatus={serviceStatus}
                 storageStatus={storageStatus}
                 syncing={syncing}
@@ -3093,19 +3199,38 @@ export const App: React.FC = () => {
         </div>
       </div>
 
-      {/* Custom Permission Gate Modal */}
+      {/* Expanded Permission Gate Modal (only when user clicks Expand or off chat tab) */}
       <PermissionDialog
-        request={pendingPermissions[0] ?? null}
+        request={
+          pendingPermissions[0] &&
+          (expandedPermissionId === pendingPermissions[0].id || activeTab !== "chat")
+            ? pendingPermissions[0]
+            : null
+        }
         submitting={replyingPermission}
-        onReply={(req, decision, msg) => void handleReplyPermission(req, decision, msg)}
+        onReply={(req, decision, msg) => {
+          setExpandedPermissionId(null);
+          void handleReplyPermission(req, decision, msg);
+        }}
       />
 
-      {/* Interactive Tool Form Modal */}
+      {/* Expanded Tool Form Modal (only when user clicks Expand or off chat tab) */}
       <FormPromptDialog
-        form={pendingForms[0] ?? null}
+        form={
+          pendingForms[0] &&
+          (expandedFormId === pendingForms[0].id || activeTab !== "chat")
+            ? pendingForms[0]
+            : null
+        }
         submitting={submittingForm}
-        onSubmit={(f, ans) => void handleSubmitForm(f, ans)}
-        onCancel={(f) => void handleCancelForm(f)}
+        onSubmit={(f, ans) => {
+          setExpandedFormId(null);
+          void handleSubmitForm(f, ans);
+        }}
+        onCancel={(f) => {
+          setExpandedFormId(null);
+          void handleCancelForm(f);
+        }}
       />
 
       {/* Quick Model Picker Sheet */}
@@ -3462,6 +3587,7 @@ export const App: React.FC = () => {
         }}
         onOpenUsage={() => setContextModalOpen(true)}
       />
+      {launchSplashOverlay}
     </div>
   );
 };

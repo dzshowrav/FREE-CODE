@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import { nativeBridge } from "../bridge/nativeBridge";
+import { triggerHaptic } from "../utils/haptics";
 import { CustomSwitch } from "./ui/CustomSwitch";
 import { Modal } from "./ui/Modal";
 import { SlideOverDrawer } from "./ui/SlideOverDrawer";
@@ -455,13 +456,54 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     }
   }, []);
 
+const HIDDEN_SCROLLBAR_THEME = {
+  scrollbarSliderBackground: "transparent",
+  scrollbarSliderHoverBackground: "transparent",
+  scrollbarSliderActiveBackground: "transparent",
+  overviewRulerBorder: "transparent",
+} as const;
+
   const fitAndSyncSize = useCallback(() => {
     const fit = fitRef.current;
     const term = termRef.current;
     const ptyId = activePtyIdRef.current;
     if (!fit || !term) return;
     try {
-      fit.fit();
+      // Avoid @xterm/addon-fit's hardcoded 14px overviewRuler/scrollbar reservation
+      // so the terminal fills the full screen width with zero wasted right-side strip.
+      const core = (
+        term as unknown as {
+          _core?: {
+            _renderService?: {
+              dimensions?: { css?: { cell?: { width?: number; height?: number } } };
+              clear?: () => void;
+            };
+          };
+        }
+      )._core;
+      const cellW = core?._renderService?.dimensions?.css?.cell?.width ?? 0;
+      const cellH = core?._renderService?.dimensions?.css?.cell?.height ?? 0;
+      const parent = term.element?.parentElement;
+      if (term.element && parent && cellW > 0 && cellH > 0) {
+        const parentStyle = window.getComputedStyle(parent);
+        const elStyle = window.getComputedStyle(term.element);
+        const innerW =
+          Math.max(0, parseFloat(parentStyle.getPropertyValue("width")) || parent.clientWidth) -
+          (parseFloat(elStyle.getPropertyValue("padding-left")) || 0) -
+          (parseFloat(elStyle.getPropertyValue("padding-right")) || 0);
+        const innerH =
+          Math.max(0, parseFloat(parentStyle.getPropertyValue("height")) || parent.clientHeight) -
+          (parseFloat(elStyle.getPropertyValue("padding-top")) || 0) -
+          (parseFloat(elStyle.getPropertyValue("padding-bottom")) || 0);
+        const cols = Math.max(2, Math.floor(innerW / cellW));
+        const rows = Math.max(1, Math.floor(innerH / cellH));
+        if (term.cols !== cols || term.rows !== rows) {
+          core?._renderService?.clear?.();
+          term.resize(cols, rows);
+        }
+      } else {
+        fit.fit();
+      }
       if (term.cols > 0 && term.rows > 0) {
         setGridSize({ cols: term.cols, rows: term.rows });
         if (ptyId) {
@@ -560,7 +602,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
         lineHeight: TERMINAL_LINE_HEIGHT,
         scrollback: 5000,
         convertEol: true,
-        theme: activeTheme.xterm,
+        theme: { ...activeTheme.xterm, ...HIDDEN_SCROLLBAR_THEME },
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -672,6 +714,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             const relX = rect ? x - rect.left : x;
             const relY = rect ? y - rect.top : y;
             setQuickBarAnchor({ x: relX, y: relY });
+            triggerHaptic("long_press");
           }
         }, 550);
       };
@@ -893,7 +936,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       term.options.fontSize = currentFontSize;
       term.options.cursorStyle = prefs.cursorStyle ?? "underline";
       term.options.cursorBlink = prefs.cursorBlink ?? true;
-      term.options.theme = activeTheme.xterm;
+      term.options.theme = { ...activeTheme.xterm, ...HIDDEN_SCROLLBAR_THEME };
       setTimeout(fitAndSyncSize, 20);
       if (nerdFontEnabled && typeof document !== "undefined" && "fonts" in document) {
         const face = `${currentFontSize}px "FreeCodeNerdMono"`;
@@ -926,22 +969,31 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
       setQuickBarPos(null);
       return;
     }
-    const vp = viewportRef.current;
-    const bar = quickBarRef.current;
-    if (!vp || !bar) return;
-    const vpW = vp.clientWidth || window.innerWidth;
-    const vpH = vp.clientHeight || window.innerHeight;
-    const barW = bar.offsetWidth || 176;
-    const barH = bar.offsetHeight || 38;
-    const maxLeft = Math.max(QUICK_BAR_MARGIN_PX, vpW - barW - QUICK_BAR_MARGIN_PX);
-    const maxTop = Math.max(QUICK_BAR_MARGIN_PX, vpH - barH - QUICK_BAR_MARGIN_PX);
-    const desiredLeft = quickBarAnchor.x - barW / 2;
-    const desiredTop = quickBarAnchor.y - barH - 12;
-    const safeTop = desiredTop < QUICK_BAR_MARGIN_PX ? quickBarAnchor.y + 12 : desiredTop;
-    setQuickBarPos({
-      left: Math.min(maxLeft, Math.max(QUICK_BAR_MARGIN_PX, desiredLeft)),
-      top: Math.min(maxTop, Math.max(QUICK_BAR_MARGIN_PX, safeTop)),
-    });
+    const updatePos = () => {
+      const vp = viewportRef.current;
+      const bar = quickBarRef.current;
+      if (!vp || !bar) return;
+      const vpW = vp.clientWidth || window.visualViewport?.width || window.innerWidth;
+      const vpH = vp.clientHeight || window.visualViewport?.height || window.innerHeight;
+      const barW = bar.offsetWidth || 176;
+      const barH = bar.offsetHeight || 38;
+      const maxLeft = Math.max(QUICK_BAR_MARGIN_PX, vpW - barW - QUICK_BAR_MARGIN_PX);
+      const maxTop = Math.max(QUICK_BAR_MARGIN_PX, vpH - barH - QUICK_BAR_MARGIN_PX);
+      const desiredLeft = quickBarAnchor.x - barW / 2;
+      const desiredTop = quickBarAnchor.y - barH - 12;
+      const safeTop = desiredTop < QUICK_BAR_MARGIN_PX ? quickBarAnchor.y + 12 : desiredTop;
+      setQuickBarPos({
+        left: Math.min(maxLeft, Math.max(QUICK_BAR_MARGIN_PX, desiredLeft)),
+        top: Math.min(maxTop, Math.max(QUICK_BAR_MARGIN_PX, safeTop)),
+      });
+    };
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    window.visualViewport?.addEventListener("resize", updatePos);
+    return () => {
+      window.removeEventListener("resize", updatePos);
+      window.visualViewport?.removeEventListener("resize", updatePos);
+    };
   }, [quickBarAnchor]);
 
   useEffect(() => {
@@ -974,6 +1026,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
     }
     const ok = await nativeBridge.writeClipboard(text);
     if (ok) {
+      triggerHaptic("confirm");
       setCopyFlash(true);
       window.setTimeout(() => setCopyFlash(false), 900);
     }
@@ -1145,14 +1198,23 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
 
   const handleExtraKey = (item: { label: string; seq?: string; modifier?: "ctrl" | "alt" }) => {
     if (item.modifier === "ctrl") {
-      setCtrlActive((v) => !v);
+      setCtrlActive((v) => {
+        const next = !v;
+        triggerHaptic(next ? "tap" : "tick");
+        return next;
+      });
       return;
     }
     if (item.modifier === "alt") {
-      setAltActive((v) => !v);
+      setAltActive((v) => {
+        const next = !v;
+        triggerHaptic(next ? "tap" : "tick");
+        return next;
+      });
       return;
     }
     if (item.seq) {
+      triggerHaptic("tick");
       let seq = item.seq;
       if (altActive) {
         seq = `\x1b${seq}`;
@@ -1311,6 +1373,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
             const relX = rect ? e.clientX - rect.left : e.clientX;
             const relY = rect ? e.clientY - rect.top : e.clientY;
             setQuickBarAnchor({ x: relX, y: relY });
+            triggerHaptic("long_press");
           }}
           className="h-full w-full"
         />
@@ -1375,7 +1438,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, onClose, o
               maxWidth: `calc(100% - ${QUICK_BAR_MARGIN_PX * 2}px)`,
               visibility: quickBarPos ? "visible" : "hidden",
             }}
-            className="absolute z-30 inline-flex items-center gap-1 p-1 rounded-full bg-[#241E19]/95 border border-[#493D33] shadow-lg backdrop-blur-sm overflow-x-auto fc-term-pop"
+            className="absolute z-30 inline-flex items-center gap-1 p-1 rounded-full bg-[#241E19]/95 border border-[#493D33] shadow-lg backdrop-blur-sm overflow-x-auto fc-scroll-x fc-term-pop"
           >
             <button
               type="button"

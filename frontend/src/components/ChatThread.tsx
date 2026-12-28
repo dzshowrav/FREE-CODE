@@ -24,6 +24,9 @@ import {
 import type {
   AgentInfo,
   CommandInfo,
+  PendingFormInfo,
+  PermissionReplyDecision,
+  PermissionRequest,
   PickedAttachment,
   SessionMessage,
   SkillInfo,
@@ -32,7 +35,7 @@ import type {
 } from "../types/opencode";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { LiveThinkingCard } from "./LiveThinkingCard";
-import { RetryStatusBanner, type RetryStateInfo } from "./RetryStatusBanner";
+import type { RetryStateInfo } from "./RetryStatusBanner";
 import { SlashCommandSheet, type BuiltinSlashCommand } from "./SlashCommandSheet";
 import { TaskChecklistBar } from "./TaskChecklistBar";
 import { ToolCallCard } from "./ToolCallCard";
@@ -40,6 +43,8 @@ import { formatTokenCount } from "./ContextUsageModal";
 import { InfinityBrandLogo } from "./ui/InfinityBrandLogo";
 import { ThreadSkeleton } from "./ui/Skeleton";
 import { QueueTray, type TrayShellItem, type TrayToastItem } from "./composer/QueueTray";
+import { ComposerActionDock } from "./composer/ComposerActionDock";
+import { triggerHaptic } from "../utils/haptics";
 import { ComposerMetaBar, type ComposerPermissionMode } from "./composer/ComposerMetaBar";
 import { PresentedFilesCard, type PresentedFileItem } from "./PresentedFilesCard";
 import { InteractivePromptCard, type InteractivePromptItem } from "./InteractivePromptCard";
@@ -92,6 +97,7 @@ interface ChatThreadProps {
   // Phase 8: Next-gen composer, live queue tray & meta-pills
   trayShells?: TrayShellItem[];
   trayToasts?: TrayToastItem[];
+  onDismissTrayToast?: (id: string) => void;
   onRunShellShortcut?: (cmd: string) => void;
   permissionMode?: ComposerPermissionMode;
   onChangePermissionMode?: (mode: ComposerPermissionMode) => void;
@@ -114,6 +120,19 @@ interface ChatThreadProps {
   submittingPromptId?: string | null;
   onAnswerPrompt?: (id: string, answers: Record<string, string | string[]>) => void;
   onDismissPrompt?: (id: string) => void;
+  pendingPermissions?: PermissionRequest[];
+  replyingPermission?: boolean;
+  onReplyPermission?: (
+    request: PermissionRequest,
+    decision: PermissionReplyDecision,
+    message?: string,
+  ) => void;
+  onExpandPermission?: (request: PermissionRequest) => void;
+  pendingForms?: PendingFormInfo[];
+  submittingForm?: boolean;
+  onSubmitForm?: (form: PendingFormInfo, answer: Record<string, unknown>) => void;
+  onCancelForm?: (form: PendingFormInfo) => void;
+  onExpandForm?: (form: PendingFormInfo) => void;
   // next7.md Phase 6: AI marketplace suggestion cards
   suggestions?: SuggestedInstallItem[];
   onDismissSuggestion?: (id: string) => void;
@@ -165,6 +184,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onClearExternalDraftInsert,
   trayShells = [],
   trayToasts = [],
+  onDismissTrayToast,
   onRunShellShortcut,
   permissionMode = "ask",
   onChangePermissionMode,
@@ -185,6 +205,15 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   submittingPromptId = null,
   onAnswerPrompt,
   onDismissPrompt,
+  pendingPermissions = [],
+  replyingPermission = false,
+  onReplyPermission,
+  onExpandPermission,
+  pendingForms = [],
+  submittingForm = false,
+  onSubmitForm,
+  onCancelForm,
+  onExpandForm,
   suggestions = [],
   onDismissSuggestion,
   onMarketplaceInstalled,
@@ -400,6 +429,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const submit = () => {
     const trimmed = draft.trim();
     if (!trimmed && attachments.length === 0) return;
+    triggerHaptic("tap");
 
     if (trimmed.startsWith("!") && trimmed.length > 1) {
       const cmd = trimmed.slice(1).trim();
@@ -885,17 +915,19 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </div>
             )}
 
-            {prompts.length > 0 && (
+            {prompts.some((p) => p.status === "answered" || p.status === "dismissed") && (
               <div className="pt-1 space-y-2">
-                {prompts.map((p) => (
-                  <InteractivePromptCard
-                    key={p.id}
-                    prompt={p}
-                    submitting={submittingPromptId === p.id}
-                    onAnswer={(id, ans) => onAnswerPrompt?.(id, ans)}
-                    onDismiss={(id) => onDismissPrompt?.(id)}
-                  />
-                ))}
+                {prompts
+                  .filter((p) => p.status === "answered" || p.status === "dismissed")
+                  .map((p) => (
+                    <InteractivePromptCard
+                      key={p.id}
+                      prompt={p}
+                      submitting={submittingPromptId === p.id}
+                      onAnswer={(id, ans) => onAnswerPrompt?.(id, ans)}
+                      onDismiss={(id) => onDismissPrompt?.(id)}
+                    />
+                  ))}
               </div>
             )}
 
@@ -914,14 +946,6 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   />
                 ))}
               </div>
-            )}
-
-            {retryState && (
-              <RetryStatusBanner
-                retry={retryState}
-                onStop={onInterrupt}
-                onSwitchModel={onOpenModelPicker}
-              />
             )}
 
             {running &&
@@ -986,8 +1010,43 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           />
 
           <div className="relative">
-            {/* Tucked live queue tray (clock-countdown toasts + spinning shells) */}
-            <QueueTray shells={trayShells} toasts={trayToasts} />
+            {/* Non-blocking docked approvals, forms & active questions */}
+            <ComposerActionDock
+              pendingPermissions={pendingPermissions}
+              replyingPermission={replyingPermission}
+              onReplyPermission={onReplyPermission}
+              onExpandPermission={onExpandPermission}
+              pendingForms={pendingForms}
+              submittingForm={submittingForm}
+              onSubmitForm={onSubmitForm}
+              onCancelForm={onCancelForm}
+              onExpandForm={onExpandForm}
+              activePrompt={
+                prompts.find((p) => p.status === "pending" || p.status === "pending_async") ?? null
+              }
+              pendingPromptCount={
+                prompts.filter((p) => p.status === "pending" || p.status === "pending_async").length
+              }
+              submittingPrompt={Boolean(
+                submittingPromptId &&
+                  prompts.some(
+                    (p) =>
+                      p.id === submittingPromptId &&
+                      (p.status === "pending" || p.status === "pending_async"),
+                  ),
+              )}
+              onAnswerPrompt={onAnswerPrompt}
+              onDismissPrompt={onDismissPrompt}
+            />
+
+            {/* Tucked live queue tray (retry strip + countdown toasts + spinning shells) */}
+            <QueueTray
+              shells={trayShells}
+              toasts={trayToasts}
+              onDismissToast={onDismissTrayToast}
+              retry={retryState}
+              onSwitchModel={onOpenModelPicker}
+            />
 
             {/* Compact + Attach / Context Popover */}
             {plusMenuOpen && (
@@ -1118,7 +1177,10 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   <button
                     type="button"
                     aria-label="Stop running task"
-                    onClick={onInterrupt}
+                    onClick={() => {
+                      triggerHaptic("reject");
+                      onInterrupt();
+                    }}
                     className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-full bg-[var(--fc-text-primary)] text-[var(--fc-text-inverse)] shrink-0"
                   >
                     <Square className="w-3.5 h-3.5 fill-current" />

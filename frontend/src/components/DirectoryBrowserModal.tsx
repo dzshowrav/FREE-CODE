@@ -154,7 +154,7 @@ export const DirectoryBrowserModal: React.FC<DirectoryBrowserModalProps> = ({
             />
             <button
               type="submit"
-              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12px] font-semibold"
+              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
             >
               Create
             </button>
@@ -203,7 +203,7 @@ export const DirectoryBrowserModal: React.FC<DirectoryBrowserModalProps> = ({
               onSelect(currentPath, currentName);
               onClose();
             }}
-            className="fc-focus-ring px-3.5 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold"
+            className="fc-focus-ring px-3.5 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12.5px] font-semibold"
           >
             Select Folder
           </button>

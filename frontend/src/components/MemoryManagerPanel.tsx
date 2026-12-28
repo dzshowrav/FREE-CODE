@@ -566,7 +566,7 @@ export const MemoryManagerPanel: React.FC = () => {
                         setReviewBusy(false);
                       }
                     }}
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[10px] font-semibold disabled:opacity-50"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10px] font-semibold disabled:opacity-50"
                   >
                     <Cpu className="w-3 h-3" />
                     {reviewBusy ? "Reviewing..." : "Review Session"}
@@ -611,7 +611,7 @@ export const MemoryManagerPanel: React.FC = () => {
                         setBackupBusy(false);
                       }
                     }}
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[10px] font-semibold disabled:opacity-50"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10px] font-semibold disabled:opacity-50"
                   >
                     <Download className="w-3 h-3" />
                     {backupBusy ? "Working..." : "Backup Now"}
@@ -757,7 +757,7 @@ export const MemoryManagerPanel: React.FC = () => {
                         disabled={proposalBusyId === p.id}
                         aria-label={`Approve proposal ${p.id}`}
                         onClick={() => void handleProposalDecision(p.id, "approve")}
-                        className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[11px] font-semibold disabled:opacity-50"
+                        className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11px] font-semibold disabled:opacity-50"
                       >
                         <Check className="w-3 h-3" />
                         Approve
@@ -794,7 +794,7 @@ export const MemoryManagerPanel: React.FC = () => {
             setErrorMsg(null);
             setStatusMsg(null);
           }}
-          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12px] font-semibold shrink-0"
+          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
           New
@@ -919,7 +919,7 @@ export const MemoryManagerPanel: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => void handleSave()}
-              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold disabled:opacity-60"
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12.5px] font-semibold disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
               {busy ? "Saving..." : "Save Memory"}

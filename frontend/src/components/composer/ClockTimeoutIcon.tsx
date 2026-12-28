@@ -3,13 +3,18 @@ import React from "react";
 interface ClockTimeoutIconProps {
   /** Fraction elapsed from 0 (fresh) to 1 (expired) */
   progress: number;
+  /** Optional CSS color (defaults to DZ Ember accent) */
+  color?: string;
 }
 
 /**
  * Animated SVG clock countdown icon for active toast notifications inside the composer tray,
  * faithfully matching `ai_studio_code (9).html` styled with DZ Ember tokens.
  */
-export const ClockTimeoutIcon: React.FC<ClockTimeoutIconProps> = ({ progress }) => {
+export const ClockTimeoutIcon: React.FC<ClockTimeoutIconProps> = ({
+  progress,
+  color = "var(--fc-accent)",
+}) => {
   const clamped = Math.max(0, Math.min(1, progress));
   return (
     <svg
@@ -22,7 +27,8 @@ export const ClockTimeoutIcon: React.FC<ClockTimeoutIconProps> = ({ progress }) 
         cy="8"
         r="6"
         fill="none"
-        stroke="rgba(233, 104, 36, 0.22)"
+        stroke={color}
+        strokeOpacity="0.22"
         strokeWidth="1.6"
       />
       <circle
@@ -30,7 +36,7 @@ export const ClockTimeoutIcon: React.FC<ClockTimeoutIconProps> = ({ progress }) 
         cy="8"
         r="6"
         fill="none"
-        stroke="var(--fc-accent)"
+        stroke={color}
         strokeWidth="1.6"
         strokeLinecap="round"
         pathLength={100}
@@ -43,12 +49,12 @@ export const ClockTimeoutIcon: React.FC<ClockTimeoutIconProps> = ({ progress }) 
         y1="8"
         x2="8"
         y2="4.1"
-        stroke="var(--fc-accent)"
+        stroke={color}
         strokeWidth="1.5"
         strokeLinecap="round"
         style={{ transform: `rotate(${(clamped * 360).toFixed(1)}deg)`, transformOrigin: "8px 8px" }}
       />
-      <circle cx="8" cy="8" r="1" fill="var(--fc-accent)" />
+      <circle cx="8" cy="8" r="1" fill={color} />
     </svg>
   );
 };

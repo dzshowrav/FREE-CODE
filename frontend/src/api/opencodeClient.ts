@@ -111,13 +111,6 @@ export class OpencodeApiClient {
       model: input?.model,
       agent: input?.agent,
       location: this.workspaceDir ? { directory: this.workspaceDir } : undefined,
-      permissions: [
-        { action: "shell", resource: "rm *", effect: "ask" },
-        { action: "shell", resource: "*rm *", effect: "ask" },
-        { action: "shell", resource: "dd *", effect: "ask" },
-        { action: "shell", resource: "mkfs*", effect: "ask" },
-        { action: "shell", resource: "chmod -R*", effect: "ask" },
-      ],
     };
     const res = await this.request<{ data: SessionInfo }>("/api/session", {
       method: "POST",
@@ -660,12 +653,16 @@ export class OpencodeApiClient {
     return res.data ?? [];
   }
 
-  async addMcpServer(server: string, config: McpServerConfigInput): Promise<void> {
+  async addMcpServer(
+    server: string,
+    config: McpServerConfigInput,
+    secrets?: { env?: Record<string, string>; headers?: Record<string, string> },
+  ): Promise<void> {
     await this.request<void>(
       `/api/experimental/mcp/${encodeURIComponent(server)}`,
       {
         method: "PUT",
-        body: JSON.stringify({ config }),
+        body: JSON.stringify(secrets ? { config, secrets } : { config }),
       },
       true,
     );
@@ -691,6 +688,89 @@ export class OpencodeApiClient {
     await this.request<void>(
       `/api/experimental/mcp/${encodeURIComponent(server)}/disconnect`,
       { method: "POST" },
+      true,
+    );
+  }
+
+  // next13.md Phase 4: Repair npx / exit-127 MCP servers to direct node launch
+  async repairMcpServers(name?: string): Promise<{
+    ok: boolean;
+    repaired: Array<{ name: string; command: unknown; resolvedFrom?: string }>;
+    skipped: string[];
+    failed: Array<{ name: string; error: string }>;
+  }> {
+    return this.request(
+      "/api/experimental/mcp/repair",
+      {
+        method: "POST",
+        body: JSON.stringify(name ? { name } : {}),
+      },
+      true,
+    );
+  }
+
+  // next14.md Phase 3: Private 0600 MCP secrets vault & OAuth bridge
+  async getMcpSecrets(server: string): Promise<{
+    server: string;
+    env: Array<{ key: string; masked: string; configured: boolean }>;
+    headers: Array<{ key: string; masked: string; configured: boolean }>;
+  }> {
+    const res = await this.request<{
+      data: {
+        server: string;
+        env: Array<{ key: string; masked: string; configured: boolean }>;
+        headers: Array<{ key: string; masked: string; configured: boolean }>;
+      };
+    }>(`/api/experimental/mcp/${encodeURIComponent(server)}/secrets`, {}, true);
+    return res.data ?? { server, env: [], headers: [] };
+  }
+
+  async setMcpSecrets(
+    server: string,
+    patch: {
+      env?: Record<string, string | null>;
+      headers?: Record<string, string | null>;
+    },
+  ): Promise<{
+    server: string;
+    env: Array<{ key: string; masked: string; configured: boolean }>;
+    headers: Array<{ key: string; masked: string; configured: boolean }>;
+  }> {
+    const res = await this.request<{
+      data: {
+        server: string;
+        env: Array<{ key: string; masked: string; configured: boolean }>;
+        headers: Array<{ key: string; masked: string; configured: boolean }>;
+      };
+    }>(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/secrets`,
+      { method: "PUT", body: JSON.stringify(patch) },
+      true,
+    );
+    return res.data ?? { server, env: [], headers: [] };
+  }
+
+  async deleteMcpSecrets(
+    server: string,
+    keys?: { env?: string[]; headers?: string[] },
+  ): Promise<void> {
+    await this.request(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/secrets`,
+      { method: "DELETE", body: JSON.stringify(keys ?? {}) },
+      true,
+    );
+  }
+
+  async startMcpOAuth(server: string): Promise<{
+    ok: boolean;
+    server: string;
+    url?: string;
+    attemptId?: string;
+    status: string;
+  }> {
+    return this.request(
+      `/api/experimental/mcp/${encodeURIComponent(server)}/auth/start`,
+      { method: "POST", body: JSON.stringify({}) },
       true,
     );
   }
@@ -2351,6 +2431,7 @@ export class OpencodeApiClient {
     url?: string;
     installCommand?: string;
     mcpConfig?: Record<string, unknown>;
+    secrets?: { env?: Record<string, string>; headers?: Record<string, string> };
   }) {
     return this.request<{
       ok: boolean;
@@ -2430,10 +2511,18 @@ export class OpencodeApiClient {
     return res.data.mode;
   }
 
-  async setPermissionMode(mode: "full" | "ask" | "readonly"): Promise<"full" | "ask" | "readonly"> {
+  async setPermissionMode(
+    mode: "full" | "ask" | "readonly",
+    options?: { clearSavedAllows?: boolean },
+  ): Promise<"full" | "ask" | "readonly"> {
     const res = await this.request<{ data: { mode: "full" | "ask" | "readonly" } }>(
       "/api/experimental/permission-mode",
-      { method: "PUT", body: JSON.stringify({ mode }) },
+      {
+        method: "PUT",
+        body: JSON.stringify(
+          options?.clearSavedAllows ? { mode, clearSavedAllows: true } : { mode },
+        ),
+      },
       true,
     );
     return res.data.mode;
@@ -3429,6 +3518,36 @@ export class OpencodeApiClient {
         updatedAt: number;
       };
     }>("/api/experimental/terminal/style", { method: "PUT", body: JSON.stringify(patch) }, true);
+    return res.data;
+  }
+
+  async getHaptics(): Promise<{
+    version: number;
+    intensity: "off" | "light" | "medium" | "strong";
+    updatedAt: number;
+  }> {
+    const res = await this.request<{
+      data: {
+        version: number;
+        intensity: "off" | "light" | "medium" | "strong";
+        updatedAt: number;
+      };
+    }>("/api/experimental/haptics", {}, true);
+    return res.data;
+  }
+
+  async setHaptics(intensity: "off" | "light" | "medium" | "strong"): Promise<{
+    version: number;
+    intensity: "off" | "light" | "medium" | "strong";
+    updatedAt: number;
+  }> {
+    const res = await this.request<{
+      data: {
+        version: number;
+        intensity: "off" | "light" | "medium" | "strong";
+        updatedAt: number;
+      };
+    }>("/api/experimental/haptics", { method: "PUT", body: JSON.stringify({ intensity }) }, true);
     return res.data;
   }
 }

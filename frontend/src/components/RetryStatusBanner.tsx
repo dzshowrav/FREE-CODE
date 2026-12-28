@@ -15,13 +15,65 @@ interface RetryStatusBannerProps {
   onSwitchModel: () => void;
 }
 
-function classifyRetryLimit(errorType?: string, errorMessage?: string): string {
+export interface RetryClassification {
+  maxCount: number | null;
+  maxLabel: string;
+  shortLabel: string;
+  policyLabel: string;
+  isEscalatedReason: boolean;
+}
+
+export function classifyRetryInfo(errorType?: string, errorMessage?: string): RetryClassification {
   const hay = `${errorType || ""} ${errorMessage || ""}`.toLowerCase();
-  if (/timeout|timed out|etimedout/.test(hay)) return "Timeout retry (max 3)";
-  if (/enotfound|eai_again|enetunreach|ehostunreach|enetdown/.test(hay)) {
-    return "Network unreachable (auto-reconnect)";
+  if (/timeout|timed out|etimedout/.test(hay)) {
+    return {
+      maxCount: 3,
+      maxLabel: "3",
+      shortLabel: "Timeout",
+      policyLabel: "Timeout retry (max 3)",
+      isEscalatedReason: false,
+    };
   }
-  return "Max 10 retries";
+  if (/enotfound|eai_again|enetunreach|ehostunreach|enetdown|offline/.test(hay)) {
+    return {
+      maxCount: null,
+      maxLabel: "∞",
+      shortLabel: "Offline",
+      policyLabel: "Network unreachable (auto-reconnect)",
+      isEscalatedReason: true,
+    };
+  }
+  if (/rate.?limit|429|quota|free usage/.test(hay)) {
+    return {
+      maxCount: 10,
+      maxLabel: "10",
+      shortLabel: "Rate limit",
+      policyLabel: "Max 10 retries",
+      isEscalatedReason: true,
+    };
+  }
+  if (/overloaded|capacity|503|529|busy|temporarily unavailable/.test(hay)) {
+    return {
+      maxCount: 10,
+      maxLabel: "10",
+      shortLabel: "Overloaded",
+      policyLabel: "Max 10 retries",
+      isEscalatedReason: true,
+    };
+  }
+  return {
+    maxCount: 10,
+    maxLabel: "10",
+    shortLabel: errorType ? errorType.replace(/_/g, " ") : "Retrying",
+    policyLabel: "Max 10 retries",
+    isEscalatedReason: false,
+  };
+}
+
+export function formatRetryLabel(retry: RetryStateInfo): string {
+  const info = classifyRetryInfo(retry.errorType, retry.errorMessage);
+  const retryNum = Math.max(1, retry.attempt - 1);
+  return info.maxCount !== null ? `${retryNum}/${info.maxCount}` : `${retryNum}`;
 }
 
 export const RetryStatusBanner: React.FC<RetryStatusBannerProps> = ({
@@ -38,7 +90,8 @@ export const RetryStatusBanner: React.FC<RetryStatusBannerProps> = ({
   }, [retry.attempt, retry.at]);
 
   const remainSec = Math.max(0, Math.ceil((retry.at - now) / 1000));
-  const policyLabel = classifyRetryLimit(retry.errorType, retry.errorMessage);
+  const { policyLabel } = classifyRetryInfo(retry.errorType, retry.errorMessage);
+  const counterLabel = formatRetryLabel(retry);
   const reason =
     retry.errorMessage ||
     retry.errorType ||
@@ -56,7 +109,7 @@ export const RetryStatusBanner: React.FC<RetryStatusBannerProps> = ({
         </div>
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-[var(--fc-text-primary)]">
-            <span>Retrying request · Attempt {retry.attempt}</span>
+            <span>Retry {counterLabel}</span>
             <span className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[10.5px] font-medium text-[var(--fc-text-secondary)]">
               {policyLabel}
             </span>
@@ -83,7 +136,7 @@ export const RetryStatusBanner: React.FC<RetryStatusBannerProps> = ({
         <button
           type="button"
           onClick={onSwitchModel}
-          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12px] font-semibold hover:bg-[var(--fc-accent-hover)]"
+          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold hover:bg-[var(--fc-accent-hover)]"
         >
           <Repeat className="w-3 h-3" />
           Switch model

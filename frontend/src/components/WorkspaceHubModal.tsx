@@ -2,10 +2,16 @@ import React, { useEffect, useState } from "react";
 import {
   BookOpen,
   Bot,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   FileJson,
+  KeyRound,
+  LogIn,
   Pencil,
   Plug,
   Plus,
@@ -30,7 +36,9 @@ import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { opencodeClient } from "../api/opencodeClient";
 import { MarketplaceView } from "./MarketplaceView";
+import { McpSecretsModal } from "./McpSecretsModal";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
+import { diagnoseMcpUiError } from "../utils/mcpDiagnostics";
 
 export type HubTab = "tools" | "mcp" | "skills" | "plugins" | "agents" | "marketplace";
 
@@ -208,6 +216,64 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   const [agentError, setAgentError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [mcpError, setMcpError] = useState<string | null>(null);
+  const [repairingMcp, setRepairingMcp] = useState<string | null>(null);
+  const [secretsModalServer, setSecretsModalServer] = useState<string | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [mcpBearerToken, setMcpBearerToken] = useState("");
+  const [mcpEnvRows, setMcpEnvRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [revealAddSecret, setRevealAddSecret] = useState(false);
+  const [oauthBusyServer, setOauthBusyServer] = useState<string | null>(null);
+
+  const handleStartOAuth = async (name: string) => {
+    setOauthBusyServer(name);
+    try {
+      const res = await opencodeClient.startMcpOAuth(name);
+      if (res.url) {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+        onToast?.(`Complete sign-in for ${name} in your browser`, "info");
+      } else {
+        onToast?.(`OAuth status for ${name}: ${res.status}`, res.ok ? "info" : "caution");
+      }
+      onRefresh();
+    } catch (err) {
+      onToast?.((err as Error).message || `Could not start OAuth for ${name}`, "danger");
+    } finally {
+      setOauthBusyServer(null);
+    }
+  };
+
+  const handleRepairMcp = async (name?: string) => {
+    setRepairingMcp(name || "__all__");
+    setMcpError(null);
+    try {
+      const res = await opencodeClient.repairMcpServers(name);
+      if (res.failed.length > 0) {
+        onToast?.(
+          `Repaired ${res.repaired.length}; failed: ${res.failed.map((f) => f.name).join(", ")}`,
+          "caution",
+        );
+      } else if (res.repaired.length > 0) {
+        onToast?.(
+          `Switched ${res.repaired.map((r) => r.name).join(", ")} to direct Node launch`,
+          "success",
+        );
+      } else {
+        onToast?.("No broken npx MCP servers needed repair", "info");
+      }
+      onRefresh();
+    } catch (err) {
+      const msg = (err as Error).message || "MCP repair failed";
+      setMcpError(msg);
+      onToast?.(msg, "danger");
+    } finally {
+      setRepairingMcp(null);
+    }
+  };
+
+  const repairableMcpCount = mcpServers.filter((s) => {
+    const err = "error" in s.status ? s.status.error : "";
+    return diagnoseMcpUiError(err).isEnvShebangError;
+  }).length;
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 900 : true,
   );
@@ -243,14 +309,38 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
     setMcpError(null);
     setBusy(true);
     try {
-      if (mcpMode === "local") {
-        const parts = target.split(/\s+/).filter(Boolean);
-        await onAddMcp(cleanName, { type: "local", command: parts });
+      const envEntries = mcpEnvRows
+        .map((r) => [r.key.trim(), r.value.trim()] as const)
+        .filter(([k, v]) => k && v);
+      const envMap = envEntries.length > 0 ? Object.fromEntries(envEntries) : undefined;
+      const bearer = mcpBearerToken.trim();
+      const headersMap =
+        mcpMode === "remote" && bearer
+          ? { Authorization: bearer.toLowerCase().startsWith("bearer ") ? bearer : `Bearer ${bearer}` }
+          : undefined;
+      const hasSecrets = Boolean(envMap || headersMap);
+
+      const cfg: McpServerConfigInput =
+        mcpMode === "local"
+          ? { type: "local", command: target.split(/\s+/).filter(Boolean) }
+          : { type: "remote", url: target };
+
+      if (hasSecrets) {
+        await opencodeClient.addMcpServer(cleanName, cfg, {
+          ...(envMap ? { env: envMap } : {}),
+          ...(headersMap ? { headers: headersMap } : {}),
+        });
+        onRefresh();
+        onToast?.(`Added ${cleanName} with private 0600 credentials`, "success");
       } else {
-        await onAddMcp(cleanName, { type: "remote", url: target });
+        await onAddMcp(cleanName, cfg);
       }
       setMcpName("");
       setMcpTarget("");
+      setMcpBearerToken("");
+      setMcpEnvRows([]);
+      setRevealAddSecret(false);
+      setAuthOpen(false);
     } catch (err) {
       setMcpError((err as Error).message || "Failed to add MCP server");
     } finally {
@@ -535,12 +625,116 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                 Add
               </button>
             </div>
+            {mcpMode === "local" && (
+              <div className="text-[11px] text-[var(--fc-text-muted)]">
+                Tip: <code className="fc-mono">npx -y ...</code> auto-converts to direct <code className="fc-mono">node</code> launch on Android.
+              </div>
+            )}
+            <div className="space-y-2">
+              <button
+                type="button"
+                aria-expanded={authOpen}
+                onClick={() => setAuthOpen((v) => !v)}
+                className="fc-focus-ring inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--fc-accent)]"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Auth / API Key / Env Vars (optional)
+                {authOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              {authOpen && (
+                <div className="space-y-2 p-2.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)]">
+                  {mcpMode === "remote" && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type={revealAddSecret ? "text" : "password"}
+                        autoComplete="off"
+                        value={mcpBearerToken}
+                        onChange={(e) => setMcpBearerToken(e.target.value)}
+                        placeholder="Bearer token / API key (auto-sets Authorization)"
+                        aria-label="MCP Bearer token"
+                        className="fc-focus-ring flex-1 min-h-[38px] px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] fc-mono text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={revealAddSecret ? "Hide token" : "Show token"}
+                        onClick={() => setRevealAddSecret((v) => !v)}
+                        className="fc-tap-target fc-focus-ring p-2 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[var(--fc-text-secondary)]"
+                      >
+                        {revealAddSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    {mcpEnvRows.map((row, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={row.key}
+                          onChange={(e) =>
+                            setMcpEnvRows((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
+                            )
+                          }
+                          placeholder="ENV_KEY"
+                          className="fc-focus-ring w-32 min-h-[36px] px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[11.5px] fc-mono text-[var(--fc-text-primary)]"
+                        />
+                        <input
+                          type={revealAddSecret ? "text" : "password"}
+                          autoComplete="off"
+                          value={row.value}
+                          onChange={(e) =>
+                            setMcpEnvRows((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
+                            )
+                          }
+                          placeholder="Secret value"
+                          className="fc-focus-ring flex-1 min-h-[36px] px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[11.5px] fc-mono text-[var(--fc-text-primary)]"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Remove env row"
+                          onClick={() => setMcpEnvRows((prev) => prev.filter((_, i) => i !== idx))}
+                          className="fc-focus-ring p-1.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setMcpEnvRows((prev) => [...prev, { key: "", value: "" }])}
+                      className="fc-focus-ring inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--fc-text-secondary)] hover:text-[var(--fc-accent)]"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Add Env Var
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             {mcpError && (
               <div className="text-[12px] text-[var(--fc-danger)] bg-[var(--fc-danger-soft)] px-3 py-2 rounded-[var(--fc-radius-sm)]">
                 {mcpError}
               </div>
             )}
           </form>
+
+          {repairableMcpCount >= 2 && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-caution-soft)] border border-[var(--fc-caution)]/35">
+              <span className="text-[12px] text-[var(--fc-text-primary)]">
+                {repairableMcpCount} MCP servers hit Android <code className="fc-mono">/usr/bin/env</code> exit 127.
+              </span>
+              <button
+                type="button"
+                disabled={repairingMcp !== null}
+                onClick={() => void handleRepairMcp()}
+                className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold disabled:opacity-50 shrink-0"
+              >
+                <Wrench className={`w-3.5 h-3.5 ${repairingMcp === "__all__" ? "animate-spin" : ""}`} />
+                Repair All
+              </button>
+            </div>
+          )}
 
           <div className="space-y-2">
             {mcpServers.length === 0 ? (
@@ -553,7 +747,10 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
             ) : (
               mcpServers.map((s) => {
                 const connected = s.status.status === "connected";
-                const failed = s.status.status === "failed" || s.status.status === "needs_auth";
+                const needsAuth = s.status.status === "needs_auth";
+                const failed = s.status.status === "failed";
+                const rawErr = "error" in s.status ? s.status.error : "";
+                const diag = diagnoseMcpUiError(rawErr, s.status.status);
                 return (
                   <div
                     key={s.name}
@@ -568,21 +765,65 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
                           className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10.5px] font-medium ${
                             connected
                               ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                              : failed
-                                ? "bg-[var(--fc-danger-soft)] text-[var(--fc-danger)]"
-                                : "bg-[var(--fc-bg-tool)] text-[var(--fc-text-muted)] border border-[var(--fc-border)]"
+                              : needsAuth
+                                ? "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border border-[var(--fc-caution)]/35"
+                                : failed
+                                  ? "bg-[var(--fc-danger-soft)] text-[var(--fc-danger)]"
+                                  : "bg-[var(--fc-bg-tool)] text-[var(--fc-text-muted)] border border-[var(--fc-border)]"
                           }`}
                         >
                           {s.status.status}
                         </span>
                       </div>
-                      {"error" in s.status && s.status.error && (
+                      {rawErr && (
                         <div className="text-[11.5px] text-[var(--fc-danger)] break-words mt-1">
-                          {s.status.error}
+                          {diag.cleanedError}
+                        </div>
+                      )}
+                      {diag.hint && (
+                        <div className="text-[11px] text-[var(--fc-caution)] break-words mt-1">
+                          {diag.hint}
                         </div>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                      {diag.isNeedsAuth && (
+                        <button
+                          type="button"
+                          disabled={oauthBusyServer === s.name}
+                          onClick={() => void handleStartOAuth(s.name)}
+                          aria-label={`Authenticate ${s.name}`}
+                          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold disabled:opacity-50"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                          <span>Authenticate</span>
+                        </button>
+                      )}
+                      {diag.isEnvShebangError && (
+                        <button
+                          type="button"
+                          disabled={repairingMcp !== null}
+                          onClick={() => void handleRepairMcp(s.name)}
+                          aria-label={`Repair ${s.name}`}
+                          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold disabled:opacity-50"
+                        >
+                          <Wrench className={`w-3.5 h-3.5 ${repairingMcp === s.name ? "animate-spin" : ""}`} />
+                          <span>Repair</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSecretsModalServer(s.name)}
+                        aria-label={`Keys for ${s.name}`}
+                        className={`fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] border text-[12px] ${
+                          diag.isAuthError && !diag.isNeedsAuth
+                            ? "border-[var(--fc-caution)] bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] font-semibold"
+                            : "border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)]"
+                        }`}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Keys</span>
+                      </button>
                       <button
                         type="button"
                         onClick={async () => {
@@ -1192,6 +1433,13 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
           />
         </ErrorBoundary>
       )}
+      <McpSecretsModal
+        open={Boolean(secretsModalServer)}
+        serverName={secretsModalServer}
+        onClose={() => setSecretsModalServer(null)}
+        onSaved={onRefresh}
+        onToast={onToast}
+      />
     </div>
   );
 

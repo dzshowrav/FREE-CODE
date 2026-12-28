@@ -391,6 +391,63 @@ class BootstrapManager(private val context: Context) {
         return bash.exists() && node.exists() && proot.exists() && server.exists() && wasm.exists() && launcher.exists() && runtimeMarker.exists()
     }
 
+    /**
+     * Automatically syncs bundled APK runtime assets (`opencode-server.mjs`, `package.json`,
+     * `photon_rs_bg.wasm`) and lightweight shell/npx/memory helpers whenever the APK is updated,
+     * so users never hit stale backend `404`s (e.g. `ui-guide`, `runtime/mode`, `mcp/repair`)
+     * after installing a newer APK. Manual Re-bootstrap remains available for full clean resets.
+     */
+    fun syncBundledRuntimeIfChanged(): Int {
+        val runtimeDir = File(prefixDir, "lib/freecode-opencode").apply { mkdirs() }
+        var updatedCount = 0
+        val assets = listOf(
+            "runtime/opencode-server.mjs" to File(runtimeDir, "opencode-server.mjs"),
+            "runtime/package.json" to File(runtimeDir, "package.json"),
+            "runtime/photon_rs_bg.wasm" to File(runtimeDir, "photon_rs_bg.wasm")
+        )
+        for ((assetPath, target) in assets) {
+            runCatching {
+                val assetSha = context.assets.open(assetPath).use { sha256Hex(it) }
+                val existingSha = if (target.exists() && target.isFile) {
+                    target.inputStream().use { sha256Hex(it) }
+                } else {
+                    ""
+                }
+                if (assetSha != existingSha) {
+                    val tmp = File(target.parentFile, "${target.name}.tmp")
+                    copyAsset(assetPath, tmp)
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    updatedCount++
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Auto-sync skipped for $assetPath: ${err.message}")
+            }
+        }
+        runCatching { ensureFreecodeShell(prefixDir, homeDir) }
+        runCatching { ensureFreecodeVterm() }
+        runCatching {
+            if (File(prefixDir, "lib/node_modules/npm/bin/npx-cli.js").exists()) {
+                ensureSmartNpxWrapper(prefixDir, homeDir)
+            }
+        }
+        runCatching { ensureZeroTokenMemoryPlugin() }
+        return updatedCount
+    }
+
+    private fun sha256Hex(input: java.io.InputStream): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            md.update(buf, 0, n)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     fun ensureRuntimeEnvironmentGuide(): File {
         ensurePreinstalledSkills()
         ensureZeroTokenMemoryPlugin()
@@ -921,7 +978,11 @@ class BootstrapManager(private val context: Context) {
         val npxBin = File(prefixDir, "bin/npx")
         val npmCli = File(prefixDir, "lib/node_modules/npm/bin/npm-cli.js")
         val npxCli = File(prefixDir, "lib/node_modules/npm/bin/npx-cli.js")
-        if (npmBin.exists() && npxBin.exists() && npmCli.exists()) return
+        if (npmBin.exists() && npxBin.exists() && npmCli.exists()) {
+            // Always refresh smart npx + freecode-npx-shell wrappers on existing installs (next13.md Phase 3)
+            ensureSmartNpxWrapper(prefixDir, homeDir)
+            return
+        }
 
         runCatching {
             if (!npmCli.exists()) {
@@ -956,8 +1017,7 @@ class BootstrapManager(private val context: Context) {
                 npmBin.writeText("#!${nodeAbs}\nrequire('../lib/node_modules/npm/bin/npm-cli.js');\n")
                 Os.chmod(npmBin.absolutePath, 493)
                 if (npxCli.exists()) {
-                    npxBin.writeText("#!${nodeAbs}\nrequire('../lib/node_modules/npm/bin/npx-cli.js');\n")
-                    Os.chmod(npxBin.absolutePath, 493)
+                    ensureSmartNpxWrapper(prefixDir, homeDir)
                 }
             }
         }.onFailure { err ->
@@ -2995,15 +3055,163 @@ class BootstrapManager(private val context: Context) {
         }
 
         /**
+         * next13.md Phase 3: Rewrites `#!/usr/bin/env <cmd>` and hardcoded Termux shebangs inside
+         * a single directory. Safely skips ELF binaries and files over 512 KB.
+         */
+        fun fixEnvShebangsInDir(dir: File, prefixDir: File): Int {
+            if (!dir.exists() || !dir.isDirectory) return 0
+            val binDir = File(prefixDir, "bin")
+            val termuxBinPrefix = "#!/data/data/com.termux/files/usr/bin/"
+            val localBinPrefix = "#!${binDir.absolutePath}/"
+            var patched = 0
+
+            val children = dir.listFiles() ?: return 0
+            for (file in children) {
+                runCatching {
+                    val resolved = file.canonicalFile
+                    if (!resolved.exists() || !resolved.isFile || resolved.length() > 512_000L) return@runCatching
+                    // Fast binary/ELF guard: only inspect files whose first 2 bytes are "#!"
+                    val header = ByteArray(2)
+                    val readCount = resolved.inputStream().use { it.read(header) }
+                    if (readCount < 2 || header[0] != '#'.code.toByte() || header[1] != '!'.code.toByte()) {
+                        return@runCatching
+                    }
+                    val text = resolved.readText(Charsets.UTF_8)
+                    val newlineIdx = text.indexOf('\n')
+                    val firstLine = if (newlineIdx == -1) text else text.substring(0, newlineIdx)
+                    val rest = if (newlineIdx == -1) "" else text.substring(newlineIdx)
+                    val newFirstLine = when {
+                        firstLine.startsWith(termuxBinPrefix) ->
+                            localBinPrefix + firstLine.removePrefix(termuxBinPrefix)
+                        firstLine.startsWith("#!/usr/bin/env ") -> {
+                            val cmd = firstLine.removePrefix("#!/usr/bin/env ").trim()
+                            if (cmd == "node" || cmd.startsWith("node ")) {
+                                "#!${binDir.absolutePath}/node"
+                            } else {
+                                "#!${binDir.absolutePath}/env $cmd"
+                            }
+                        }
+                        else -> firstLine
+                    }
+                    if (newFirstLine != firstLine) {
+                        resolved.writeText(newFirstLine + rest, Charsets.UTF_8)
+                        resolved.setExecutable(true, false)
+                        runCatching { Os.chmod(resolved.absolutePath, 493) }
+                        patched++
+                    }
+                }
+            }
+            return patched
+        }
+
+        /**
+         * next13.md Phase 3: Provisions smart `$PREFIX/bin/npx` and `$PREFIX/bin/freecode-npx-shell`
+         * so even brand-new `npx -y <pkg>` commands downloaded on the fly never fail with
+         * `exit code 127` / `/usr/bin/env: bad interpreter` when `LD_PRELOAD` is stripped.
+         */
+        fun ensureSmartNpxWrapper(prefixDir: File, homeDir: File): File {
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val shBin = File(binDir, "sh").let { if (it.exists()) it.absolutePath else "/system/bin/sh" }
+            val nodeBin = File(binDir, "node").absolutePath
+            val npxCli = File(prefixDir, "lib/node_modules/npm/bin/npx-cli.js").absolutePath
+            val npxShell = File(binDir, "freecode-npx-shell")
+            val npxBin = File(binDir, "npx")
+
+            npxShell.writeText(
+                """
+                |#!$shBin
+                |# FREE-CODE npx script-shell wrapper (next13.md Phase 3)
+                |# Fixes #!/usr/bin/env node on freshly downloaded npx binaries without LD_PRELOAD.
+                |PREFIX_BIN="${binDir.absolutePath}"
+                |NODE_BIN="$nodeBin"
+                |if [ "$1" = "-c" ] && [ -n "$2" ]; then
+                |  CMD_STR="$2"
+                |  # Rewrite first word's broken #!/usr/bin/env node if it resolves to an executable script in PATH
+                |  FIRST_TOK="${'$'}(printf '%s' "${'$'}CMD_STR" | sed -n "s/^[[:space:]]*'\([^']*\)'.*/\1/p; t; s/^[[:space:]]*\([^[:space:]]*\).*/\1/p")"
+                |  if [ -n "${'$'}FIRST_TOK" ]; then
+                |    TARGET="${'$'}(command -v "${'$'}FIRST_TOK" 2>/dev/null || true)"
+                |    if [ -n "${'$'}TARGET" ] && [ -f "${'$'}TARGET" ]; then
+                |      SHEBANG="${'$'}(head -n 1 "${'$'}TARGET" 2>/dev/null || true)"
+                |      case "${'$'}SHEBANG" in
+                |        '#!/usr/bin/env node'*|'#!/usr/bin/env -S node'*)
+                |          REST="${'$'}(printf '%s' "${'$'}CMD_STR" | sed "s/^[[:space:]]*'[^']*'[[:space:]]*//; t; s/^[[:space:]]*[^[:space:]]*[[:space:]]*//")"
+                |          exec "${'$'}SH_NOP" -c "exec \"$NODE_BIN\" \"$TARGET\" ${'$'}REST"
+                |          ;;
+                |      esac
+                |    fi
+                |  fi
+                |fi
+                |exec "$shBin" "$@"
+                """.trimMargin().replace("exec \"${'$'}SH_NOP\"", "exec \"$shBin\"") + "\n"
+            )
+            runCatching { npxShell.setExecutable(true, false) }
+            runCatching { Os.chmod(npxShell.absolutePath, 493) }
+
+            npxBin.writeText(
+                """
+                |#!$nodeBin
+                |// FREE-CODE smart npx wrapper (next13.md Phase 3)
+                |const fs = require('fs');
+                |const path = require('path');
+                |const PREFIX = ${"\""}${prefixDir.absolutePath}${"\""};
+                |const HOME = process.env.HOME || ${"\""}${homeDir.absolutePath}${"\""};
+                |const NODE_BIN = path.join(PREFIX, 'bin', 'node');
+                |const ENV_BIN = path.join(PREFIX, 'bin', 'env');
+                |const fixDir = (dir) => {
+                |  try {
+                |    if (!fs.existsSync(dir)) return;
+                |    for (const name of fs.readdirSync(dir)) {
+                |      try {
+                |        const full = fs.realpathSync(path.join(dir, name));
+                |        const st = fs.statSync(full);
+                |        if (!st.isFile() || st.size > 512000) continue;
+                |        const buf = Buffer.alloc(2);
+                |        const fd = fs.openSync(full, 'r');
+                |        const n = fs.readSync(fd, buf, 0, 2, 0);
+                |        fs.closeSync(fd);
+                |        if (n < 2 || buf[0] !== 35 || buf[1] !== 33) continue;
+                |        const txt = fs.readFileSync(full, 'utf8');
+                |        const nl = txt.indexOf('\n');
+                |        const first = nl === -1 ? txt : txt.slice(0, nl);
+                |        if (!first.startsWith('#!/usr/bin/env ')) continue;
+                |        const cmd = first.slice('#!/usr/bin/env '.length).trim();
+                |        const next = (cmd === 'node' || cmd.startsWith('node ')) ? ('#!' + NODE_BIN) : ('#!' + ENV_BIN + ' ' + cmd);
+                |        fs.writeFileSync(full, next + (nl === -1 ? '' : txt.slice(nl)));
+                |        fs.chmodSync(full, 0o755);
+                |      } catch {}
+                |    }
+                |  } catch {}
+                |};
+                |fixDir(path.join(PREFIX, 'bin'));
+                |fixDir(path.join(PREFIX, 'lib', 'node_modules', '.bin'));
+                |const npxCache = path.join(HOME, '.npm', '_npx');
+                |try {
+                |  if (fs.existsSync(npxCache)) {
+                |    for (const sub of fs.readdirSync(npxCache)) {
+                |      fixDir(path.join(npxCache, sub, 'node_modules', '.bin'));
+                |    }
+                |  }
+                |} catch {}
+                |delete process.env.LD_PRELOAD;
+                |if (!process.env.npm_config_loglevel) process.env.npm_config_loglevel = 'error';
+                |if (!process.env.npm_config_script_shell && fs.existsSync(${"\""}${npxShell.absolutePath}${"\""})) {
+                |  process.env.npm_config_script_shell = ${"\""}${npxShell.absolutePath}${"\""};
+                |}
+                |require(${"\""}$npxCli${"\""});
+                """.trimMargin() + "\n"
+            )
+            runCatching { npxBin.setExecutable(true, false) }
+            runCatching { Os.chmod(npxBin.absolutePath, 493) }
+            return npxBin
+        }
+
+        /**
          * Rewrites hardcoded `/data/data/com.termux/files/usr/...` or `/usr/bin/env <cmd>` shebangs inside
          * `$PREFIX/bin` and `$PREFIX/lib/node_modules` so `npm`, `npx`, and globally installed Node/Python
          * MCP servers execute cleanly under `dev.freecode.app` without failing ENOENT on `/usr/bin/env`.
          */
         fun patchShebangsInPrefix(prefixDir: File) {
             val binDir = File(prefixDir, "bin")
-            val dirs = listOf(binDir, File(prefixDir, "lib/node_modules/.bin"))
-            val termuxBinPrefix = "#!/data/data/com.termux/files/usr/bin/"
-            val localBinPrefix = "#!${binDir.absolutePath}/"
 
             // Ensure `$PREFIX/bin/env` exists if scripts invoke `$PREFIX/bin/env node`
             val envBin = File(binDir, "env")
@@ -3014,41 +3222,9 @@ class BootstrapManager(private val context: Context) {
                 }
             }
 
-            // Rewrite npm/npx symlinks if they point with broken /usr/bin/env
-            val candidateFiles = ArrayList<File>()
-            dirs.forEach { d ->
-                d.listFiles()?.forEach { f -> candidateFiles.add(f) }
-            }
-            listOf(
-                File(prefixDir, "lib/node_modules/npm/bin/npm-cli.js"),
-                File(prefixDir, "lib/node_modules/npm/bin/npx-cli.js")
-            ).forEach { if (it.exists()) candidateFiles.add(it) }
-
-            for (file in candidateFiles) {
-                runCatching {
-                    val resolved = file.canonicalFile
-                    if (!resolved.exists() || !resolved.isFile || resolved.length() > 512_000L) return@runCatching
-                    val text = resolved.readText()
-                    if (!text.startsWith("#!")) return@runCatching
-                    val newlineIdx = text.indexOf('\n')
-                    val firstLine = if (newlineIdx == -1) text else text.substring(0, newlineIdx)
-                    val rest = if (newlineIdx == -1) "" else text.substring(newlineIdx)
-                    val newFirstLine = when {
-                        firstLine.startsWith(termuxBinPrefix) ->
-                            localBinPrefix + firstLine.removePrefix(termuxBinPrefix)
-                        firstLine.startsWith("#!/usr/bin/env ") -> {
-                            val cmd = firstLine.removePrefix("#!/usr/bin/env ").trim()
-                            if (cmd.startsWith("node")) "#!${binDir.absolutePath}/node"
-                            else "#!${binDir.absolutePath}/env $cmd"
-                        }
-                        else -> firstLine
-                    }
-                    if (newFirstLine != firstLine) {
-                        resolved.writeText(newFirstLine + rest)
-                        Os.chmod(resolved.absolutePath, 493)
-                    }
-                }
-            }
+            fixEnvShebangsInDir(binDir, prefixDir)
+            fixEnvShebangsInDir(File(prefixDir, "lib/node_modules/.bin"), prefixDir)
+            fixEnvShebangsInDir(File(prefixDir, "lib/node_modules/npm/bin"), prefixDir)
         }
     }
 }

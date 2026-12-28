@@ -5,6 +5,10 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LogIn,
   Plug,
   RefreshCw,
   Search,
@@ -12,10 +16,12 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import type { McpServerInfo } from "../types/opencode";
 import { Modal } from "./ui/Modal";
+import { diagnoseMcpUiError } from "../utils/mcpDiagnostics";
 
 interface MarketplaceItem {
   id: string;
@@ -173,9 +179,20 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     return directories.filter((d) => (nativeOnly ? d.compatibility === "native" : true));
   }, [directories, nativeOnly]);
 
+  const [reviewSecretInputs, setReviewSecretInputs] = useState<Record<string, string>>({});
+  const [reviewSecretReveal, setReviewSecretReveal] = useState<Record<string, boolean>>({});
+
+  const closeSecurityReview = () => {
+    setReviewItem(null);
+    setReviewSecretInputs({});
+    setReviewSecretReveal({});
+  };
+
   const openSecurityReview = async (item: MarketplaceItem) => {
     setReviewItem(item);
     setReviewLoading(true);
+    setReviewSecretInputs({});
+    setReviewSecretReveal({});
     setReviewWarning(
       "Third-party tools can execute commands or access network resources. Review source, script, and required API keys before installing.",
     );
@@ -197,23 +214,77 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     if (!reviewItem) return;
     setInstalling(true);
     try {
+      const envEntries = Object.entries(reviewSecretInputs)
+        .map(([k, v]) => [k, v.trim()] as const)
+        .filter(([, v]) => v.length > 0);
+      const secretsPayload =
+        reviewItem.kind === "mcp" && envEntries.length > 0
+          ? { env: Object.fromEntries(envEntries) }
+          : undefined;
       const res = await opencodeClient.installMarketplaceItem({
         id: reviewItem.id,
         kind: reviewItem.kind,
         url: reviewItem.url,
         installCommand: reviewItem.installCommand,
         mcpConfig: reviewItem.mcpConfig,
+        ...(secretsPayload ? { secrets: secretsPayload } : {}),
       });
       onToast(
         res.note || `Installed ${reviewItem.name}`,
         "success",
       );
-      setReviewItem(null);
+      closeSecurityReview();
       await onRefreshHub();
     } catch (err) {
       onToast(`Install failed: ${(err as Error).message}`, "danger");
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const [repairingName, setRepairingName] = useState<string | null>(null);
+  const [oauthBusyName, setOauthBusyName] = useState<string | null>(null);
+
+  const handleAuthenticateMcp = async (name: string) => {
+    setOauthBusyName(name);
+    try {
+      const res = await opencodeClient.startMcpOAuth(name);
+      if (res.url) {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+        onToast(`Complete sign-in for ${name} in your browser`, "info");
+      } else {
+        onToast(`OAuth status for ${name}: ${res.status}`, res.ok ? "info" : "caution");
+      }
+      await onRefreshHub();
+    } catch (err) {
+      onToast((err as Error).message || `Could not start OAuth for ${name}`, "danger");
+    } finally {
+      setOauthBusyName(null);
+    }
+  };
+
+  const handleRepairMcp = async (name?: string) => {
+    setRepairingName(name || "__all__");
+    try {
+      const res = await opencodeClient.repairMcpServers(name);
+      if (res.failed.length > 0) {
+        onToast(
+          `Repaired ${res.repaired.length}; failed: ${res.failed.map((f) => f.name).join(", ")}`,
+          "caution",
+        );
+      } else if (res.repaired.length > 0) {
+        onToast(
+          `Switched ${res.repaired.map((r) => r.name).join(", ")} to direct Node launch`,
+          "success",
+        );
+      } else {
+        onToast("No broken npx MCP servers needed repair", "info");
+      }
+      await onRefreshHub();
+    } catch (err) {
+      onToast((err as Error).message || "MCP repair failed", "danger");
+    } finally {
+      setRepairingName(null);
     }
   };
 
@@ -298,14 +369,34 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       </div>
 
       {/* Needs attention */}
-      {needsAttention.length > 0 && (kind === "all" || kind === "mcp") && (
+      {needsAttention.length > 0 && (kind === "all" || kind === "mcp") && (() => {
+        const repairableCount = needsAttention.filter(
+          (srv) => diagnoseMcpUiError(readMcpStatus(srv).error).isEnvShebangError,
+        ).length;
+        return (
         <section className="space-y-2">
-          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--fc-caution)] flex items-center gap-1.5">
-            <AlertTriangle className="w-3.5 h-3.5" />
-            Needs attention ({needsAttention.length})
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--fc-caution)] flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              Needs attention ({needsAttention.length})
+            </h3>
+            {repairableCount >= 2 && (
+              <button
+                type="button"
+                disabled={repairingName !== null}
+                onClick={() => void handleRepairMcp()}
+                className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11px] font-semibold disabled:opacity-50"
+              >
+                <Wrench className={`w-3 h-3 ${repairingName === "__all__" ? "animate-spin" : ""}`} />
+                Repair All
+              </button>
+            )}
+          </div>
           <div className="space-y-2">
-            {needsAttention.map((srv) => (
+            {needsAttention.map((srv) => {
+              const st = readMcpStatus(srv);
+              const diag = diagnoseMcpUiError(st.error, st.status);
+              return (
               <div
                 key={srv.name}
                 className="flex items-center justify-between gap-2 p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-caution-soft)] border border-[var(--fc-caution)]/35"
@@ -315,24 +406,52 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                     {srv.name}
                   </div>
                   <div className="text-[11.5px] text-[var(--fc-text-secondary)] break-words">
-                    {(() => {
-                      const st = readMcpStatus(srv);
-                      return st.error || st.status;
-                    })()}
+                    {diag.cleanedError || st.status}
                   </div>
+                  {diag.hint && (
+                    <div className="text-[11px] text-[var(--fc-caution)] break-words mt-1">
+                      {diag.hint}
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleRemoveMcp(srv.name)}
-                  className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[11.5px] font-medium text-[var(--fc-danger)]"
-                >
-                  Remove
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {diag.isNeedsAuth && (
+                    <button
+                      type="button"
+                      disabled={oauthBusyName === srv.name}
+                      onClick={() => void handleAuthenticateMcp(srv.name)}
+                      className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-50"
+                    >
+                      <LogIn className="w-3 h-3" />
+                      Authenticate
+                    </button>
+                  )}
+                  {diag.isEnvShebangError && (
+                    <button
+                      type="button"
+                      disabled={repairingName !== null}
+                      onClick={() => void handleRepairMcp(srv.name)}
+                      className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-50"
+                    >
+                      <Wrench className={`w-3 h-3 ${repairingName === srv.name ? "animate-spin" : ""}`} />
+                      Repair
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveMcp(srv.name)}
+                    className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[11.5px] font-medium text-[var(--fc-danger)]"
+                  >
+                    Remove
+                  </button>
+                </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
-      )}
+        );
+      })()}
 
       {/* Active */}
       {activeMcps.length > 0 && (kind === "all" || kind === "mcp") && (
@@ -427,7 +546,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void openSecurityReview(item)}
-                        className="fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
+                        className="fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
                       >
                         <Download className="w-3 h-3" />
                         Review &amp; Install
@@ -488,7 +607,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       {/* Mandatory Security Review Modal before third-party install */}
       <Modal
         open={Boolean(reviewItem)}
-        onClose={() => setReviewItem(null)}
+        onClose={closeSecurityReview}
         title="Security Review Before Install"
         subtitle={reviewItem?.name}
       >
@@ -516,17 +635,54 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             )}
 
             {reviewEnvHints.length > 0 && (
-              <div className="space-y-1 text-[12px]">
-                <div className="font-semibold text-[var(--fc-text-secondary)]">Detected Env / API Keys</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {reviewEnvHints.map((env) => (
-                    <span
-                      key={env}
-                      className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[10.5px] fc-mono text-[var(--fc-text-primary)]"
-                    >
-                      {env}
-                    </span>
-                  ))}
+              <div className="space-y-2 text-[12px] p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-[var(--fc-text-primary)] inline-flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
+                    API Keys / Env Vars (optional now)
+                  </div>
+                  <span className="text-[10px] text-[var(--fc-text-muted)]">Stored 0600</span>
+                </div>
+                <div className="space-y-2">
+                  {reviewEnvHints.map((envName) => {
+                    const shown = Boolean(reviewSecretReveal[envName]);
+                    return (
+                      <div key={envName} className="space-y-1">
+                        <label
+                          htmlFor={`review-secret-${envName}`}
+                          className="block text-[10.5px] fc-mono font-medium text-[var(--fc-text-secondary)]"
+                        >
+                          {envName}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            id={`review-secret-${envName}`}
+                            type={shown ? "text" : "password"}
+                            autoComplete="off"
+                            value={reviewSecretInputs[envName] || ""}
+                            onChange={(e) =>
+                              setReviewSecretInputs((prev) => ({ ...prev, [envName]: e.target.value }))
+                            }
+                            placeholder={`Enter ${envName} (masked after save)`}
+                            className="fc-focus-ring flex-1 min-h-[40px] px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[12px] fc-mono text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
+                          />
+                          <button
+                            type="button"
+                            aria-label={shown ? `Hide ${envName}` : `Show ${envName}`}
+                            onClick={() =>
+                              setReviewSecretReveal((prev) => ({ ...prev, [envName]: !prev[envName] }))
+                            }
+                            className="fc-tap-target fc-focus-ring p-2 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)]"
+                          >
+                            {shown ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="text-[10.5px] text-[var(--fc-text-muted)]">
+                  Stored privately on device (mode 0600). Masked after saving; leave blank to configure later via Keys.
                 </div>
               </div>
             )}
@@ -545,7 +701,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setReviewItem(null)}
+                onClick={closeSecurityReview}
                 className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[13px] font-medium text-[var(--fc-text-primary)]"
               >
                 Cancel
@@ -554,7 +710,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                 type="button"
                 disabled={installing}
                 onClick={() => void confirmInstall()}
-                className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
+                className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
               >
                 {installing ? "Installing..." : "Install & Trust"}
               </button>

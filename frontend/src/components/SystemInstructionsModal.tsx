@@ -147,8 +147,13 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
       const res = await opencodeClient.getUiGuide(topic);
       setGuideText(res.markdown || "");
       setGuideTokens(res.estTokens || 0);
-    } catch {
-      setGuideText("Could not load UI guide (server offline).");
+    } catch (err) {
+      const msg = (err as Error)?.message?.trim();
+      setGuideText(
+        msg
+          ? `Could not load UI guide (${msg}). If you just updated the app, restart engine or tap Re-bootstrap in Settings.`
+          : "Could not load UI guide (server offline).",
+      );
       setGuideTokens(0);
     } finally {
       setGuideLoading(false);
@@ -257,7 +262,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
               type="button"
               disabled={effSaving}
               onClick={() => void handleSaveEfficiency()}
-              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold disabled:opacity-60"
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12.5px] font-semibold disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
               {effSaving ? "Saving..." : "Save AGENTS.md"}
@@ -394,7 +399,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
               type="button"
               disabled={effSaving}
               onClick={() => void handleSaveEfficiency()}
-              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold disabled:opacity-60"
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12.5px] font-semibold disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
               {effSaving ? "Saving..." : "Apply & Sync"}

@@ -126,7 +126,7 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
           <button
             type="button"
             onClick={openSecurityReview}
-            className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
+            className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
             Review & Install
@@ -202,7 +202,7 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
               type="button"
               disabled={installing}
               onClick={() => void confirmInstall()}
-              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
+              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
             >
               {installing ? "Installing..." : "Install & Trust"}
             </button>

@@ -122,7 +122,7 @@ export const LiveThinkingCard: React.FC<LiveThinkingCardProps> = ({
       </button>
 
       {hasReasoning && expanded && (
-        <div className="border-t border-[var(--fc-border-subtle)] bg-[var(--fc-bg-tool)]/60 px-3.5 py-2.5 text-[13px] text-[var(--fc-text-secondary)] fc-selectable">
+        <div className="border-t border-[var(--fc-border-subtle)] bg-[var(--fc-bg-tool)]/60 px-3.5 py-2.5 text-[13px] text-[var(--fc-text-secondary)] max-h-[42dvh] overflow-y-auto fc-scroll fc-selectable">
           <MarkdownRenderer
             text={reasoningText!}
             onOpenCodeAsArtifact={onOpenCodeAsArtifact}

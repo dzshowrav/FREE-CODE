@@ -44,7 +44,8 @@ class FreeCodeBridge(
     private val onInstallCppToolchain: () -> Unit = {},
     private val onEmitWebEvent: (String, JSONObject) -> Unit = { _, _ -> },
     private val onOpenWorkspaceFolderPicker: () -> Unit = onOpenFolderPicker,
-    private val onWorkspaceChanged: (File) -> Unit = {}
+    private val onWorkspaceChanged: (File) -> Unit = {},
+    private val onTriggerHaptic: (String) -> Unit = {}
 ) {
 
     @Volatile
@@ -906,6 +907,13 @@ class FreeCodeBridge(
         } catch (_: Throwable) {
             false
         }
+    }
+
+    @JavascriptInterface
+    fun triggerHaptic(kind: String) {
+        val clean = kind.trim().lowercase()
+        if (clean.isEmpty()) return
+        onTriggerHaptic(clean)
     }
 
     companion object {

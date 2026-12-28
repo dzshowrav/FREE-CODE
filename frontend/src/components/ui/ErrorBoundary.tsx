@@ -78,7 +78,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleReset}
-              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[12.5px] font-semibold"
+              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12.5px] font-semibold"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Try again

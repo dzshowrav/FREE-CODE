@@ -1,4 +1,5 @@
 import React from "react";
+import { triggerHaptic } from "../../utils/haptics";
 
 interface CustomSwitchProps {
   checked: boolean;
@@ -22,7 +23,10 @@ export const CustomSwitch: React.FC<CustomSwitchProps> = ({
       aria-checked={checked}
       aria-label={label}
       disabled={disabled}
-      onClick={() => onChange(!checked)}
+      onClick={() => {
+        triggerHaptic("tick");
+        onChange(!checked);
+      }}
       className="fc-tap-target fc-focus-ring w-full flex items-center justify-between gap-4 px-3.5 py-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] hover:bg-[var(--fc-bg-elevated)] transition-colors text-left disabled:opacity-50"
     >
       <div className="min-w-0">

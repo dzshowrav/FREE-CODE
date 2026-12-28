@@ -576,7 +576,7 @@ export const GenerativeUIBlock: React.FC<GenerativeUIBlockProps> = ({ code, onSu
             key={key}
             type="button"
             onClick={() => handleSubmitAction(strProp(props, "action", label))}
-            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] transition-colors"
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] transition-colors"
           >
             <span>{label}</span>
             <ArrowRight className="w-3.5 h-3.5" />

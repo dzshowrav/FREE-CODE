@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { triggerHaptic } from "../../utils/haptics";
 import {
   Check,
   ChevronDown,
@@ -8,9 +9,58 @@ import {
   ShieldAlert,
   ShieldCheck,
   Shield,
-  LoaderCircle,
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
+
+const GoogleShellIcon: React.FC<{ busy: boolean }> = ({ busy }) => {
+  const gradId = useId();
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="15"
+      height="15"
+      fill="none"
+      aria-hidden="true"
+      className={busy ? "fc-google-shell-busy" : ""}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#4285F4" />
+          <stop offset="35%" stopColor="#EA4335" />
+          <stop offset="70%" stopColor="#FBBC05" />
+          <stop offset="100%" stopColor="#34A853" />
+          {busy && (
+            <animateTransform
+              attributeName="gradientTransform"
+              type="rotate"
+              from="0 0.5 0.5"
+              to="360 0.5 0.5"
+              dur="2.2s"
+              repeatCount="indefinite"
+            />
+          )}
+        </linearGradient>
+      </defs>
+      <path
+        d="M5 7l6 5-6 5"
+        stroke={`url(#${gradId})`}
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <line
+        x1="12.5"
+        y1="17"
+        x2="19.5"
+        y2="17"
+        stroke={`url(#${gradId})`}
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        className="fc-google-shell-cursor"
+      />
+    </svg>
+  );
+};
 
 export type ComposerPermissionMode = "full" | "ask" | "readonly";
 
@@ -36,19 +86,19 @@ const PERM_META: Record<
 > = {
   full: {
     label: "Full",
-    sub: "Auto-approve commands",
+    sub: "Auto-approve all tools",
     cls: "text-[#C9853B] border-[#C9853B]/35 bg-[#FBF4EC]",
     Icon: ShieldAlert,
   },
   ask: {
     label: "Ask",
-    sub: "Confirm risky actions",
+    sub: "Confirm shell, edits & tools",
     cls: "text-[#2563EB] border-[#2563EB]/25 bg-[#EFF6FF]",
     Icon: ShieldCheck,
   },
   readonly: {
     label: "Read Only",
-    sub: "Inspect only (blocks !cmd)",
+    sub: "Inspect only (blocks edits & shell)",
     cls: "text-[var(--fc-text-secondary)] border-[var(--fc-border)] bg-[var(--fc-bg-surface)]",
     Icon: Shield,
   },
@@ -116,6 +166,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
                 role="option"
                 aria-selected={selected}
                 onClick={() => {
+                  triggerHaptic("tick");
                   onChangePermissionMode(mode);
                   setOpenMenu(null);
                 }}
@@ -203,7 +254,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
                 <button
                   type="submit"
                   aria-label="Create branch"
-                  className="fc-focus-ring inline-flex items-center justify-center w-7 h-7 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] shrink-0"
+                  className="fc-focus-ring inline-flex items-center justify-center w-7 h-7 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
@@ -260,10 +311,10 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           onClick={onClickRadial}
           aria-label={isBusy ? "View active running tasks" : "Open terminal"}
           className={`fc-focus-ring w-[26px] h-[26px] rounded-full border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] inline-flex items-center justify-center shrink-0 shadow-[var(--fc-shadow-sm)] ${
-            isBusy ? "text-[var(--fc-accent)]" : "text-[var(--fc-text-muted)]"
+            isBusy ? "fc-google-shell-btn-busy border-transparent" : ""
           }`}
         >
-          <LoaderCircle className={`w-3.5 h-3.5 ${isBusy ? "animate-spin" : ""}`} />
+          <GoogleShellIcon busy={isBusy} />
         </button>
       </div>
 
@@ -296,7 +347,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
                 if (pendingSwitch) onCheckoutBranch(pendingSwitch.branch, pendingSwitch.create);
                 setPendingSwitch(null);
               }}
-              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-inverse)] text-[13px] font-semibold"
+              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold"
             >
               Switch anyway
             </button>

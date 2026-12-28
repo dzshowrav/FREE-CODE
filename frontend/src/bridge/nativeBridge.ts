@@ -36,6 +36,7 @@ interface NativeInterface {
   copyIntoWorkspace?(sourcePath: string): string;
   saveGlobalInstructions?(content: string): string;
   setSystemBarTheme?(theme: string): void;
+  triggerHaptic?(kind: string): void;
   installCppToolchain?(): void;
   shareLocalFile?(path: string, mime: string): boolean;
   openLocalFile?(path: string, mime: string): boolean;
@@ -420,6 +421,10 @@ export const nativeBridge = {
 
   setSystemBarTheme(theme: "dark" | "light"): void {
     getNative()?.setSystemBarTheme?.(theme);
+  },
+
+  triggerHaptic(kind: string): void {
+    getNative()?.triggerHaptic?.(kind);
   },
 
   getRuntimeDiagnostics(): Record<string, unknown> | null {
