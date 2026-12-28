@@ -107,27 +107,41 @@ One swipe-safe **`GitHub`** panel with **6 tabs** and live bidirectional sync (`
 
 ## Architecture
 
-```mermaid
-flowchart TD
-  UI["React 19 + Tailwind v4 SPA\n(Double-Layer Sidebar · GitHubPanel)"]
-  BR["FreeCodeBridge + ApiKeyVault\n(Keystore · Haptics · AppUpdate)"]
-  SVC["OpencodeAgentService\n(Foreground Service · :4096)"]
-  GW["freecode-extensions.ts\n(Loopback HTTP + SSE Gateway)"]
-  AUTH["freecode-github-auth.ts\n(0600 Vault · Device Flow · gh Sync)"]
-  GIT["freecode-git.ts\n(Safe execFile Git Engine)"]
-  GH["freecode-github.ts\n(REST 2022-11-28 · ETag 304)"]
-  MCP["freecode-core MCP\n(27 AI Tools · Memory · tool_search)"]
-  CRED["freecode-git-cred\n(Loopback Git Helper)"]
-
-  UI <--> BR
-  UI <-->|"HTTP + SSE"| GW
-  SVC --> GW
-  GW --> AUTH
-  GW --> GIT
-  GW --> GH
-  GW --> MCP
-  AUTH --> CRED
-  CRED <-->|"127.0.0.1"| GW
+```text
++-------------------------------+
+|  React 19 + Tailwind v4 SPA   |
+|  ActivityRail · GitHubPanel   |
++---------------+---------------+
+                |
+    +-----------+-----------+
+    |                       |
+    v                       v
++---------------+   +---------------+
+| FreeCodeBridge|   | HTTP + SSE    |
+| ApiKeyVault   |   | Gateway :4096 |
+| (Keystore)    |   | (Loopback)    |
++---------------+   +-------+-------+
+                            |
+        +-------------------+
+        |  freecode-extensions.ts
+        |
+        +-- github-auth.ts
+        |   0600 Vault · Device Flow
+        |   gh hosts.yml Watcher
+        |          |
+        |          v
+        |   freecode-git-cred
+        |   (Loopback Git Helper)
+        |
+        +-- freecode-git.ts
+        |   Safe execFile('git')
+        |
+        +-- freecode-github.ts
+        |   REST 2022-11-28 · ETag 304
+        |
+        +-- freecode-core MCP
+            27 AI Tools · Memory
+            tool_search · ui_guide
 ```
 
 ---
