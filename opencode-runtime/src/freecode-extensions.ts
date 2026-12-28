@@ -3239,16 +3239,26 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
     }
 
     // Transparent zero-buffering proxy for all HTTP & SSE requests to internal server
+    const upstreamHeaders: http.OutgoingHttpHeaders = {
+      ...req.headers,
+      host: `${opts.hostname}:${opts.internalPort}`,
+    }
+    // Strip Accept-Encoding on SSE streams so upstream sends uncompressed UTF-8.
+    // Otherwise emitCustomSseEvent() writes raw plaintext `data:` frames into a gzip
+    // stream, crashing Chromium WebView with ERR_CONTENT_DECODING_FAILED in a 1.5s loop!
+    const isSseRequest =
+      urlPath === "/api/event" ||
+      String(req.headers.accept || "").toLowerCase().includes("text/event-stream")
+    if (isSseRequest) {
+      delete upstreamHeaders["accept-encoding"]
+    }
     const upstream = http.request(
       {
         hostname: opts.hostname,
         port: opts.internalPort,
         path: rawUrl,
         method,
-        headers: {
-          ...req.headers,
-          host: `${opts.hostname}:${opts.internalPort}`,
-        },
+        headers: upstreamHeaders,
       },
       (upRes) => {
         const ct = String(upRes.headers["content-type"] || "")
@@ -3258,14 +3268,18 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           res.setTimeout(0)
           req.socket?.setKeepAlive?.(true, 15_000)
           res.socket?.setKeepAlive?.(true, 15_000)
-          res.writeHead(upRes.statusCode || 200, {
+          const sseHeaders: http.OutgoingHttpHeaders = {
             ...upRes.headers,
             "cache-control": "no-cache, no-transform",
             "x-accel-buffering": "no",
             connection: "keep-alive",
-          })
+          }
+          delete sseHeaders["content-length"]
+          res.writeHead(upRes.statusCode || 200, sseHeaders)
           res.flushHeaders?.()
-          activeSseClients.add(res)
+          // Only attach plaintext custom event fan-out when upstream stream is uncompressed
+          const isEncoded = Boolean(upRes.headers["content-encoding"])
+          if (!isEncoded) activeSseClients.add(res)
           const dropClient = () => {
             activeSseClients.delete(res)
             upRes.destroy()
@@ -3346,6 +3360,11 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
     upstreamSocket.on("error", () => clientSocket.destroy())
     clientSocket.on("error", () => upstreamSocket.destroy())
   })
+
+  // Match upstream keep-alive timeouts so Node/Bun never churns idle connections at 5 s
+  server.keepAliveTimeout = 60_000
+  server.headersTimeout = 65_000
+  server.requestTimeout = 0
 
   server.listen(opts.publicPort, opts.hostname, () => {
     if (!process.env.FREECODE_GATEWAY_PORT) process.env.FREECODE_GATEWAY_PORT = String(opts.publicPort)
