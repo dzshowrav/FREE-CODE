@@ -130,6 +130,65 @@ import {
   listMaskedMcpSecrets,
   setMcpServerSecrets,
 } from "./freecode-mcp-secrets"
+import {
+  cancelDeviceFlow,
+  getActiveCredentialForGit,
+  getPublicGithubAuthStatus,
+  importFromGhCli,
+  loginWithPat,
+  logoutGithubAccount,
+  pollDeviceFlow,
+  setOauthClientId,
+  startDeviceFlow,
+  startGithubAuthWatcher,
+  switchGithubAccount,
+} from "./freecode-github-auth"
+import {
+  commitChanges,
+  createBranch,
+  deleteBranch,
+  discardPaths,
+  dropStash,
+  generateCommitMessage,
+  getGitDiff,
+  getGitLog,
+  getGitStatus,
+  initRepo,
+  listStashes,
+  mergeBranch,
+  popStash,
+  pullRepo,
+  pushRepo,
+  saveStash,
+  stagePaths,
+  unstagePaths,
+} from "./freecode-git"
+import {
+  cancelCiRun,
+  closePullRequest,
+  commentOnIssueOrPr,
+  createGithubRepo,
+  createIssue,
+  createPullRequest,
+  createRelease,
+  dispatchCiWorkflow,
+  getCiJobLogs,
+  getGithubRateLimit,
+  getIssue,
+  getPullRequest,
+  getPullRequestFiles,
+  listCiRunJobs,
+  listCiRuns,
+  listIssues,
+  listMyRepos,
+  listPullRequests,
+  listReleases,
+  mergePullRequest,
+  rerunCiRun,
+  resolveOwnerRepo,
+  updateIssue,
+} from "./freecode-github"
+import { registerGithubMcpTools } from "./freecode-github-mcp"
 
 export interface ExtensionServerOptions {
   hostname: string
@@ -162,6 +221,24 @@ const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
 const SHELL_KILL_RE = /^\/api\/experimental\/shell\/kill\/?$/
 const GIT_BRANCHES_RE = /^\/api\/experimental\/git\/branches\/?$/
 const GIT_CHECKOUT_RE = /^\/api\/experimental\/git\/checkout\/?$/
+const GIT_STATUS_RE = /^\/api\/experimental\/git\/status\/?$/
+const GIT_DIFF_RE = /^\/api\/experimental\/git\/diff\/?$/
+const GIT_STAGE_RE = /^\/api\/experimental\/git\/stage\/?$/
+const GIT_UNSTAGE_RE = /^\/api\/experimental\/git\/unstage\/?$/
+const GIT_DISCARD_RE = /^\/api\/experimental\/git\/discard\/?$/
+const GIT_COMMIT_RE = /^\/api\/experimental\/git\/commit\/?$/
+const GIT_COMMIT_MSG_RE = /^\/api\/experimental\/git\/commit-message\/?$/
+const GIT_PULL_RE = /^\/api\/experimental\/git\/pull\/?$/
+const GIT_PUSH_RE = /^\/api\/experimental\/git\/push\/?$/
+const GIT_LOG_RE = /^\/api\/experimental\/git\/log\/?$/
+const GIT_BRANCH_CREATE_RE = /^\/api\/experimental\/git\/branch\/create\/?$/
+const GIT_BRANCH_DELETE_RE = /^\/api\/experimental\/git\/branch\/delete\/?$/
+const GIT_BRANCH_MERGE_RE = /^\/api\/experimental\/git\/branch\/merge\/?$/
+const GIT_STASH_RE = /^\/api\/experimental\/git\/stash\/?$/
+const GIT_STASH_SAVE_RE = /^\/api\/experimental\/git\/stash\/save\/?$/
+const GIT_STASH_POP_RE = /^\/api\/experimental\/git\/stash\/pop\/?$/
+const GIT_STASH_DROP_RE = /^\/api\/experimental\/git\/stash\/drop\/?$/
+const GIT_INIT_RE = /^\/api\/experimental\/git\/init\/?$/
 const CORE_MCP_RE = /^\/api\/experimental\/mcp\/core\/?$/
 const CORE_STATUS_RE = /^\/api\/experimental\/core\/status\/?$/
 const TOOL_SEARCH_STATUS_RE = /^\/api\/experimental\/tool-search\/status\/?$/
@@ -197,6 +274,20 @@ registerZeroTokenMemoryMcpTools()
 registerPresentFilesMcpTools({ openDb: openSqlite })
 registerPromptsMcpTools({ openDb: openSqlite })
 registerExtrasMcpTools({ openDb: openSqlite })
+registerGithubMcpTools({
+  getPermissionMode: () => {
+    try {
+      const { data } = readGlobalConfig()
+      const fc =
+        typeof data.freecode === "object" && data.freecode !== null
+          ? (data.freecode as Record<string, unknown>)
+          : {}
+      return fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
+    } catch {
+      return "ask"
+    }
+  },
+})
 
 const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
 const MEMORY_DB_STATUS_RE = /^\/api\/experimental\/memory\/db\/status\/?$/
@@ -227,6 +318,34 @@ const MEMORY_MCP_FLUSH_RE = /^\/api\/experimental\/memory\/mcp\/flush\/?$/
 const RUNTIME_MODE_RE = /^\/api\/experimental\/runtime\/mode\/?$/
 const TERMINAL_STYLE_RE = /^\/api\/experimental\/terminal\/style\/?$/
 const HAPTICS_RE = /^\/api\/experimental\/haptics\/?$/
+const GITHUB_AUTH_STATUS_RE = /^\/api\/experimental\/github\/auth\/status\/?$/
+const GITHUB_AUTH_CLIENT_ID_RE = /^\/api\/experimental\/github\/auth\/client-id\/?$/
+const GITHUB_AUTH_DEVICE_START_RE = /^\/api\/experimental\/github\/auth\/device\/start\/?$/
+const GITHUB_AUTH_DEVICE_STATUS_RE = /^\/api\/experimental\/github\/auth\/device\/status\/?$/
+const GITHUB_AUTH_DEVICE_CANCEL_RE = /^\/api\/experimental\/github\/auth\/device\/cancel\/?$/
+const GITHUB_AUTH_PAT_RE = /^\/api\/experimental\/github\/auth\/pat\/?$/
+const GITHUB_AUTH_IMPORT_GH_RE = /^\/api\/experimental\/github\/auth\/import-gh\/?$/
+const GITHUB_AUTH_SWITCH_RE = /^\/api\/experimental\/github\/auth\/switch\/?$/
+const GITHUB_AUTH_LOGOUT_RE = /^\/api\/experimental\/github\/auth\/logout\/?$/
+const GITHUB_AUTH_CRED_RE = /^\/api\/experimental\/github\/auth\/cred\/?$/
+const GITHUB_REPOS_RE = /^\/api\/experimental\/github\/repos\/?$/
+const GITHUB_REPOS_CLONE_RE = /^\/api\/experimental\/github\/repos\/clone\/?$/
+const GITHUB_PRS_RE = /^\/api\/experimental\/github\/prs\/?$/
+const GITHUB_PR_ID_RE = /^\/api\/experimental\/github\/prs\/(\d+)\/?$/
+const GITHUB_PR_FILES_RE = /^\/api\/experimental\/github\/prs\/(\d+)\/files\/?$/
+const GITHUB_PR_COMMENT_RE = /^\/api\/experimental\/github\/prs\/(\d+)\/comment\/?$/
+const GITHUB_PR_MERGE_RE = /^\/api\/experimental\/github\/prs\/(\d+)\/merge\/?$/
+const GITHUB_PR_CLOSE_RE = /^\/api\/experimental\/github\/prs\/(\d+)\/close\/?$/
+const GITHUB_ISSUES_RE = /^\/api\/experimental\/github\/issues\/?$/
+const GITHUB_ISSUE_ID_RE = /^\/api\/experimental\/github\/issues\/(\d+)\/?$/
+const GITHUB_ISSUE_COMMENT_RE = /^\/api\/experimental\/github\/issues\/(\d+)\/comment\/?$/
+const GITHUB_CI_RUNS_RE = /^\/api\/experimental\/github\/ci\/runs\/?$/
+const GITHUB_CI_RUN_JOBS_RE = /^\/api\/experimental\/github\/ci\/runs\/(\d+)\/jobs\/?$/
+const GITHUB_CI_JOB_LOGS_RE = /^\/api\/experimental\/github\/ci\/jobs\/(\d+)\/logs\/?$/
+const GITHUB_CI_RUN_RERUN_RE = /^\/api\/experimental\/github\/ci\/runs\/(\d+)\/rerun\/?$/
+const GITHUB_CI_RUN_CANCEL_RE = /^\/api\/experimental\/github\/ci\/runs\/(\d+)\/cancel\/?$/
+const GITHUB_CI_DISPATCH_RE = /^\/api\/experimental\/github\/ci\/workflows\/([^/]+)\/dispatch\/?$/
+const GITHUB_RELEASES_RE = /^\/api\/experimental\/github\/releases\/?$/
 const MCP_REPAIR_RE = /^\/api\/experimental\/mcp\/repair\/?$/
 const MCP_SECRETS_RE = /^\/api\/experimental\/mcp\/([^/]+)\/secrets\/?$/
 const MCP_AUTH_START_RE = /^\/api\/experimental\/mcp\/([^/]+)\/auth\/start\/?$/
@@ -972,6 +1091,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         urlPath.startsWith("/api/experimental/suggestions/") ||
         urlPath.startsWith("/api/experimental/workspace") ||
         urlPath.startsWith("/api/experimental/storage/") ||
+        urlPath.startsWith("/api/experimental/git/") ||
+        urlPath.startsWith("/api/experimental/github/") ||
         urlPath === "/api/permission/saved")
     ) {
       res.writeHead(204)
@@ -987,6 +1108,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         await dispatchCoreMcpHttp(req, res, body, {
           sessionID: lastActiveSessionId || undefined,
           dbPath: opts.dbPath,
+          cwd: resolveRequestRootDir(req),
           emitEvent: (type, data) => {
             emitCustomSseEvent(type, data)
           },
@@ -1501,6 +1623,471 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 200, { data: next })
       } catch (err) {
         return sendJson(res, 400, { error: (err as Error).message || "Failed to update haptic preferences" })
+      }
+    }
+    // next19.md Phase 2: Unified GitHub Auth Vault (Device Flow + PAT + gh import + loopback cred helper)
+    const emitGithubUpdated = (snap: unknown) => {
+      emitCustomSseEvent("freecode.github.updated", {
+        scope: "auth",
+        auth: snap,
+      })
+    }
+    if (method === "GET" && GITHUB_AUTH_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: getPublicGithubAuthStatus() })
+    }
+    if (method === "PUT" && GITHUB_AUTH_CLIENT_ID_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const next = setOauthClientId(typeof body.clientId === "string" ? body.clientId : "")
+        emitGithubUpdated(next)
+        return sendJson(res, 200, { data: next })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to save Client ID" })
+      }
+    }
+    if (method === "POST" && GITHUB_AUTH_DEVICE_START_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const clientId = typeof body.clientId === "string" ? body.clientId : undefined
+        const started = await startDeviceFlow(clientId)
+        return sendJson(res, 200, { data: started })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to start device flow" })
+      }
+    }
+    if (method === "GET" && GITHUB_AUTH_DEVICE_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const flowId = reqUrl.searchParams.get("flowId") || ""
+      const polled = await pollDeviceFlow(flowId, emitGithubUpdated)
+      return sendJson(res, 200, { data: polled })
+    }
+    if (method === "POST" && GITHUB_AUTH_DEVICE_CANCEL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const flowId = typeof body.flowId === "string" ? body.flowId : ""
+      return sendJson(res, 200, { data: { ok: cancelDeviceFlow(flowId) } })
+    }
+    if (method === "POST" && GITHUB_AUTH_PAT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const tok = typeof body.token === "string" ? body.token : ""
+        const snap = await loginWithPat(tok, emitGithubUpdated)
+        return sendJson(res, 200, { data: snap })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Invalid GitHub token" })
+      }
+    }
+    if (method === "POST" && GITHUB_AUTH_IMPORT_GH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const snap = await importFromGhCli(emitGithubUpdated)
+        return sendJson(res, 200, { data: snap })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "No terminal gh login found" })
+      }
+    }
+    if (method === "POST" && GITHUB_AUTH_SWITCH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const accountId = typeof body.accountId === "string" ? body.accountId : ""
+        const snap = switchGithubAccount(accountId, emitGithubUpdated)
+        return sendJson(res, 200, { data: snap })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to switch GitHub account" })
+      }
+    }
+    if (method === "POST" && GITHUB_AUTH_LOGOUT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+      const clearGh = body.clearGhCli === true
+      const snap = await logoutGithubAccount(clearGh, emitGithubUpdated)
+      return sendJson(res, 200, { data: snap })
+    }
+    if (method === "GET" && GITHUB_AUTH_CRED_RE.test(urlPath)) {
+      // Loopback-only endpoint used exclusively by $PREFIX/bin/freecode-git-cred
+      const remoteAddr = req.socket.remoteAddress || ""
+      const isLoopback = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1"
+      if (!isLoopback || !isAuthorized(req, opts.password)) {
+        return sendJson(res, 403, { error: "Forbidden" })
+      }
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const host = reqUrl.searchParams.get("host") || "github.com"
+      const cred = getActiveCredentialForGit(host)
+      if (!cred) return sendJson(res, 404, { error: "No GitHub credential" })
+      return sendJson(res, 200, { data: cred })
+    }
+
+    // next19.md Phase 4: Remote GitHub REST API (ETag 304, Repos, PRs, Issues, Actions CI, Releases)
+    const emitRemoteUpdated = (scope: string, extra: Record<string, unknown> = {}) => {
+      emitCustomSseEvent("freecode.github.updated", { scope, ...extra })
+    }
+    const readRepoParam = async (reqUrl: URL, body?: Record<string, unknown>) => {
+      const explicit =
+        (typeof body?.repo === "string" ? body.repo : "") ||
+        reqUrl.searchParams.get("repo") ||
+        ""
+      return resolveOwnerRepo(resolveRequestRootDir(req), explicit)
+    }
+
+    if (method === "GET" && GITHUB_REPOS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const q = reqUrl.searchParams.get("q") || ""
+        const resRepos = await listMyRepos({ query: q, onAuthChanged: emitGithubUpdated })
+        return sendJson(res, 200, { data: resRepos.data, meta: { fromCache: resRepos.fromCache, rateLimit: resRepos.rateLimit } })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to list repositories" })
+      }
+    }
+    if (method === "POST" && GITHUB_REPOS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const created = await createGithubRepo(
+          {
+            name: typeof body.name === "string" ? body.name : "",
+            description: typeof body.description === "string" ? body.description : "",
+            private: body.private === true,
+            autoInit: body.autoInit !== false,
+          },
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("repos", { repo: created.fullName })
+        return sendJson(res, 201, { data: created })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to create repository" })
+      }
+    }
+    if (method === "POST" && GITHUB_REPOS_CLONE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const url = typeof body.url === "string" ? body.url.trim() : ""
+        const destDir = typeof body.destDir === "string" && body.destDir.trim()
+          ? body.destDir.trim()
+          : process.env.FREECODE_STORAGE_ROOT || join(process.env.HOME || homedir(), "workspace")
+        const job = await startGitCloneJob({
+          url,
+          destDir,
+          folderName: typeof body.folderName === "string" ? body.folderName : undefined,
+          emitEvent: emitCustomSseEvent,
+        })
+        if (!job.ok) return sendJson(res, 400, { error: job.error || "Clone failed", data: job })
+        emitRemoteUpdated("repos", { cloned: job.repoName })
+        return sendJson(res, 202, { data: job })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Clone failed" })
+      }
+    }
+    if (method === "GET" && GITHUB_PRS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const stateParam = reqUrl.searchParams.get("state")
+        const state = stateParam === "closed" || stateParam === "all" ? stateParam : "open"
+        const resPrs = await listPullRequests(repo, state, emitGithubUpdated)
+        return sendJson(res, 200, { data: resPrs.data, meta: { repo, fromCache: resPrs.fromCache, rateLimit: resPrs.rateLimit } })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to list pull requests" })
+      }
+    }
+    if (method === "POST" && GITHUB_PRS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const pr = await createPullRequest(
+          repo,
+          {
+            title: typeof body.title === "string" ? body.title : "",
+            body: typeof body.body === "string" ? body.body : "",
+            head: typeof body.head === "string" ? body.head : "",
+            base: typeof body.base === "string" ? body.base : "main",
+            draft: body.draft === true,
+          },
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("prs", { repo, prNumber: pr.number })
+        return sendJson(res, 201, { data: pr })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to create pull request" })
+      }
+    }
+    const prFilesMatch = method === "GET" ? GITHUB_PR_FILES_RE.exec(urlPath) : null
+    if (prFilesMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const files = await getPullRequestFiles(repo, Number(prFilesMatch[1]), emitGithubUpdated)
+        return sendJson(res, 200, { data: files })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to load PR files" })
+      }
+    }
+    const prCommentMatch = method === "POST" ? GITHUB_PR_COMMENT_RE.exec(urlPath) : null
+    if (prCommentMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const comment = await commentOnIssueOrPr(repo, Number(prCommentMatch[1]), typeof body.body === "string" ? body.body : "", emitGithubUpdated)
+        emitRemoteUpdated("prs", { repo, prNumber: Number(prCommentMatch[1]) })
+        return sendJson(res, 201, { data: comment })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to post PR comment" })
+      }
+    }
+    const prMergeMatch = method === "POST" ? GITHUB_PR_MERGE_RE.exec(urlPath) : null
+    if (prMergeMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const methodName = body.method === "merge" || body.method === "rebase" ? body.method : "squash"
+        const merged = await mergePullRequest(
+          repo,
+          Number(prMergeMatch[1]),
+          methodName,
+          typeof body.commitTitle === "string" ? body.commitTitle : undefined,
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("prs", { repo, prNumber: Number(prMergeMatch[1]), merged: merged.merged })
+        return sendJson(res, 200, { data: merged })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to merge PR" })
+      }
+    }
+    const prCloseMatch = method === "POST" ? GITHUB_PR_CLOSE_RE.exec(urlPath) : null
+    if (prCloseMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const closed = await closePullRequest(repo, Number(prCloseMatch[1]), emitGithubUpdated)
+        emitRemoteUpdated("prs", { repo, prNumber: closed.number })
+        return sendJson(res, 200, { data: closed })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to close PR" })
+      }
+    }
+    const prIdMatch = method === "GET" ? GITHUB_PR_ID_RE.exec(urlPath) : null
+    if (prIdMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const pr = await getPullRequest(repo, Number(prIdMatch[1]), emitGithubUpdated)
+        return sendJson(res, 200, { data: pr })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to load PR" })
+      }
+    }
+    if (method === "GET" && GITHUB_ISSUES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const stateParam = reqUrl.searchParams.get("state")
+        const state = stateParam === "closed" || stateParam === "all" ? stateParam : "open"
+        const resIssues = await listIssues(repo, state, emitGithubUpdated)
+        return sendJson(res, 200, { data: resIssues.data, meta: { repo, fromCache: resIssues.fromCache, rateLimit: resIssues.rateLimit } })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to list issues" })
+      }
+    }
+    if (method === "POST" && GITHUB_ISSUES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const issue = await createIssue(
+          repo,
+          {
+            title: typeof body.title === "string" ? body.title : "",
+            body: typeof body.body === "string" ? body.body : "",
+            labels: Array.isArray(body.labels) ? body.labels.map(String) : undefined,
+          },
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("issues", { repo, issueNumber: issue.number })
+        return sendJson(res, 201, { data: issue })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to create issue" })
+      }
+    }
+    const issueCommentMatch = method === "POST" ? GITHUB_ISSUE_COMMENT_RE.exec(urlPath) : null
+    if (issueCommentMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const comment = await commentOnIssueOrPr(repo, Number(issueCommentMatch[1]), typeof body.body === "string" ? body.body : "", emitGithubUpdated)
+        emitRemoteUpdated("issues", { repo, issueNumber: Number(issueCommentMatch[1]) })
+        return sendJson(res, 201, { data: comment })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to comment on issue" })
+      }
+    }
+    const issueIdMatch = (method === "GET" || method === "PATCH") ? GITHUB_ISSUE_ID_RE.exec(urlPath) : null
+    if (issueIdMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        if (method === "GET") {
+          const repo = await readRepoParam(reqUrl)
+          const issue = await getIssue(repo, Number(issueIdMatch[1]), emitGithubUpdated)
+          return sendJson(res, 200, { data: issue })
+        }
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const updated = await updateIssue(
+          repo,
+          Number(issueIdMatch[1]),
+          {
+            state: body.state === "open" || body.state === "closed" ? body.state : undefined,
+            labels: Array.isArray(body.labels) ? body.labels.map(String) : undefined,
+            title: typeof body.title === "string" ? body.title : undefined,
+          },
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("issues", { repo, issueNumber: updated.number })
+        return sendJson(res, 200, { data: updated })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Issue operation failed" })
+      }
+    }
+    if (method === "GET" && GITHUB_CI_RUNS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const runs = await listCiRuns(repo, Number(reqUrl.searchParams.get("perPage") || 20), emitGithubUpdated)
+        return sendJson(res, 200, { data: runs.data, meta: { repo, fromCache: runs.fromCache, rateLimit: runs.rateLimit ?? getGithubRateLimit() } })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to list CI runs" })
+      }
+    }
+    const ciJobsMatch = method === "GET" ? GITHUB_CI_RUN_JOBS_RE.exec(urlPath) : null
+    if (ciJobsMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const jobs = await listCiRunJobs(repo, Number(ciJobsMatch[1]), emitGithubUpdated)
+        return sendJson(res, 200, { data: jobs })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to list CI jobs" })
+      }
+    }
+    const ciLogsMatch = method === "GET" ? GITHUB_CI_JOB_LOGS_RE.exec(urlPath) : null
+    if (ciLogsMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const logs = await getCiJobLogs(repo, Number(ciLogsMatch[1]), emitGithubUpdated)
+        return sendJson(res, 200, { data: logs })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to load job logs" })
+      }
+    }
+    const ciRerunMatch = method === "POST" ? GITHUB_CI_RUN_RERUN_RE.exec(urlPath) : null
+    if (ciRerunMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const out = await rerunCiRun(repo, Number(ciRerunMatch[1]), emitGithubUpdated)
+        emitRemoteUpdated("ci", { repo, runId: Number(ciRerunMatch[1]) })
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to rerun workflow" })
+      }
+    }
+    const ciCancelMatch = method === "POST" ? GITHUB_CI_RUN_CANCEL_RE.exec(urlPath) : null
+    if (ciCancelMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const out = await cancelCiRun(repo, Number(ciCancelMatch[1]), emitGithubUpdated)
+        emitRemoteUpdated("ci", { repo, runId: Number(ciCancelMatch[1]) })
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to cancel workflow" })
+      }
+    }
+    const ciDispatchMatch = method === "POST" ? GITHUB_CI_DISPATCH_RE.exec(urlPath) : null
+    if (ciDispatchMatch) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const out = await dispatchCiWorkflow(
+          repo,
+          decodeURIComponent(ciDispatchMatch[1]),
+          typeof body.ref === "string" ? body.ref : "main",
+          typeof body.inputs === "object" && body.inputs !== null ? (body.inputs as Record<string, unknown>) : {},
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("ci", { repo })
+        return sendJson(res, 200, { data: out })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to dispatch workflow" })
+      }
+    }
+    if (method === "GET" && GITHUB_RELEASES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const repo = await readRepoParam(reqUrl)
+        const resRel = await listReleases(repo, emitGithubUpdated)
+        return sendJson(res, 200, { data: resRel.data, meta: { repo, fromCache: resRel.fromCache, rateLimit: resRel.rateLimit } })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to list releases" })
+      }
+    }
+    if (method === "POST" && GITHUB_RELEASES_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const repo = await readRepoParam(reqUrl, body)
+        const created = await createRelease(
+          repo,
+          resolveRequestRootDir(req),
+          {
+            tagName: typeof body.tagName === "string" ? body.tagName : "",
+            name: typeof body.name === "string" ? body.name : undefined,
+            body: typeof body.body === "string" ? body.body : undefined,
+            draft: body.draft === true,
+            prerelease: body.prerelease === true,
+            prevTag: typeof body.prevTag === "string" ? body.prevTag : undefined,
+          },
+          emitGithubUpdated,
+        )
+        emitRemoteUpdated("releases", { repo, tagName: created.tagName })
+        return sendJson(res, 201, { data: created })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to create release" })
       }
     }
     if (method === "POST" && MCP_REPAIR_RE.test(urlPath)) {
@@ -3019,9 +3606,217 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         if (!resGit.ok) {
           return sendJson(res, 400, { error: resGit.stderr || "Git checkout failed" })
         }
-        return sendJson(res, 200, { data: { ok: true, current: branch } })
+        const status = await getGitStatus(resolveRequestRootDir(req))
+        emitCustomSseEvent("freecode.github.updated", { scope: "git", status })
+        return sendJson(res, 200, { data: { ok: true, current: branch, status } })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Git checkout failed" })
+      }
+    }
+
+    // 19b. next19.md Phase 3: Full safe local Git endpoints (execFile, zero shell injection)
+    const emitGitUpdated = (status: unknown) => {
+      emitCustomSseEvent("freecode.github.updated", { scope: "git", status })
+    }
+    if (method === "GET" && GIT_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const status = await getGitStatus(resolveRequestRootDir(req))
+      return sendJson(res, 200, { data: status })
+    }
+    if (method === "GET" && GIT_DIFF_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const relPath = reqUrl.searchParams.get("path") || ""
+        const staged = reqUrl.searchParams.get("staged") === "1" || reqUrl.searchParams.get("staged") === "true"
+        const diff = await getGitDiff(resolveRequestRootDir(req), relPath, staged)
+        return sendJson(res, 200, { data: diff })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to load diff" })
+      }
+    }
+    if (method === "POST" && GIT_STAGE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const target = body.all === true ? "all" : Array.isArray(body.paths) ? body.paths.map(String) : []
+        const status = await stagePaths(resolveRequestRootDir(req), target)
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to stage files" })
+      }
+    }
+    if (method === "POST" && GIT_UNSTAGE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const target = body.all === true ? "all" : Array.isArray(body.paths) ? body.paths.map(String) : []
+        const status = await unstagePaths(resolveRequestRootDir(req), target)
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to unstage files" })
+      }
+    }
+    if (method === "POST" && GIT_DISCARD_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const paths = Array.isArray(body.paths) ? body.paths.map(String) : []
+        const status = await discardPaths(resolveRequestRootDir(req), paths)
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to discard changes" })
+      }
+    }
+    if (method === "POST" && GIT_COMMIT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const result = await commitChanges(resolveRequestRootDir(req), typeof body.message === "string" ? body.message : "")
+        emitGitUpdated(result.status)
+        return sendJson(res, 200, { data: result })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Commit failed" })
+      }
+    }
+    if (method === "POST" && GIT_COMMIT_MSG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const result = await generateCommitMessage(resolveRequestRootDir(req))
+        return sendJson(res, 200, { data: result })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to generate commit message" })
+      }
+    }
+    if (method === "POST" && GIT_PULL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const result = await pullRepo(resolveRequestRootDir(req))
+        emitGitUpdated(result.status)
+        return sendJson(res, 200, { data: result })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Git pull failed" })
+      }
+    }
+    if (method === "POST" && GIT_PUSH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const result = await pushRepo(resolveRequestRootDir(req), {
+          force: body.force === true,
+          confirmForce: body.confirmForce === true,
+        })
+        emitGitUpdated(result.status)
+        return sendJson(res, 200, { data: result })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Git push failed" })
+      }
+    }
+    if (method === "GET" && GIT_LOG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const reqUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+      const limit = Number(reqUrl.searchParams.get("limit") || 40)
+      const commits = await getGitLog(resolveRequestRootDir(req), limit)
+      return sendJson(res, 200, { data: commits })
+    }
+    if (method === "POST" && GIT_BRANCH_CREATE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const status = await createBranch(
+          resolveRequestRootDir(req),
+          typeof body.name === "string" ? body.name : "",
+          body.checkout !== false,
+        )
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to create branch" })
+      }
+    }
+    if (method === "POST" && GIT_BRANCH_DELETE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const status = await deleteBranch(
+          resolveRequestRootDir(req),
+          typeof body.name === "string" ? body.name : "",
+          body.force === true,
+        )
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to delete branch" })
+      }
+    }
+    if (method === "POST" && GIT_BRANCH_MERGE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const result = await mergeBranch(
+          resolveRequestRootDir(req),
+          typeof body.name === "string" ? body.name : "",
+        )
+        emitGitUpdated(result.status)
+        return sendJson(res, 200, { data: result })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to merge branch" })
+      }
+    }
+    if (method === "GET" && GIT_STASH_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      const list = await listStashes(resolveRequestRootDir(req))
+      return sendJson(res, 200, { data: list })
+    }
+    if (method === "POST" && GIT_STASH_SAVE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const status = await saveStash(
+          resolveRequestRootDir(req),
+          typeof body.message === "string" ? body.message : "",
+          body.includeUntracked !== false,
+        )
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to save stash" })
+      }
+    }
+    if (method === "POST" && GIT_STASH_POP_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const status = await popStash(resolveRequestRootDir(req), Number(body.index || 0))
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to pop stash" })
+      }
+    }
+    if (method === "POST" && GIT_STASH_DROP_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>))
+        const list = await dropStash(resolveRequestRootDir(req), Number(body.index || 0))
+        const status = await getGitStatus(resolveRequestRootDir(req))
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: list })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to drop stash" })
+      }
+    }
+    if (method === "POST" && GIT_INIT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const status = await initRepo(resolveRequestRootDir(req))
+        emitGitUpdated(status)
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Failed to initialize repository" })
       }
     }
 
@@ -3382,6 +4177,9 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       .catch(() => {})
     ensureCoreMcpRegistered(opts)
     ensureDefaultPermissionsRegistered(opts)
+    startGithubAuthWatcher((snap) => {
+      emitCustomSseEvent("freecode.github.updated", { scope: "auth", auth: snap })
+    })
     console.log(`server listening on http://${opts.hostname}:${opts.publicPort}`)
   })
 

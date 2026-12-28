@@ -57,10 +57,10 @@ jobs:
           npm install
           npm test
           npm run build
-          npx --yes -p typescript tsc --noEmit || echo "::warning::Advisory tsc diagnostics reported (see log above)"
+          npm run typecheck
 
-      - name: Run zero-token memory zero-call test
-        run: bun test opencode-runtime/tests/zero-token-memory.test.ts
+      - name: Run runtime unit tests (zero-token memory & GitHub suite)
+        run: bun test opencode-runtime/tests/
 
       - name: Build vendored opencode headless server runtime
         run: |
@@ -171,6 +171,7 @@ jobs:
       - name: Assemble Debug APK
         env:
           FREECODE_VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Verify Debug APK signature and side-by-side isolation
@@ -180,6 +181,7 @@ jobs:
         if: github.event_name == 'push'
         env:
           FREECODE_VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}

@@ -20,6 +20,7 @@ export interface CoreMcpToolDefinition {
 export interface CoreMcpCallContext {
   sessionID?: string
   dbPath: string
+  cwd?: string
   emitEvent: (type: string, data: Record<string, unknown>) => void
 }
 
@@ -54,6 +55,7 @@ export const CORE_SSE_EVENTS = [
   "freecode.mcp.updated",
   "freecode.permission.mode.updated",
   "freecode.haptics.updated",
+  "freecode.github.updated",
 ] as const
 
 export function registerCoreMcpTool(def: CoreMcpToolDefinition, handler: CoreMcpToolHandler): void {

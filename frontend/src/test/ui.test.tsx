@@ -9,6 +9,10 @@ import { ConfirmActionModal } from "../components/ui/ConfirmActionModal";
 import { SessionDrawer } from "../components/SessionDrawer";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { AppUpdateModal } from "../components/AppUpdateModal";
+import { GitHubAuthCard } from "../components/github/GitHubAuthCard";
+import { SourceControlTab } from "../components/github/SourceControlTab";
+import { HistoryTab } from "../components/github/HistoryTab";
+import { GitHubPanel } from "../components/github/GitHubPanel";
 import { ModelPickerSheet } from "../components/ModelPickerSheet";
 import { AttachmentSheet } from "../components/AttachmentSheet";
 import { FormPromptDialog } from "../components/FormPromptDialog";
@@ -1076,8 +1080,9 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     fetchSpy.mockRestore();
   });
 
-  it("supports Phase 3 shop-shutter sidebar toggle & ToolCallCard sticky-track scrolling", () => {
+  it("supports next19.md double-layer ActivityRail sidebar (zero rolling shutter) & ToolCallCard sticky-track scrolling", () => {
     const onOpenSettings = vi.fn();
+    const onOpenTerminal = vi.fn();
     const { container } = render(
       <>
         <SessionDrawer
@@ -1088,10 +1093,14 @@ describe("FREE-CODE custom UI & DOM audit", () => {
           sessions={[]}
           activeSessionId={null}
           runningSessions={new Set()}
+          gitChangeCount={3}
+          hasAppUpdate={true}
           onSelectSession={vi.fn()}
           onNewSession={vi.fn()}
           onDeleteSession={vi.fn()}
+          onOpenTerminal={onOpenTerminal}
           onOpenSettings={onOpenSettings}
+          onOpenInstructions={vi.fn()}
         />
         <ToolCallCard
           tool={{
@@ -1108,16 +1117,449 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       </>,
     );
     assertZeroNativeStockChrome(document.body);
-    const trigger = screen.getByRole("button", { name: /FREE-CODE Workspace/i });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    // Rolling bottom shutter must be completely gone
+    expect(container.querySelector("#fc-sidebar-shutter")).toBeNull();
+    // Activity Rail renders 1-tap items + live badges
+    expect(screen.getByRole("navigation", { name: "Workspace activity rail" })).toBeTruthy();
+    expect(screen.getByLabelText("3 pending changes")).toBeTruthy();
+    expect(screen.getByLabelText("Update available")).toBeTruthy();
+    // Switch Layer 2 panel seamlessly
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    expect(screen.getByText("Connect GitHub")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Security & Rules" }));
+    expect(screen.getByText("System instructions")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector(".fc-card-track")).not.toBeNull();
     expect(container.querySelector(".fc-card-view")).not.toBeNull();
     expect(container.querySelector(".fc-card-body")).not.toBeNull();
+  });
+
+  it("supports next19.md Phase 2 GitHubAuthCard Device Flow, PAT, gh import, connected & needs_reauth states", async () => {
+    const startSpy = vi.spyOn(opencodeClient, "startGithubDeviceFlow").mockResolvedValue({
+      flowId: "ghdf_test_1",
+      userCode: "ABCD-1234",
+      verificationUri: "https://github.com/login/device",
+      expiresIn: 900,
+      interval: 5,
+    });
+    const cancelSpy = vi.spyOn(opencodeClient, "cancelGithubDeviceFlow").mockResolvedValue(true);
+    const patSpy = vi.spyOn(opencodeClient, "loginGithubWithPat").mockResolvedValue({
+      connected: true,
+      status: "connected",
+      activeAccount: {
+        id: "1",
+        login: "dzshowrav",
+        name: "Showrav",
+        email: "dev@example.com",
+        avatarUrl: "",
+        scopes: ["repo", "workflow"],
+        source: "pat",
+        status: "connected",
+        updatedAt: Date.now(),
+      },
+      accounts: [
+        {
+          id: "1",
+          login: "dzshowrav",
+          name: "Showrav",
+          email: "dev@example.com",
+          avatarUrl: "",
+          scopes: ["repo", "workflow"],
+          source: "pat",
+          status: "connected",
+          updatedAt: Date.now(),
+        },
+      ],
+      oauthConfigured: true,
+      oauthClientIdHint: "Ov23li…1234",
+      ghCliAvailable: true,
+      updatedAt: Date.now(),
+    });
+    const onChange = vi.fn();
+
+    const { rerender, baseElement } = render(
+      <GitHubAuthCard status={null} onStatusChange={onChange} />,
+    );
+    assertZeroNativeStockChrome(baseElement);
+    expect(screen.getByText("Connect GitHub")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Import from terminal gh" })).toBeTruthy();
+
+    // Start OAuth Device Flow -> code card appears -> Cancel cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Continue with GitHub" }));
+    await waitFor(() => expect(screen.getByText("ABCD-1234")).toBeTruthy());
+    expect(screen.getByRole("button", { name: /Copy & Open GitHub/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith("ghdf_test_1"));
+
+    // Switch to PAT mode -> Show/Hide toggle -> submit
+    fireEvent.click(screen.getByRole("button", { name: /Use PAT/i }));
+    const patInput = screen.getByLabelText("GitHub Personal Access Token") as HTMLInputElement;
+    expect(patInput.type).toBe("password");
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(patInput.type).toBe("text");
+    fireEvent.change(patInput, { target: { value: "ghp_testtoken1234567890" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Token" }));
+    await waitFor(() => expect(patSpy).toHaveBeenCalledWith("ghp_testtoken1234567890"));
+    expect(onChange).toHaveBeenCalled();
+
+    // Connected + needs_reauth view
+    rerender(
+      <GitHubAuthCard
+        status={{
+          connected: false,
+          status: "needs_reauth",
+          activeAccount: {
+            id: "1",
+            login: "dzshowrav",
+            name: "Showrav",
+            email: "dev@example.com",
+            avatarUrl: "",
+            scopes: ["repo", "workflow"],
+            source: "gh-cli",
+            status: "needs_reauth",
+            updatedAt: Date.now(),
+          },
+          accounts: [
+            {
+              id: "1",
+              login: "dzshowrav",
+              name: "Showrav",
+              email: "dev@example.com",
+              avatarUrl: "",
+              scopes: ["repo", "workflow"],
+              source: "gh-cli",
+              status: "needs_reauth",
+              updatedAt: Date.now(),
+            },
+          ],
+          oauthConfigured: true,
+          oauthClientIdHint: "Ov23li…1234",
+          ghCliAvailable: true,
+          updatedAt: Date.now(),
+        }}
+        onStatusChange={onChange}
+      />,
+    );
+    expect(screen.getByText("@dzshowrav")).toBeTruthy();
+    expect(screen.getByText("Reconnect required")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reconnect GitHub" })).toBeTruthy();
+    expect(screen.getByText("repo")).toBeTruthy();
+    expect(screen.getByText("workflow")).toBeTruthy();
+    assertZeroNativeStockChrome(baseElement);
+
+    startSpy.mockRestore();
+    cancelSpy.mockRestore();
+    patSpy.mockRestore();
+  });
+
+  it("supports next19.md Phase 3 SourceControlTab & HistoryTab (init, AI Write, stage/commit, discard guard)", async () => {
+    const aiSpy = vi.spyOn(opencodeClient, "generateGitCommitMessage").mockResolvedValue({
+      message: "feat(src): update app.tsx",
+      source: "deterministic",
+    });
+    const stageSpy = vi.spyOn(opencodeClient, "stageGitPaths").mockResolvedValue({
+      isRepo: true,
+      branch: "main",
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 0,
+      remoteUrl: "https://github.com/dzshowrav/FREE-CODE.git",
+      ownerRepo: "dzshowrav/FREE-CODE",
+      staged: [{ path: "src/app.tsx", code: "M", group: "staged" }],
+      unstaged: [],
+      untracked: [],
+      conflicts: [],
+      totalChanges: 1,
+      dirty: true,
+      branches: ["main", "feat/git"],
+      updatedAt: Date.now(),
+    });
+    const commitSpy = vi.spyOn(opencodeClient, "commitGitChanges").mockResolvedValue({
+      hash: "abc1234",
+      status: {
+        isRepo: true,
+        branch: "main",
+        upstream: "origin/main",
+        ahead: 2,
+        behind: 0,
+        remoteUrl: "https://github.com/dzshowrav/FREE-CODE.git",
+        ownerRepo: "dzshowrav/FREE-CODE",
+        staged: [],
+        unstaged: [],
+        untracked: [],
+        conflicts: [],
+        totalChanges: 0,
+        dirty: false,
+        branches: ["main", "feat/git"],
+        updatedAt: Date.now(),
+      },
+    });
+    const onStatus = vi.fn();
+
+    // Non-git folder shows friendly init CTA
+    const { rerender, baseElement } = render(
+      <SourceControlTab
+        status={null}
+        stashes={[]}
+        onStatusChange={onStatus}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Not a Git repository")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Initialize Git Repository" })).toBeTruthy();
+    assertZeroNativeStockChrome(baseElement);
+
+    // Active repo view with staged + unstaged files
+    rerender(
+      <>
+        <SourceControlTab
+          status={{
+            isRepo: true,
+            branch: "main",
+            upstream: "origin/main",
+            ahead: 1,
+            behind: 2,
+            remoteUrl: "https://github.com/dzshowrav/FREE-CODE.git",
+            ownerRepo: "dzshowrav/FREE-CODE",
+            staged: [{ path: "src/app.tsx", code: "M", group: "staged" }],
+            unstaged: [{ path: "src/utils.ts", code: "M", group: "unstaged" }],
+            untracked: [],
+            conflicts: [],
+            totalChanges: 2,
+            dirty: true,
+            branches: ["main", "feat/git"],
+            updatedAt: Date.now(),
+          }}
+          stashes={[{ index: 0, ref: "stash@{0}", message: "WIP backup" }]}
+          onStatusChange={onStatus}
+          onRefresh={vi.fn()}
+        />
+        <HistoryTab
+          commits={[
+            {
+              hash: "abc1234567890",
+              shortHash: "abc1234",
+              author: "Showrav",
+              email: "dev@example.com",
+              dateIso: "2026-12-28T10:00:00Z",
+              relativeTime: "2m ago",
+              subject: "feat: ship double-layer sidebar",
+            },
+          ]}
+          onRefresh={vi.fn()}
+        />
+      </>,
+    );
+    expect(screen.getByText("main")).toBeTruthy();
+    expect(screen.getByText("Pull (2)")).toBeTruthy();
+    expect(screen.getByText("Push (1)")).toBeTruthy();
+    expect(screen.getByText("feat: ship double-layer sidebar")).toBeTruthy();
+    expect(screen.getByText("abc1234")).toBeTruthy();
+
+    // Stage unstaged file
+    fireEvent.click(screen.getByRole("button", { name: "Stage utils.ts" }));
+    await waitFor(() => expect(stageSpy).toHaveBeenCalledWith(["src/utils.ts"]));
+
+    // AI Write commit message + Commit
+    fireEvent.click(screen.getByRole("button", { name: "AI Write" }));
+    await waitFor(() => expect(aiSpy).toHaveBeenCalled());
+    await waitFor(() =>
+      expect((screen.getByLabelText("Commit message") as HTMLTextAreaElement).value).toBe(
+        "feat(src): update app.tsx",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+    await waitFor(() => expect(commitSpy).toHaveBeenCalledWith("feat(src): update app.tsx"));
+
+    // Custom ConfirmActionModal opens on Discard (zero window.confirm)
+    fireEvent.click(screen.getByRole("button", { name: "Discard utils.ts" }));
+    await waitFor(() => expect(screen.getByText("Discard changes?")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    assertZeroNativeStockChrome(baseElement);
+
+    aiSpy.mockRestore();
+    stageSpy.mockRestore();
+    commitSpy.mockRestore();
+  });
+
+  it("supports next19.md Phase 5 GitHubPanel (6 tabs + 1-tap Ask AI shortcuts for PR, Issue & failing CI)", async () => {
+    const prSpy = vi.spyOn(opencodeClient, "listGithubPrs").mockResolvedValue([
+      {
+        number: 12,
+        title: "Add double-layer sidebar",
+        state: "open",
+        draft: false,
+        author: "dzshowrav",
+        headRef: "feat/sidebar",
+        baseRef: "main",
+        htmlUrl: "https://github.com/dzshowrav/FREE-CODE/pull/12",
+        body: "Replaces shutter",
+        comments: 0,
+        createdAt: "2026-12-28T00:00:00Z",
+        updatedAt: "2026-12-28T00:00:00Z",
+      },
+    ]);
+    const prFilesSpy = vi.spyOn(opencodeClient, "getGithubPrFiles").mockResolvedValue([
+      { filename: "ActivityRail.tsx", status: "added", additions: 120, deletions: 0, patch: "" },
+    ]);
+    const issueSpy = vi.spyOn(opencodeClient, "listGithubIssues").mockResolvedValue([
+      {
+        number: 5,
+        title: "Fix horizontal scroll overflow",
+        state: "open",
+        author: "alice",
+        labels: ["bug"],
+        htmlUrl: "https://github.com/dzshowrav/FREE-CODE/issues/5",
+        body: "Overflows at 360px",
+        comments: 1,
+        createdAt: "2026-12-28T00:00:00Z",
+        updatedAt: "2026-12-28T00:00:00Z",
+      },
+    ]);
+    const ciRunsSpy = vi.spyOn(opencodeClient, "listGithubCiRuns").mockResolvedValue([
+      {
+        id: 9001,
+        name: "Android CI",
+        workflowId: 1,
+        headBranch: "main",
+        headSha: "abc1234",
+        status: "completed",
+        conclusion: "failure",
+        event: "push",
+        htmlUrl: "https://github.com/dzshowrav/FREE-CODE/actions/runs/9001",
+        runNumber: 88,
+        createdAt: "2026-12-28T00:00:00Z",
+        updatedAt: "2026-12-28T00:00:00Z",
+      },
+    ]);
+    const ciJobsSpy = vi.spyOn(opencodeClient, "listGithubCiJobs").mockResolvedValue([
+      {
+        id: 42,
+        name: "Build APK",
+        status: "completed",
+        conclusion: "failure",
+        startedAt: "2026-12-28T00:00:00Z",
+        completedAt: "2026-12-28T00:05:00Z",
+        steps: [],
+      },
+    ]);
+    const ciLogsSpy = vi.spyOn(opencodeClient, "getGithubCiJobLogs").mockResolvedValue({
+      jobId: 42,
+      log: "FAILED: Unresolved reference foo",
+    });
+    const reposSpy = vi.spyOn(opencodeClient, "listGithubRepos").mockResolvedValue([
+      {
+        id: 1,
+        name: "FREE-CODE",
+        fullName: "dzshowrav/FREE-CODE",
+        description: "Android AI coding workspace",
+        private: false,
+        defaultBranch: "main",
+        htmlUrl: "https://github.com/dzshowrav/FREE-CODE",
+        cloneUrl: "https://github.com/dzshowrav/FREE-CODE.git",
+        stars: 12,
+        openIssues: 1,
+        language: "TypeScript",
+        updatedAt: "2026-12-28T00:00:00Z",
+      },
+    ]);
+
+    const onAskAi = vi.fn();
+    const onCiFail = vi.fn();
+
+    const { baseElement } = render(
+      <GitHubPanel
+        auth={{
+          connected: true,
+          status: "connected",
+          activeAccount: {
+            id: "1",
+            login: "dzshowrav",
+            name: "Showrav",
+            email: "dev@example.com",
+            avatarUrl: "",
+            scopes: ["repo", "workflow"],
+            source: "device",
+            status: "connected",
+            updatedAt: Date.now(),
+          },
+          accounts: [],
+          oauthConfigured: true,
+          oauthClientIdHint: "Ov23li…1234",
+          ghCliAvailable: true,
+          updatedAt: Date.now(),
+        }}
+        onAuthChange={vi.fn()}
+        gitStatus={{
+          isRepo: true,
+          branch: "feat/sidebar",
+          upstream: "origin/feat/sidebar",
+          ahead: 0,
+          behind: 0,
+          remoteUrl: "https://github.com/dzshowrav/FREE-CODE.git",
+          ownerRepo: "dzshowrav/FREE-CODE",
+          staged: [],
+          unstaged: [],
+          untracked: [],
+          conflicts: [],
+          totalChanges: 0,
+          dirty: false,
+          branches: ["main", "feat/sidebar"],
+          updatedAt: Date.now(),
+        }}
+        gitCommits={[]}
+        gitStashes={[]}
+        onGitStatusChange={vi.fn()}
+        onRefreshGit={vi.fn()}
+        onCiFailureChange={onCiFail}
+        onAskAi={onAskAi}
+      />,
+    );
+
+    expect(screen.getByText("@dzshowrav")).toBeTruthy();
+    expect(screen.getByText("dzshowrav/FREE-CODE")).toBeTruthy();
+
+    // PRs tab + Ask AI to review
+    fireEvent.click(screen.getByRole("tab", { name: "PRs" }));
+    await waitFor(() => expect(screen.getByText("#12 Add double-layer sidebar")).toBeTruthy());
+    fireEvent.click(screen.getByText("#12 Add double-layer sidebar"));
+    await waitFor(() => expect(prFilesSpy).toHaveBeenCalledWith(12, "dzshowrav/FREE-CODE"));
+    fireEvent.click(screen.getByRole("button", { name: /Ask AI to review/i }));
+    expect(onAskAi).toHaveBeenCalledWith(expect.stringContaining("Review GitHub PR #12"));
+
+    // Issues tab + Ask AI to solve
+    fireEvent.click(screen.getByRole("tab", { name: "Issues" }));
+    await waitFor(() => expect(screen.getByText("#5 Fix horizontal scroll overflow")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Ask AI to solve/i }));
+    expect(onAskAi).toHaveBeenCalledWith(expect.stringContaining("Issue #5"));
+
+    // CI tab + ciFailed callback + Ask AI to fix failure
+    fireEvent.click(screen.getByRole("tab", { name: "CI" }));
+    await waitFor(() => expect(screen.getByText("Android CI #88")).toBeTruthy());
+    expect(onCiFail).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByText("Android CI #88"));
+    await waitFor(() => expect(screen.getByText("Build APK")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Ask AI to fix failure/i }));
+    await waitFor(() =>
+      expect(onAskAi).toHaveBeenCalledWith(expect.stringContaining("Unresolved reference foo")),
+    );
+
+    // Repos tab
+    fireEvent.click(screen.getByRole("tab", { name: "Repos" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy());
+    assertZeroNativeStockChrome(baseElement);
+
+    prSpy.mockRestore();
+    prFilesSpy.mockRestore();
+    issueSpy.mockRestore();
+    ciRunsSpy.mockRestore();
+    ciJobsSpy.mockRestore();
+    ciLogsSpy.mockRestore();
+    reposSpy.mockRestore();
   });
 
   it("supports Phase 4 Agents CRUD UI, Saved Rules Add/Edit/Delete UI, and fallback tools endpoint", async () => {

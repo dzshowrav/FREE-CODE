@@ -30,6 +30,7 @@ android {
 
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"${project.ext.packageVariant}\""
         buildConfigField "String", "FREECODE_VERSION_NAME", "\"${project.ext.versionTag}\""
+        buildConfigField "String", "GITHUB_OAUTH_CLIENT_ID", "\"${(System.getenv("GITHUB_OAUTH_CLIENT_ID") ?: "").replace("\"", "")}\""
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "dev.freecode.app"
         manifestPlaceholders.TERMUX_APP_NAME = "FREE-CODE"

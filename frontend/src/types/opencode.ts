@@ -574,3 +574,189 @@ export interface AppUpdateState {
   error: string | null;
   errorCode: string | null;
 }
+
+export type GithubAuthSource = "device" | "pat" | "gh-cli";
+export type GithubAccountStatus = "connected" | "needs_reauth";
+
+export interface GithubAccountPublic {
+  id: string;
+  login: string;
+  name: string;
+  email: string;
+  avatarUrl: string;
+  scopes: string[];
+  source: GithubAuthSource;
+  status: GithubAccountStatus;
+  updatedAt: number;
+}
+
+export interface GithubAuthStatusSnapshot {
+  connected: boolean;
+  status: "disconnected" | "connected" | "needs_reauth";
+  activeAccount: GithubAccountPublic | null;
+  accounts: GithubAccountPublic[];
+  oauthConfigured: boolean;
+  oauthClientIdHint: string;
+  ghCliAvailable: boolean;
+  updatedAt: number;
+  error?: string;
+}
+
+export interface GithubDeviceFlowStartResult {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface GithubDeviceFlowPollResult {
+  status: "pending" | "slow_down" | "authorized" | "expired" | "denied" | "error";
+  interval?: number;
+  error?: string;
+  authStatus?: GithubAuthStatusSnapshot;
+}
+
+// next19.md Phase 3: Local Git types
+export interface GitFileEntry {
+  path: string;
+  oldPath?: string;
+  code: string;
+  group: "staged" | "unstaged" | "untracked" | "conflict";
+}
+
+export interface GitStatusSnapshot {
+  isRepo: boolean;
+  branch: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  remoteUrl: string;
+  ownerRepo: string;
+  staged: GitFileEntry[];
+  unstaged: GitFileEntry[];
+  untracked: GitFileEntry[];
+  conflicts: GitFileEntry[];
+  totalChanges: number;
+  dirty: boolean;
+  branches: string[];
+  updatedAt: number;
+}
+
+export interface GitDiffResult {
+  path: string;
+  staged: boolean;
+  diff: string;
+  truncated: boolean;
+}
+
+export interface GitCommitEntry {
+  hash: string;
+  shortHash: string;
+  author: string;
+  email: string;
+  dateIso: string;
+  relativeTime: string;
+  subject: string;
+}
+
+export interface GitStashEntry {
+  index: number;
+  ref: string;
+  message: string;
+}
+
+// next19.md Phase 4: Remote GitHub REST types
+export interface GithubRateLimitInfo {
+  limit: number;
+  remaining: number;
+  resetAt: number;
+}
+
+export interface GithubRepoItem {
+  id: number;
+  name: string;
+  fullName: string;
+  description: string;
+  private: boolean;
+  defaultBranch: string;
+  htmlUrl: string;
+  cloneUrl: string;
+  stars: number;
+  openIssues: number;
+  language: string;
+  updatedAt: string;
+}
+
+export interface GithubPrItem {
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  author: string;
+  headRef: string;
+  baseRef: string;
+  htmlUrl: string;
+  body: string;
+  comments: number;
+  createdAt: string;
+  updatedAt: string;
+  mergeable?: boolean | null;
+}
+
+export interface GithubPrFileItem {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface GithubIssueItem {
+  number: number;
+  title: string;
+  state: string;
+  author: string;
+  labels: string[];
+  htmlUrl: string;
+  body: string;
+  comments: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GithubCiRunItem {
+  id: number;
+  name: string;
+  workflowId: number;
+  headBranch: string;
+  headSha: string;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  htmlUrl: string;
+  runNumber: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GithubCiJobItem {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string;
+  completedAt: string;
+  steps: Array<{ name: string; status: string; conclusion: string | null }>;
+}
+
+export interface GithubReleaseItem {
+  id: number;
+  tagName: string;
+  name: string;
+  body: string;
+  draft: boolean;
+  prerelease: boolean;
+  htmlUrl: string;
+  publishedAt: string;
+}

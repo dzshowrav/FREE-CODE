@@ -76,6 +76,7 @@ interface ChatThreadProps {
   onRemoveAttachment: (index: number) => void;
   onAttachFile: () => void;
   onSend: (text: string) => void;
+  prefillDraft?: { nonce: number; text: string } | null;
   onRunSlashCommand: (cmd: BuiltinSlashCommand, args: string) => void;
   onInterrupt: () => void;
   onOpenDiffPanel: () => void;
@@ -221,6 +222,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   suggestions = [],
   onDismissSuggestion,
   onMarketplaceInstalled,
+  prefillDraft = null,
 }) => {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -240,6 +242,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [isUserScrolling, setIsUserScrolling] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastPrefillNonceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!prefillDraft || prefillDraft.nonce === lastPrefillNonceRef.current) return;
+    lastPrefillNonceRef.current = prefillDraft.nonce;
+    setDraft(prefillDraft.text);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, [prefillDraft]);
   const [chipMenu, setChipMenu] = useState<{
     kind: "agent" | "effort";
     bottom: number;

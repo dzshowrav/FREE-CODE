@@ -2005,6 +2005,13 @@ class BootstrapManager(private val context: Context) {
                 |- Do **not** assume Docker, systemd, or native X11/Wayland GUI apps work locally. Use remote servers or GitHub Actions CI for heavy builds (Gradle/APK/Docker).
                 |- Never hardcode `/data/data/com.termux/...` paths — always use `${'$'}PREFIX` (`${prefixDir.absolutePath}`) and `${'$'}HOME` (`${homeDir.absolutePath}`).
                 |
+                |## Unified GitHub & Git Tools
+                |- Frontend Sidebar (`GitHub` rail icon), AI tools, `git`, and `gh` CLI share **one** live-synced login vault (`github-auth.json`, mode `0600`) and loopback credential helper (`freecode-git-cred`). Never print or ask for raw GitHub tokens.
+                |- Use the built-in `freecode-core` Git/GitHub tools instead of raw shell `curl` calls:
+                |  - Read: `github_auth_status`, `git_status`, `git_diff`, `git_log`, `github_repos`, `github_pr_list`, `github_pr_get`, `github_issue_list`, `github_ci_runs`, `github_ci_logs`, `github_releases`
+                |  - Write (gated in `Read Only` mode): `git_stage`, `git_commit`, `git_push`, `git_pull`, `git_branch`, `github_pr_create`, `github_pr_comment`, `github_issue_create`, `github_issue_comment`, `github_ci_rerun`, `github_release_create`
+                |  - Destructive (always requires `confirm: true`): `git_discard`, `git_force_push`, `git_branch_delete`, `github_pr_merge`, `github_pr_close`
+                |
                 |## Cross-Session Memory
                 |- Check `memory_list` before assuming past project facts; save durable decisions/fixes with `memory_write` / `memory_append`.
                 |
@@ -3231,6 +3238,7 @@ class BootstrapManager(private val context: Context) {
                 |    FREECODE_ANDROID_BRIDGE="${'$'}{FREECODE_ANDROID_BRIDGE:-}" \
                 |    FREECODE_ANDROID_TOKEN="${'$'}{FREECODE_ANDROID_TOKEN:-}" \
                 |    FREECODE_GATEWAY_PORT="${'$'}{FREECODE_GATEWAY_PORT:-}" \
+                |    OPENCODE_PASSWORD="${'$'}{OPENCODE_PASSWORD:-}" \
                 |    FREECODE_ACTIVE_ROOT="${'$'}{FREECODE_ACTIVE_ROOT:-}" \
                 |    FREECODE_PROMPT_STYLE="${'$'}{FREECODE_PROMPT_STYLE:-}" \
                 |    FREECODE_NERD_ICONS="${'$'}{FREECODE_NERD_ICONS:-}" \
@@ -3363,6 +3371,60 @@ class BootstrapManager(private val context: Context) {
                 |exec "${'$'}DST" "${'$'}@"
                 |""".trimMargin() + "\n"
             backupAndWrite("fc-run-exec", runExec)
+            ensureGitCredentialHelper(prefixDir)
+        }
+
+        /**
+         * next19.md Phase 2: Provisions executable `$PREFIX/bin/freecode-git-cred` (0755),
+         * a loopback-only Git credential helper for `github.com` that reads the active token
+         * from the local FREE-CODE gateway (zero plaintext token stored in `.git/config`)
+         * and gracefully falls back to `gh auth git-credential get` when the gateway is stopped.
+         */
+        fun ensureGitCredentialHelper(prefixDir: File): File {
+            val binDir = File(prefixDir, "bin").apply { mkdirs() }
+            val shBin = File(binDir, "sh").let { if (it.exists()) it.absolutePath else "/system/bin/sh" }
+            val curlBin = File(binDir, "curl").let { if (it.exists()) it.absolutePath else "curl" }
+            val nodeBin = File(binDir, "node").let { if (it.exists()) it.absolutePath else "node" }
+            val target = File(binDir, "freecode-git-cred")
+            val script = """
+                |#!$shBin
+                |# FREE-CODE native shim: freecode-git-cred (loopback GitHub credential helper)
+                |[ "${'$'}1" = "get" ] || exit 0
+                |HOST=""
+                |PROTO=""
+                |while IFS='=' read -r KEY VAL; do
+                |  case "${'$'}KEY" in
+                |    host) HOST="${'$'}VAL" ;;
+                |    protocol) PROTO="${'$'}VAL" ;;
+                |  esac
+                |done
+                |[ "${'$'}PROTO" = "https" ] || exit 0
+                |case "${'$'}HOST" in
+                |  *[!A-Za-z0-9.-]*) exit 0 ;;
+                |  github.com|*.github.com) ;;
+                |  *) exit 0 ;;
+                |esac
+                |if [ -n "${'$'}FREECODE_GATEWAY_PORT" ] && [ -n "${'$'}OPENCODE_PASSWORD" ]; then
+                |  RESP="${'$'}(printf 'user = "opencode:%s"\n' "${'$'}OPENCODE_PASSWORD" | "$curlBin" -fsS --max-time 3 --config - "http://127.0.0.1:${'$'}{FREECODE_GATEWAY_PORT}/api/experimental/github/auth/cred?host=${'$'}{HOST}" 2>/dev/null || true)"
+                |  if [ -n "${'$'}RESP" ] && command -v "$nodeBin" >/dev/null 2>&1; then
+                |    PARSED="${'$'}(printf '%s' "${'$'}RESP" | "$nodeBin" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);const d=j&&j.data;if(d&&d.token){process.stdout.write("username="+(d.username||"x-access-token")+"\npassword="+d.token+"\n");}}catch{}});' 2>/dev/null || true)"
+                |    if [ -n "${'$'}PARSED" ]; then
+                |      printf '%s\n' "${'$'}PARSED"
+                |      exit 0
+                |    fi
+                |  fi
+                |fi
+                |if command -v gh >/dev/null 2>&1; then
+                |  printf 'protocol=%s\nhost=%s\n\n' "${'$'}PROTO" "${'$'}HOST" | exec gh auth git-credential get
+                |fi
+                |exit 0
+                |""".trimMargin() + "\n"
+            runCatching {
+                target.writeText(script, Charsets.UTF_8)
+                runCatching { Os.chmod(target.absolutePath, 493) } // 0755
+                target.setExecutable(true, false)
+            }
+            return target
         }
 
         /**

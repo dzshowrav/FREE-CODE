@@ -244,7 +244,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 Release Notes
               </div>
               <div className="max-h-[42dvh] overflow-y-auto fc-scroll p-3 text-[12.5px]">
-                <MarkdownRenderer content={state.changelog} />
+                <MarkdownRenderer text={state.changelog} />
               </div>
             </div>
           )}

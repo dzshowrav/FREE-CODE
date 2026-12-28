@@ -178,7 +178,29 @@ class ApiKeyVault(context: Context) {
                 result = result.replace(secret, "[REDACTED]")
             }
         }
+        result = GITHUB_TOKEN_REGEX.replace(result, "[REDACTED]")
         return result
+    }
+
+    /**
+     * next19.md Phase 2: Encrypted mirror of non-secret GitHub auth metadata
+     * (never stores raw OAuth/PAT tokens inside SharedPreferences or WebView).
+     */
+    fun saveGithubAuthMeta(metaJson: String) {
+        val clean = metaJson.trim()
+        if (clean.isEmpty()) {
+            clearGithubAuthMeta()
+            return
+        }
+        // Extra safety: refuse to persist anything containing a recognizable GitHub token pattern
+        val safe = GITHUB_TOKEN_REGEX.replace(clean, "[REDACTED]")
+        writeString(KEY_GITHUB_AUTH_META, safe)
+    }
+
+    fun getGithubAuthMeta(): String? = readString(KEY_GITHUB_AUTH_META)
+
+    fun clearGithubAuthMeta() {
+        removeKeySafe(KEY_GITHUB_AUTH_META)
     }
 
     fun maskSecret(secret: String): String {
@@ -200,6 +222,8 @@ class ApiKeyVault(context: Context) {
         private const val PREFS_NAME = "freecode_secure_vault"
         private const val KEY_SERVER_PASSWORD = "server_loopback_password"
         private const val KEY_PREFIX_PROVIDER = "provider_key_"
+        private const val KEY_GITHUB_AUTH_META = "github_auth_meta_json"
+        private val GITHUB_TOKEN_REGEX = Regex("\\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\\b|\\bgithub_pat_[A-Za-z0-9_]{20,}\\b")
 
         private val PROVIDER_ENV_MAP: Map<String, List<String>> = mapOf(
             "anthropic" to listOf("ANTHROPIC_API_KEY"),

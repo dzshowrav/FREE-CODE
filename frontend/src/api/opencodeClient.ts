@@ -3553,6 +3553,511 @@ export class OpencodeApiClient {
     }>("/api/experimental/haptics", { method: "PUT", body: JSON.stringify({ intensity }) }, true);
     return res.data;
   }
+
+  // next19.md Phase 2: Unified GitHub Auth Vault
+  async getGithubAuthStatus(): Promise<import("../types/opencode").GithubAuthStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubAuthStatusSnapshot;
+    }>("/api/experimental/github/auth/status", {}, true);
+    return res.data;
+  }
+
+  async setGithubOauthClientId(
+    clientId: string,
+  ): Promise<import("../types/opencode").GithubAuthStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubAuthStatusSnapshot;
+    }>("/api/experimental/github/auth/client-id", {
+      method: "PUT",
+      body: JSON.stringify({ clientId }),
+    });
+    return res.data;
+  }
+
+  async startGithubDeviceFlow(
+    clientId?: string,
+  ): Promise<import("../types/opencode").GithubDeviceFlowStartResult> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubDeviceFlowStartResult;
+    }>("/api/experimental/github/auth/device/start", {
+      method: "POST",
+      body: JSON.stringify(clientId ? { clientId } : {}),
+    });
+    return res.data;
+  }
+
+  async pollGithubDeviceFlow(
+    flowId: string,
+  ): Promise<import("../types/opencode").GithubDeviceFlowPollResult> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubDeviceFlowPollResult;
+    }>(`/api/experimental/github/auth/device/status?flowId=${encodeURIComponent(flowId)}`);
+    return res.data;
+  }
+
+  async cancelGithubDeviceFlow(flowId: string): Promise<void> {
+    await this.request("/api/experimental/github/auth/device/cancel", {
+      method: "POST",
+      body: JSON.stringify({ flowId }),
+    });
+  }
+
+  async loginGithubWithPat(
+    token: string,
+  ): Promise<import("../types/opencode").GithubAuthStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubAuthStatusSnapshot;
+    }>("/api/experimental/github/auth/pat", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    return res.data;
+  }
+
+  async importGithubFromGhCli(): Promise<import("../types/opencode").GithubAuthStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubAuthStatusSnapshot;
+    }>("/api/experimental/github/auth/import-gh", { method: "POST" });
+    return res.data;
+  }
+
+  async switchGithubAccount(
+    accountId: string,
+  ): Promise<import("../types/opencode").GithubAuthStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubAuthStatusSnapshot;
+    }>("/api/experimental/github/auth/switch", {
+      method: "POST",
+      body: JSON.stringify({ accountId }),
+    });
+    return res.data;
+  }
+
+  async logoutGithub(
+    clearGhCli = false,
+  ): Promise<import("../types/opencode").GithubAuthStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubAuthStatusSnapshot;
+    }>("/api/experimental/github/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({ clearGhCli }),
+    });
+    return res.data;
+  }
+
+  // next19.md Phase 3: Safe Local Git API
+  async getGitStatus(): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/status", {}, true);
+    return res.data;
+  }
+
+  async getGitDiff(
+    filePath: string,
+    staged: boolean,
+  ): Promise<import("../types/opencode").GitDiffResult> {
+    const q = new URLSearchParams({ path: filePath, staged: staged ? "1" : "0" });
+    const res = await this.request<{
+      data: import("../types/opencode").GitDiffResult;
+    }>(`/api/experimental/git/diff?${q.toString()}`);
+    return res.data;
+  }
+
+  async stageGitPaths(
+    paths: string[] | "all",
+  ): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/stage", {
+      method: "POST",
+      body: JSON.stringify(paths === "all" ? { all: true } : { paths }),
+    });
+    return res.data;
+  }
+
+  async unstageGitPaths(
+    paths: string[] | "all",
+  ): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/unstage", {
+      method: "POST",
+      body: JSON.stringify(paths === "all" ? { all: true } : { paths }),
+    });
+    return res.data;
+  }
+
+  async discardGitPaths(
+    paths: string[],
+  ): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/discard", {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    });
+    return res.data;
+  }
+
+  async commitGitChanges(
+    message: string,
+  ): Promise<{ hash: string; status: import("../types/opencode").GitStatusSnapshot }> {
+    const res = await this.request<{
+      data: { hash: string; status: import("../types/opencode").GitStatusSnapshot };
+    }>("/api/experimental/git/commit", {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+    return res.data;
+  }
+
+  async generateGitCommitMessage(): Promise<{ message: string; source: string }> {
+    const res = await this.request<{ data: { message: string; source: string } }>(
+      "/api/experimental/git/commit-message",
+      { method: "POST" },
+    );
+    return res.data;
+  }
+
+  async pullGit(): Promise<{ output: string; status: import("../types/opencode").GitStatusSnapshot }> {
+    const res = await this.request<{
+      data: { output: string; status: import("../types/opencode").GitStatusSnapshot };
+    }>("/api/experimental/git/pull", { method: "POST" });
+    return res.data;
+  }
+
+  async pushGit(
+    force = false,
+    confirmForce = false,
+  ): Promise<{ output: string; status: import("../types/opencode").GitStatusSnapshot }> {
+    const res = await this.request<{
+      data: { output: string; status: import("../types/opencode").GitStatusSnapshot };
+    }>("/api/experimental/git/push", {
+      method: "POST",
+      body: JSON.stringify({ force, confirmForce }),
+    });
+    return res.data;
+  }
+
+  async getGitLog(limit = 40): Promise<import("../types/opencode").GitCommitEntry[]> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitCommitEntry[];
+    }>(`/api/experimental/git/log?limit=${Math.max(1, Math.min(200, limit))}`);
+    return res.data;
+  }
+
+  async createGitBranch(
+    name: string,
+    checkout = true,
+  ): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/branch/create", {
+      method: "POST",
+      body: JSON.stringify({ name, checkout }),
+    });
+    return res.data;
+  }
+
+  async deleteGitBranch(
+    name: string,
+    force = false,
+  ): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/branch/delete", {
+      method: "POST",
+      body: JSON.stringify({ name, force }),
+    });
+    return res.data;
+  }
+
+  async mergeGitBranch(
+    name: string,
+  ): Promise<{ output: string; status: import("../types/opencode").GitStatusSnapshot }> {
+    const res = await this.request<{
+      data: { output: string; status: import("../types/opencode").GitStatusSnapshot };
+    }>("/api/experimental/git/branch/merge", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    return res.data;
+  }
+
+  async listGitStashes(): Promise<import("../types/opencode").GitStashEntry[]> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStashEntry[];
+    }>("/api/experimental/git/stash");
+    return res.data;
+  }
+
+  async saveGitStash(
+    message = "",
+    includeUntracked = true,
+  ): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/stash/save", {
+      method: "POST",
+      body: JSON.stringify({ message, includeUntracked }),
+    });
+    return res.data;
+  }
+
+  async popGitStash(index = 0): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/stash/pop", {
+      method: "POST",
+      body: JSON.stringify({ index }),
+    });
+    return res.data;
+  }
+
+  async dropGitStash(index = 0): Promise<import("../types/opencode").GitStashEntry[]> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStashEntry[];
+    }>("/api/experimental/git/stash/drop", {
+      method: "POST",
+      body: JSON.stringify({ index }),
+    });
+    return res.data;
+  }
+
+  async initGitRepo(): Promise<import("../types/opencode").GitStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").GitStatusSnapshot;
+    }>("/api/experimental/git/init", { method: "POST" });
+    return res.data;
+  }
+
+  // next19.md Phase 4: Remote GitHub REST API
+  async listGithubRepos(query = ""): Promise<import("../types/opencode").GithubRepoItem[]> {
+    const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+    const res = await this.request<{
+      data: import("../types/opencode").GithubRepoItem[];
+    }>(`/api/experimental/github/repos${qs}`, {}, true);
+    return res.data;
+  }
+
+  async createGithubRepo(input: {
+    name: string;
+    description?: string;
+    private?: boolean;
+    autoInit?: boolean;
+  }): Promise<import("../types/opencode").GithubRepoItem> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubRepoItem;
+    }>("/api/experimental/github/repos", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  }
+
+  async cloneGithubRepo(input: {
+    url: string;
+    destDir?: string;
+    folderName?: string;
+  }): Promise<{ ok: boolean; jobId?: string; repoName?: string; targetDir?: string }> {
+    const res = await this.request<{
+      data: { ok: boolean; jobId?: string; repoName?: string; targetDir?: string };
+    }>("/api/experimental/github/repos/clone", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  }
+
+  async listGithubPrs(
+    state: "open" | "closed" | "all" = "open",
+    repo?: string,
+  ): Promise<import("../types/opencode").GithubPrItem[]> {
+    const q = new URLSearchParams({ state });
+    if (repo) q.set("repo", repo);
+    const res = await this.request<{
+      data: import("../types/opencode").GithubPrItem[];
+    }>(`/api/experimental/github/prs?${q.toString()}`);
+    return res.data;
+  }
+
+  async getGithubPrFiles(
+    prNumber: number,
+    repo?: string,
+  ): Promise<import("../types/opencode").GithubPrFileItem[]> {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const res = await this.request<{
+      data: import("../types/opencode").GithubPrFileItem[];
+    }>(`/api/experimental/github/prs/${prNumber}/files${qs}`);
+    return res.data;
+  }
+
+  async createGithubPr(input: {
+    title: string;
+    body?: string;
+    head: string;
+    base: string;
+    draft?: boolean;
+    repo?: string;
+  }): Promise<import("../types/opencode").GithubPrItem> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubPrItem;
+    }>("/api/experimental/github/prs", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  }
+
+  async commentGithubPr(prNumber: number, body: string, repo?: string): Promise<void> {
+    await this.request(`/api/experimental/github/prs/${prNumber}/comment`, {
+      method: "POST",
+      body: JSON.stringify({ body, repo }),
+    });
+  }
+
+  async mergeGithubPr(
+    prNumber: number,
+    method: "merge" | "squash" | "rebase" = "squash",
+    repo?: string,
+  ): Promise<{ merged: boolean; message: string; sha: string }> {
+    const res = await this.request<{
+      data: { merged: boolean; message: string; sha: string };
+    }>(`/api/experimental/github/prs/${prNumber}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ method, repo }),
+    });
+    return res.data;
+  }
+
+  async closeGithubPr(prNumber: number, repo?: string): Promise<void> {
+    await this.request(`/api/experimental/github/prs/${prNumber}/close`, {
+      method: "POST",
+      body: JSON.stringify({ repo }),
+    });
+  }
+
+  async listGithubIssues(
+    state: "open" | "closed" | "all" = "open",
+    repo?: string,
+  ): Promise<import("../types/opencode").GithubIssueItem[]> {
+    const q = new URLSearchParams({ state });
+    if (repo) q.set("repo", repo);
+    const res = await this.request<{
+      data: import("../types/opencode").GithubIssueItem[];
+    }>(`/api/experimental/github/issues?${q.toString()}`);
+    return res.data;
+  }
+
+  async createGithubIssue(input: {
+    title: string;
+    body?: string;
+    labels?: string[];
+    repo?: string;
+  }): Promise<import("../types/opencode").GithubIssueItem> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubIssueItem;
+    }>("/api/experimental/github/issues", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  }
+
+  async commentGithubIssue(issueNumber: number, body: string, repo?: string): Promise<void> {
+    await this.request(`/api/experimental/github/issues/${issueNumber}/comment`, {
+      method: "POST",
+      body: JSON.stringify({ body, repo }),
+    });
+  }
+
+  async updateGithubIssue(
+    issueNumber: number,
+    patch: { state?: "open" | "closed"; labels?: string[]; title?: string; repo?: string },
+  ): Promise<import("../types/opencode").GithubIssueItem> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubIssueItem;
+    }>(`/api/experimental/github/issues/${issueNumber}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    return res.data;
+  }
+
+  async listGithubCiRuns(
+    repo?: string,
+    perPage = 20,
+  ): Promise<import("../types/opencode").GithubCiRunItem[]> {
+    const q = new URLSearchParams({ perPage: String(perPage) });
+    if (repo) q.set("repo", repo);
+    const res = await this.request<{
+      data: import("../types/opencode").GithubCiRunItem[];
+    }>(`/api/experimental/github/ci/runs?${q.toString()}`);
+    return res.data;
+  }
+
+  async listGithubCiJobs(
+    runId: number,
+    repo?: string,
+  ): Promise<import("../types/opencode").GithubCiJobItem[]> {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const res = await this.request<{
+      data: import("../types/opencode").GithubCiJobItem[];
+    }>(`/api/experimental/github/ci/runs/${runId}/jobs${qs}`);
+    return res.data;
+  }
+
+  async getGithubCiJobLogs(
+    jobId: number,
+    repo?: string,
+  ): Promise<{ jobId: number; log: string }> {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const res = await this.request<{
+      data: { jobId: number; log: string };
+    }>(`/api/experimental/github/ci/jobs/${jobId}/logs${qs}`);
+    return res.data;
+  }
+
+  async rerunGithubCiRun(runId: number, repo?: string): Promise<void> {
+    await this.request(`/api/experimental/github/ci/runs/${runId}/rerun`, {
+      method: "POST",
+      body: JSON.stringify({ repo }),
+    });
+  }
+
+  async cancelGithubCiRun(runId: number, repo?: string): Promise<void> {
+    await this.request(`/api/experimental/github/ci/runs/${runId}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ repo }),
+    });
+  }
+
+  async listGithubReleases(repo?: string): Promise<import("../types/opencode").GithubReleaseItem[]> {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const res = await this.request<{
+      data: import("../types/opencode").GithubReleaseItem[];
+    }>(`/api/experimental/github/releases${qs}`);
+    return res.data;
+  }
+
+  async createGithubRelease(input: {
+    tagName: string;
+    name?: string;
+    body?: string;
+    draft?: boolean;
+    prerelease?: boolean;
+    prevTag?: string;
+    repo?: string;
+  }): Promise<import("../types/opencode").GithubReleaseItem> {
+    const res = await this.request<{
+      data: import("../types/opencode").GithubReleaseItem;
+    }>("/api/experimental/github/releases", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.data;
+  }
 }
 
 export function isPermissionNotFoundError(err: unknown): boolean {

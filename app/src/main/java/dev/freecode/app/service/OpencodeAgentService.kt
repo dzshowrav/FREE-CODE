@@ -472,6 +472,10 @@ class OpencodeAgentService : Service() {
             env["OPENCODE_CHANNEL"] = "latest"
             env["OPENCODE_FLAGS"] = "todo,artifacts,session_asset,sqlite_fts,subagent_join,mcp_apps"
             env["OPENCODE_PASSWORD"] = vault.getOrCreateServerPassword()
+            val ghClientId = dev.freecode.app.BuildConfig.GITHUB_OAUTH_CLIENT_ID.trim()
+            if (ghClientId.isNotEmpty()) {
+                env["FREECODE_GITHUB_CLIENT_ID"] = ghClientId
+            }
             ensureDefaultOpencodeConfig(home)
 
             // Inject stored provider API keys directly into child process env only (never logged).

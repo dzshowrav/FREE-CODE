@@ -60,6 +60,9 @@ interface NativeInterface {
   skipAppUpdateVersion?(version: string): boolean;
   clearSkippedAppUpdateVersion?(): boolean;
   clearAppUpdateCache?(): boolean;
+  syncGithubAuthMeta?(json: string): boolean;
+  getGithubAuthMeta?(): string;
+  clearGithubAuthMeta?(): boolean;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -582,5 +585,17 @@ export const nativeBridge = {
 
   clearAppUpdateCache(): boolean {
     return Boolean(getNative()?.clearAppUpdateCache?.());
+  },
+
+  syncGithubAuthMeta(metaJson: string): boolean {
+    return Boolean(getNative()?.syncGithubAuthMeta?.(metaJson));
+  },
+
+  getGithubAuthMeta(): string {
+    return getNative()?.getGithubAuthMeta?.() ?? "";
+  },
+
+  clearGithubAuthMeta(): boolean {
+    return Boolean(getNative()?.clearGithubAuthMeta?.());
   },
 };

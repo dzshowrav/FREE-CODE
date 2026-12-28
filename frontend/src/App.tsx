@@ -27,6 +27,10 @@ import type {
   CustomProviderConfig,
   FileDiffInfo,
   FsEntry,
+  GitCommitEntry,
+  GithubAuthStatusSnapshot,
+  GitStashEntry,
+  GitStatusSnapshot,
   IntegrationInfo,
   McpResourceCatalog,
   McpServerConfigInput,
@@ -56,6 +60,7 @@ import { CustomClipboardBar } from "./components/ui/CustomClipboardBar";
 import { isFreeModel } from "./utils/modelPricing";
 import { ChatThread } from "./components/ChatThread";
 import { SessionDrawer } from "./components/SessionDrawer";
+import type { SidebarPanelView } from "./components/sidebar/ActivityRail";
 import { ArtifactPanel, type LocalPreviewArtifact } from "./components/ArtifactPanel";
 import type { PresentedFileItem } from "./components/PresentedFilesCard";
 import type { InteractivePromptItem } from "./components/InteractivePromptCard";
@@ -144,6 +149,12 @@ export const App: React.FC = () => {
   const [sidebarCollapsedDesktop, setSidebarCollapsedDesktop] = useState<boolean>(
     () => localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED) === "true",
   );
+  const [sidebarView, setSidebarView] = useState<SidebarPanelView>(() => {
+    const saved = localStorage.getItem("freecode:sidebar-view");
+    return saved === "files" || saved === "github" || saved === "studio" || saved === "security"
+      ? saved
+      : "chats";
+  });
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [artifactInitialTab, setArtifactInitialTab] = useState<"artifacts" | "outputs" | "diffs" | "files">("artifacts");
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -333,6 +344,76 @@ export const App: React.FC = () => {
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateState | null>(() =>
     nativeBridge.getAppUpdateState(),
   );
+  const [githubAuth, setGithubAuth] = useState<GithubAuthStatusSnapshot | null>(() => {
+    try {
+      const raw = nativeBridge.getGithubAuthMeta();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as GithubAuthStatusSnapshot;
+      return parsed && typeof parsed.status === "string" ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const applyGithubAuth = useCallback((next: GithubAuthStatusSnapshot) => {
+    setGithubAuth(next);
+    try {
+      if (next.status === "disconnected") {
+        nativeBridge.clearGithubAuthMeta();
+      } else {
+        nativeBridge.syncGithubAuthMeta(
+          JSON.stringify({
+            connected: next.connected,
+            status: next.status,
+            oauthConfigured: next.oauthConfigured,
+            updatedAt: next.updatedAt,
+            activeAccount: next.activeAccount,
+          }),
+        );
+      }
+    } catch {
+      // Non-fatal mirror sync
+    }
+  }, []);
+  const [gitStatus, setGitStatus] = useState<GitStatusSnapshot | null>(null);
+  const [gitCommits, setGitCommits] = useState<GitCommitEntry[]>([]);
+  const [gitStashes, setGitStashes] = useState<GitStashEntry[]>([]);
+  const [gitLoading, setGitLoading] = useState(false);
+  const [ciFailed, setCiFailed] = useState(false);
+  const [githubRefreshSignal, setGithubRefreshSignal] = useState(0);
+  const [prefillDraft, setPrefillDraft] = useState<{ nonce: number; text: string } | null>(null);
+
+  const applyGitStatus = useCallback((next: GitStatusSnapshot) => {
+    setGitStatus(next);
+    setGitState({
+      isRepo: next.isRepo,
+      current: next.branch,
+      branches: next.branches,
+      dirty: next.dirty,
+    });
+  }, []);
+
+  const refreshGitAll = useCallback(async () => {
+    setGitLoading(true);
+    try {
+      const st = await opencodeClient.getGitStatus();
+      applyGitStatus(st);
+      if (st.isRepo) {
+        const [log, stashList] = await Promise.all([
+          opencodeClient.getGitLog(40).catch(() => []),
+          opencodeClient.listGitStashes().catch(() => []),
+        ]);
+        setGitCommits(log);
+        setGitStashes(stashList);
+      } else {
+        setGitCommits([]);
+        setGitStashes([]);
+      }
+    } catch {
+      // Keep prior state cleanly when backend is offline
+    } finally {
+      setGitLoading(false);
+    }
+  }, [applyGitStatus]);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [dismissedUpdateBannerVer, setDismissedUpdateBannerVer] = useState<string>("");
 
@@ -351,6 +432,14 @@ export const App: React.FC = () => {
     if (initial) setAppUpdateState(initial);
     return () => window.removeEventListener("freecode:update-state", onUpdateState);
   }, []);
+
+  const activeWsRoot = workspaceState.activeRoot;
+  useEffect(() => {
+    if (serviceStatus.status === "running" || serviceStatus.status === "idle") {
+      void opencodeClient.getGithubAuthStatus().then(applyGithubAuth).catch(() => {});
+      void refreshGitAll();
+    }
+  }, [serviceStatus.status, activeWsRoot, refreshGitAll, applyGithubAuth]);
 
   const hasVisibleAppUpdate = Boolean(
     appUpdateState &&
@@ -1437,7 +1526,8 @@ export const App: React.FC = () => {
         evType === "freecode.terminal.style.updated" ||
         evType === "freecode.mcp.updated" ||
         evType === "freecode.permission.mode.updated" ||
-        evType === "freecode.haptics.updated"
+        evType === "freecode.haptics.updated" ||
+        evType === "freecode.github.updated"
       ) {
         if (evType === "freecode.files.presented") {
           const payload = (ev.data || {}) as {
@@ -1557,6 +1647,32 @@ export const App: React.FC = () => {
             hp.intensity === "strong"
           ) {
             setHapticIntensity(hp.intensity);
+          }
+        } else if (evType === "freecode.github.updated") {
+          const payload = (ev.data || {}) as {
+            scope?: string;
+            auth?: GithubAuthStatusSnapshot;
+            status?: GitStatusSnapshot;
+          };
+          if (payload.scope === "git") {
+            if (payload.status && typeof payload.status.isRepo === "boolean") {
+              applyGitStatus(payload.status);
+            }
+            void refreshGitAll();
+          } else if (
+            payload.scope === "prs" ||
+            payload.scope === "issues" ||
+            payload.scope === "ci" ||
+            payload.scope === "repos" ||
+            payload.scope === "releases"
+          ) {
+            setGithubRefreshSignal((n) => n + 1);
+          } else if (payload.auth && typeof payload.auth.status === "string") {
+            applyGithubAuth(payload.auth);
+            setGithubRefreshSignal((n) => n + 1);
+          } else {
+            void opencodeClient.getGithubAuthStatus().then(applyGithubAuth).catch(() => {});
+            setGithubRefreshSignal((n) => n + 1);
           }
         }
         if (typeof window !== "undefined") {
@@ -2829,6 +2945,32 @@ export const App: React.FC = () => {
         activeInstructionTitle={activeInstruction?.title}
         activeWorkspaceName={workspaceState.activeName}
         activeWorkspacePath={workspaceState.activeRoot || storageStatus.workspaceDir}
+        activeView={sidebarView}
+        onChangeView={(view) => {
+          setSidebarView(view);
+          localStorage.setItem("freecode:sidebar-view", view);
+        }}
+        settingsActive={activeTab === "settings"}
+        gitChangeCount={gitStatus?.totalChanges ?? 0}
+        ciFailed={ciFailed}
+        hasAppUpdate={hasVisibleAppUpdate}
+        githubAuth={githubAuth}
+        onGithubAuthChange={applyGithubAuth}
+        gitStatus={gitStatus}
+        gitCommits={gitCommits}
+        gitStashes={gitStashes}
+        gitLoading={gitLoading}
+        githubRefreshSignal={githubRefreshSignal}
+        onGitStatusChange={applyGitStatus}
+        onGitStashesChange={setGitStashes}
+        onRefreshGit={() => void refreshGitAll()}
+        onCiFailureChange={setCiFailed}
+        onAskAiPrompt={(prompt) => {
+          setActiveTab("chat");
+          setPrefillDraft({ nonce: Date.now(), text: prompt });
+          pushToast("Prompt added to composer — review & send", "info");
+        }}
+        onToast={pushToast}
         onOpenWelcomeScreen={() => setShowWelcomeScreen(true)}
         onOpenInstructions={() => setInstructionsOpen(true)}
         onOpenToolsHub={() => {
@@ -3088,6 +3230,7 @@ export const App: React.FC = () => {
                   setAttachSheetOpen(true);
                 }}
                 onSend={(text) => void handleSend(text)}
+                prefillDraft={prefillDraft}
                 onRunSlashCommand={(cmd, args) => void handleRunSlashCommand(cmd, args)}
                 onInterrupt={() => void handleInterrupt()}
                 onOpenDiffPanel={() => {

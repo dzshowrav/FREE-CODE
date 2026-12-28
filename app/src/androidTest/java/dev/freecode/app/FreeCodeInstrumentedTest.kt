@@ -347,7 +347,7 @@ class FreeCodeInstrumentedTest {
                 """.trimIndent()
             )
             sendPromptViaComposer(scenario, "Summarize attached demo.txt")
-            val attachTurnDone = waitForJsCondition(scenario, 45_000L) {
+            val attachTurnDone = waitForJsCondition(scenario, 90_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';

@@ -986,6 +986,51 @@ class FreeCodeBridge(
         onTriggerHaptic(clean)
     }
 
+    @JavascriptInterface
+    fun syncGithubAuthMeta(json: String): Boolean {
+        return runCatching {
+            val trimmed = json.trim()
+            if (trimmed.isEmpty()) {
+                vault.clearGithubAuthMeta()
+                return@runCatching true
+            }
+            val parsed = JSONObject(trimmed)
+            val safe = JSONObject().apply {
+                put("connected", parsed.optBoolean("connected", false))
+                put("status", parsed.optString("status", "disconnected"))
+                put("oauthConfigured", parsed.optBoolean("oauthConfigured", false))
+                put("updatedAt", parsed.optLong("updatedAt", System.currentTimeMillis()))
+                parsed.optJSONObject("activeAccount")?.let { acc ->
+                    put("activeAccount", JSONObject().apply {
+                        put("id", acc.optString("id"))
+                        put("login", acc.optString("login"))
+                        put("name", acc.optString("name"))
+                        put("email", acc.optString("email"))
+                        put("avatarUrl", acc.optString("avatarUrl"))
+                        put("source", acc.optString("source"))
+                        put("status", acc.optString("status"))
+                        acc.optJSONArray("scopes")?.let { put("scopes", it) }
+                    })
+                }
+            }
+            vault.saveGithubAuthMeta(safe.toString())
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun getGithubAuthMeta(): String {
+        return vault.getGithubAuthMeta() ?: ""
+    }
+
+    @JavascriptInterface
+    fun clearGithubAuthMeta(): Boolean {
+        return runCatching {
+            vault.clearGithubAuthMeta()
+            true
+        }.getOrDefault(false)
+    }
+
     companion object {
         private const val TERMINAL_PREFS_NAME = "freecode_terminal_prefs"
         private const val KEY_TERMINAL_PREFS_JSON = "prefs_json"
