@@ -537,3 +537,40 @@ export interface OpencodeEvent {
   location?: { directory: string };
   data: Record<string, any>;
 }
+
+export type AppUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "permission_needed"
+  | "ready_to_install"
+  | "error";
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseUrl: string;
+  publishedAt: string;
+  changelog: string;
+  isPreRelease: boolean;
+  assetName: string;
+  assetSize: number;
+  assetSha256: string;
+  downloadUrl: string;
+  downloadedBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number;
+  lastCheckedAt: number;
+  autoCheck: boolean;
+  skippedVersion: string;
+  cachedApkVersion: string;
+  cachedApkSize: number;
+  canInstallUnknownApps: boolean;
+  error: string | null;
+  errorCode: string | null;
+}

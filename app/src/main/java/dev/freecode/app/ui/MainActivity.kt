@@ -37,6 +37,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.termux.shared.termux.TermuxConstants
 import dev.freecode.app.bridge.FreeCodeBridge
+import dev.freecode.app.core.AppUpdateManager
 import dev.freecode.app.core.BootstrapManager
 import dev.freecode.app.security.ApiKeyVault
 import dev.freecode.app.service.OpencodeAgentService
@@ -54,6 +55,7 @@ class MainActivity : AppCompatActivity() {
         private set
 
     private lateinit var bootstrapManager: BootstrapManager
+    private lateinit var appUpdateManager: AppUpdateManager
     private lateinit var vault: ApiKeyVault
     private lateinit var bridge: FreeCodeBridge
 
@@ -196,6 +198,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         bootstrapManager = BootstrapManager(applicationContext)
+        appUpdateManager = AppUpdateManager(applicationContext) { stateJson ->
+            runOnUiThread {
+                if (this@MainActivity::webView.isInitialized) {
+                    dispatchWebEvent("freecode:update-state", stateJson)
+                }
+            }
+        }
+        appUpdateManager.cleanupIfAlreadyInstalled()
         vault = ApiKeyVault(applicationContext)
 
         val rootContainer = FrameLayout(this).apply {
@@ -281,6 +291,7 @@ class MainActivity : AppCompatActivity() {
             onRequestStorageAccess = { runOnUiThread { launchStoragePermissionRequest() } },
             onSetSystemBarTheme = { theme -> runOnUiThread { applySystemBarTheme(theme) } },
             onTriggerHaptic = { kind -> runOnUiThread { performWebHaptic(kind) } },
+            appUpdateManager = appUpdateManager,
             onInstallCppToolchain = {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val res = bootstrapManager.installOptionalCppToolchain { msg, pct ->
@@ -367,10 +378,19 @@ class MainActivity : AppCompatActivity() {
             bindService(Intent(this, OpencodeAgentService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
             triggerBootstrap()
         }
+        // Check all non-draft GitHub releases silently on every app launch (ETag 304 = 0 quota)
+        window.decorView.postDelayed({
+            if (!isFinishing && !isDestroyed && this::appUpdateManager.isInitialized) {
+                appUpdateManager.checkForUpdates(manual = false)
+            }
+        }, 1200L)
     }
 
     override fun onResume() {
         super.onResume()
+        if (this::appUpdateManager.isInitialized) {
+            appUpdateManager.onResumeMaybeContinueInstall()
+        }
         if (this::bridge.isInitialized && this::webView.isInitialized) {
             syncStorageStatusToWeb()
         }

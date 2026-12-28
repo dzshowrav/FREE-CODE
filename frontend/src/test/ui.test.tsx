@@ -8,6 +8,7 @@ import { CustomSwitch } from "../components/ui/CustomSwitch";
 import { ConfirmActionModal } from "../components/ui/ConfirmActionModal";
 import { SessionDrawer } from "../components/SessionDrawer";
 import { SettingsScreen } from "../components/SettingsScreen";
+import { AppUpdateModal } from "../components/AppUpdateModal";
 import { ModelPickerSheet } from "../components/ModelPickerSheet";
 import { AttachmentSheet } from "../components/AttachmentSheet";
 import { FormPromptDialog } from "../components/FormPromptDialog";
@@ -3673,5 +3674,159 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(appSrc).toContain("if (perms !== null)");
     expect(appSrc).toContain("onDismissPermission={handleDismissPermission}");
     expect(appSrc).toContain("onDismissForm={handleDismissForm}");
+  });
+
+  it("renders AppUpdateModal states and Settings App Updates section with zero stock chrome", () => {
+    const baseState = {
+      status: "available" as const,
+      currentVersion: "1.0.51",
+      latestVersion: "1.0.52-beta.1",
+      releaseName: "v1.0.52 Beta 1",
+      releaseUrl: "https://github.com/dzshowrav/FREE-CODE/releases/tag/v1.0.52-beta.1",
+      publishedAt: "2026-12-28T14:00:00Z",
+      changelog: "## What's Changed\n\n* In-app self-updater",
+      isPreRelease: true,
+      assetName: "app-release.apk",
+      assetSize: 130_000_000,
+      assetSha256: "a".repeat(64),
+      downloadUrl: "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.52-beta.1/app-release.apk",
+      downloadedBytes: 0,
+      speedBytesPerSec: 0,
+      etaSeconds: -1,
+      lastCheckedAt: Date.now(),
+      autoCheck: true,
+      skippedVersion: "",
+      cachedApkVersion: "",
+      cachedApkSize: 0,
+      canInstallUnknownApps: true,
+      error: null,
+      errorCode: null,
+    };
+
+    const onDownload = vi.fn();
+    const onCancel = vi.fn();
+    const onInstall = vi.fn();
+    const onGrant = vi.fn();
+    const onSkip = vi.fn();
+
+    const avail = render(
+      <AppUpdateModal
+        open
+        state={baseState}
+        onClose={vi.fn()}
+        onCheckNow={vi.fn()}
+        onDownload={onDownload}
+        onCancelDownload={onCancel}
+        onInstall={onInstall}
+        onOpenInstallPermission={onGrant}
+        onSkipVersion={onSkip}
+      />,
+    );
+    expect(screen.getByText("Pre-release")).toBeTruthy();
+    expect(screen.getByText(/SHA-256 verified/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Download & Update" }));
+    expect(onDownload).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Skip v1.0.52-beta.1" }));
+    expect(onSkip).toHaveBeenCalledWith("1.0.52-beta.1");
+    assertZeroNativeStockChrome(avail.baseElement);
+    avail.unmount();
+
+    const dl = render(
+      <AppUpdateModal
+        open
+        state={{
+          ...baseState,
+          status: "downloading",
+          downloadedBytes: 65_000_000,
+          speedBytesPerSec: 5_000_000,
+          etaSeconds: 13,
+        }}
+        onClose={vi.fn()}
+        onCheckNow={vi.fn()}
+        onDownload={onDownload}
+        onCancelDownload={onCancel}
+        onInstall={onInstall}
+        onOpenInstallPermission={onGrant}
+        onSkipVersion={onSkip}
+      />,
+    );
+    expect(screen.getByText(/50%/)).toBeTruthy();
+    expect(screen.getByText(/13s left/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    dl.unmount();
+
+    const perm = render(
+      <AppUpdateModal
+        open
+        state={{ ...baseState, status: "permission_needed" }}
+        onClose={vi.fn()}
+        onCheckNow={vi.fn()}
+        onDownload={onDownload}
+        onCancelDownload={onCancel}
+        onInstall={onInstall}
+        onOpenInstallPermission={onGrant}
+        onSkipVersion={onSkip}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Grant Permission" }));
+    expect(onGrant).toHaveBeenCalledTimes(1);
+    perm.unmount();
+
+    const ready = render(
+      <AppUpdateModal
+        open
+        state={{ ...baseState, status: "ready_to_install", cachedApkVersion: "1.0.52-beta.1", cachedApkSize: 130_000_000 }}
+        onClose={vi.fn()}
+        onCheckNow={vi.fn()}
+        onDownload={onDownload}
+        onCancelDownload={onCancel}
+        onInstall={onInstall}
+        onOpenInstallPermission={onGrant}
+        onSkipVersion={onSkip}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Install v1.0.52-beta.1" }));
+    expect(onInstall).toHaveBeenCalledTimes(1);
+    ready.unmount();
+
+    const onOpenModal = vi.fn();
+    const settings = render(
+      <SettingsScreen
+        theme="dark"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{ status: "idle", label: "Ready", detail: "", port: 4096, wakeLockHeld: false }}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          workspaceDir: "~/workspace",
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={async () => {}}
+        onDeleteProviderKey={vi.fn()}
+        logs={[]}
+        onRefreshData={vi.fn()}
+        appUpdateState={baseState}
+        onOpenUpdateModal={onOpenModal}
+      />,
+    );
+    expect(screen.getByText("App Updates")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Update to v1.0.52-beta.1" }));
+    expect(onOpenModal).toHaveBeenCalledTimes(1);
+    assertZeroNativeStockChrome(settings.baseElement);
+    settings.unmount();
   });
 });

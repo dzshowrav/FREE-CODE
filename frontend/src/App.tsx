@@ -17,6 +17,7 @@ import { setHapticIntensity, triggerHaptic, type HapticIntensity } from "./utils
 import { nativeBridge } from "./bridge/nativeBridge";
 import type {
   AgentInfo,
+  AppUpdateState,
   ArtifactContent,
   ArtifactInfo,
   AssistantMessage,
@@ -61,6 +62,7 @@ import type { InteractivePromptItem } from "./components/InteractivePromptCard";
 import type { SuggestedInstallItem } from "./components/SuggestedInstallCard";
 import { WorkspaceWelcomeScreen } from "./components/WorkspaceWelcomeScreen";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { AppUpdateModal } from "./components/AppUpdateModal";
 import { PermissionDialog } from "./components/PermissionDialog";
 import { FormPromptDialog } from "./components/FormPromptDialog";
 import { AttachmentSheet } from "./components/AttachmentSheet";
@@ -328,9 +330,40 @@ export const App: React.FC = () => {
   const [compactionError, setCompactionError] = useState<string | null>(null);
   const [sseReconnectTick, setSseReconnectTick] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [appUpdateState, setAppUpdateState] = useState<AppUpdateState | null>(() =>
+    nativeBridge.getAppUpdateState(),
+  );
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [dismissedUpdateBannerVer, setDismissedUpdateBannerVer] = useState<string>("");
 
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
+
+  useEffect(() => {
+    const onUpdateState = (ev: Event) => {
+      const detail = (ev as CustomEvent<AppUpdateState>).detail;
+      if (detail && typeof detail.status === "string") {
+        setAppUpdateState(detail);
+      }
+    };
+    window.addEventListener("freecode:update-state", onUpdateState);
+    const initial = nativeBridge.getAppUpdateState();
+    if (initial) setAppUpdateState(initial);
+    return () => window.removeEventListener("freecode:update-state", onUpdateState);
+  }, []);
+
+  const hasVisibleAppUpdate = Boolean(
+    appUpdateState &&
+      appUpdateState.latestVersion &&
+      appUpdateState.latestVersion !== appUpdateState.skippedVersion &&
+      ["available", "downloading", "verifying", "permission_needed", "ready_to_install"].includes(
+        appUpdateState.status,
+      ),
+  );
+  const showUpdateBanner =
+    hasVisibleAppUpdate &&
+    appUpdateState!.latestVersion !== dismissedUpdateBannerVer &&
+    activeTab === "chat";
   const importedMcpSignaturesRef = useRef<Map<string, string>>(new Map());
   const syncDebouncerRef = useRef(createKeyedDebouncer(200));
   const wasSseConnectedRef = useRef(false);
@@ -2843,9 +2876,15 @@ export const App: React.FC = () => {
               type="button"
               aria-label="Open sessions"
               onClick={() => setDrawerOpenMobile(true)}
-              className="md:hidden fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+              className="md:hidden relative fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
             >
               <Menu className="w-5 h-5" />
+              {hasVisibleAppUpdate && (
+                <span
+                  aria-label="Update available"
+                  className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--fc-accent)] ring-2 ring-[var(--fc-bg-canvas)]"
+                />
+              )}
             </button>
             {sidebarCollapsedDesktop && (
               <Tooltip label="Expand sessions">
@@ -2937,17 +2976,58 @@ export const App: React.FC = () => {
                   setArtifactOpen(false);
                   setActiveTab((t) => (t === "settings" ? "chat" : "settings"));
                 }}
-                className={`hidden md:inline-flex fc-tap-target fc-focus-ring items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
+                className={`hidden md:inline-flex relative fc-tap-target fc-focus-ring items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
                   activeTab === "settings"
                     ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
                     : "text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
                 }`}
               >
                 <SettingsIcon className="w-4 h-4" />
+                {hasVisibleAppUpdate && (
+                  <span
+                    aria-label="Update available"
+                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--fc-accent)] ring-2 ring-[var(--fc-bg-canvas)]"
+                  />
+                )}
               </button>
             </Tooltip>
           </div>
         </header>
+
+        {/* Non-blocking 1-line update alert strip (next18.md) */}
+        {showUpdateBanner && appUpdateState && (
+          <div
+            role="status"
+            aria-label="App update available"
+            className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-[var(--fc-accent-soft)] border-b border-[var(--fc-accent)]/30 text-[12px] text-[var(--fc-text-primary)]"
+          >
+            <span className="inline-block w-2 h-2 rounded-full bg-[var(--fc-accent)] shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              {appUpdateState.status === "ready_to_install"
+                ? `v${appUpdateState.latestVersion} ready to install`
+                : appUpdateState.status === "downloading"
+                  ? `Downloading v${appUpdateState.latestVersion}…`
+                  : `Update v${appUpdateState.latestVersion} available${appUpdateState.isPreRelease ? " (Pre-release)" : ""}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("tap");
+                setUpdateModalOpen(true);
+              }}
+              className="fc-focus-ring px-2.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11px] font-semibold shrink-0"
+            >
+              {appUpdateState.status === "ready_to_install" ? "Install" : "Update"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedUpdateBannerVer(appUpdateState.latestVersion)}
+              className="fc-focus-ring px-1.5 py-0.5 rounded-[var(--fc-radius-sm)] text-[11px] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
+            >
+              Later
+            </button>
+          </div>
+        )}
 
         {/* Workspace body + Secondary Artifact side panel */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -3214,6 +3294,13 @@ export const App: React.FC = () => {
                 onCustomProvidersChanged={() => {
                   void refreshMetadata(false);
                 }}
+                appUpdateState={appUpdateState}
+                onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                onCheckAppUpdate={() => {
+                  const next = nativeBridge.checkForAppUpdate(true);
+                  if (next) setAppUpdateState(next);
+                  else pushToast("Update check is available inside the Android app", "info");
+                }}
                 onToast={pushToast}
               />
             )}
@@ -3292,6 +3379,40 @@ export const App: React.FC = () => {
       </div>
 
       {/* Expanded Permission Gate Modal (only when user clicks Expand or off chat tab) */}
+      <AppUpdateModal
+        open={updateModalOpen}
+        state={appUpdateState}
+        onClose={() => setUpdateModalOpen(false)}
+        onCheckNow={() => {
+          const next = nativeBridge.checkForAppUpdate(true);
+          if (next) setAppUpdateState(next);
+        }}
+        onDownload={() => {
+          nativeBridge.downloadAppUpdate();
+        }}
+        onCancelDownload={() => {
+          nativeBridge.cancelAppUpdateDownload();
+        }}
+        onInstall={() => {
+          const res = nativeBridge.installAppUpdate();
+          if (res.startsWith("error:")) {
+            pushToast(`Install failed: ${res.slice(6)}`, "danger");
+          }
+        }}
+        onOpenInstallPermission={() => {
+          nativeBridge.openInstallPermissionSettings();
+        }}
+        onSkipVersion={(ver) => {
+          nativeBridge.skipAppUpdateVersion(ver);
+          setDismissedUpdateBannerVer(ver);
+          pushToast(`Skipped update v${ver}`, "info");
+        }}
+        onClearCache={() => {
+          nativeBridge.clearAppUpdateCache();
+          pushToast("Cleared cached update APK", "caution");
+        }}
+      />
+
       <PermissionDialog
         request={
           pendingPermissions[0] &&

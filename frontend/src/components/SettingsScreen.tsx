@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpCircle,
   BookOpen,
   Bot,
   ChevronRight,
+  Download,
   Globe,
   HardDrive,
   KeyRound,
@@ -24,6 +26,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  AppUpdateState,
   CustomProviderConfig,
   IntegrationInfo,
   ModelInfo,
@@ -81,6 +84,9 @@ interface SettingsScreenProps {
   agentCount?: number;
   customProviders?: CustomProviderConfig[];
   onCustomProvidersChanged?: () => void;
+  appUpdateState?: AppUpdateState | null;
+  onOpenUpdateModal?: () => void;
+  onCheckAppUpdate?: () => void;
   onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
@@ -118,6 +124,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   agentCount = 0,
   customProviders = [],
   onCustomProvidersChanged,
+  appUpdateState = null,
+  onOpenUpdateModal,
+  onCheckAppUpdate,
   onToast,
 }) => {
   const [selectedProviderId, setSelectedProviderId] = useState("anthropic");
@@ -732,6 +741,137 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ))}
             </div>
           )}
+        </section>
+
+        {/* App Updates (next18.md) */}
+        <section
+          aria-label="App Updates"
+          className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ArrowUpCircle className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
+              <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)] truncate">
+                App Updates
+              </h2>
+            </div>
+            <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-secondary)] shrink-0">
+              v{appUpdateState?.currentVersion || (typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.0")}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap text-[12.5px]">
+            <span className="text-[var(--fc-text-secondary)]">
+              {appUpdateState?.status === "checking"
+                ? "Checking GitHub Releases…"
+                : appUpdateState?.status === "downloading"
+                  ? `Downloading v${appUpdateState.latestVersion}…`
+                  : appUpdateState?.status === "verifying"
+                    ? "Verifying APK integrity…"
+                    : appUpdateState?.status === "ready_to_install"
+                      ? `v${appUpdateState.latestVersion} ready to install`
+                      : appUpdateState?.status === "permission_needed"
+                        ? "Grant install permission to finish update"
+                        : appUpdateState?.status === "available"
+                          ? `Update available: v${appUpdateState.latestVersion}${appUpdateState.isPreRelease ? " (Pre-release)" : ""}`
+                          : appUpdateState?.status === "up_to_date"
+                            ? "You're on the latest version"
+                            : appUpdateState?.status === "error"
+                              ? appUpdateState.error || "Update check failed"
+                              : "Checks all GitHub releases on launch"}
+            </span>
+            {appUpdateState?.lastCheckedAt ? (
+              <span className="text-[11px] text-[var(--fc-text-muted)] fc-mono">
+                {new Date(appUpdateState.lastCheckedAt).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </span>
+            ) : null}
+          </div>
+
+          <CustomSwitch
+            label="Auto-check on app launch"
+            description="Uses ETag caching (zero rate-limit on 304) and includes pre-releases"
+            checked={appUpdateState?.autoCheck ?? true}
+            onChange={(enabled) => {
+              triggerHaptic("tick");
+              nativeBridge.setAutoCheckAppUpdates(enabled);
+              notify(enabled ? "Auto update check enabled" : "Auto update check paused", "info");
+            }}
+          />
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {appUpdateState &&
+            ["available", "downloading", "verifying", "permission_needed", "ready_to_install"].includes(
+              appUpdateState.status,
+            ) &&
+            onOpenUpdateModal ? (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("confirm");
+                  onOpenUpdateModal();
+                }}
+                className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold hover:bg-[var(--fc-accent-hover)]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {appUpdateState.status === "ready_to_install"
+                  ? `Install v${appUpdateState.latestVersion}`
+                  : appUpdateState.status === "downloading"
+                    ? "View Download"
+                    : `Update to v${appUpdateState.latestVersion}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={appUpdateState?.status === "checking"}
+                onClick={() => {
+                  triggerHaptic("tap");
+                  if (onCheckAppUpdate) {
+                    onCheckAppUpdate();
+                  } else {
+                    nativeBridge.checkForAppUpdate(true);
+                  }
+                }}
+                className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] text-[12px] font-medium hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${appUpdateState?.status === "checking" ? "animate-spin" : ""}`}
+                />
+                {appUpdateState?.status === "checking" ? "Checking…" : "Check for updates"}
+              </button>
+            )}
+
+            {appUpdateState?.skippedVersion ? (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("tap");
+                  nativeBridge.clearSkippedAppUpdateVersion();
+                  notify(`Un-skipped v${appUpdateState.skippedVersion}`, "info");
+                }}
+                className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] text-[11.5px] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] border border-[var(--fc-border)]"
+              >
+                Reset skipped (v{appUpdateState.skippedVersion})
+              </button>
+            ) : null}
+
+            {appUpdateState && appUpdateState.cachedApkSize > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("tap");
+                  nativeBridge.clearAppUpdateCache();
+                  notify("Cleared cached update APK", "caution");
+                }}
+                className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] text-[11.5px] text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/35"
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear APK cache
+              </button>
+            ) : null}
+          </div>
         </section>
 
         {/* Agent Process Supervision */}

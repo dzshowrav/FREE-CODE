@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import com.termux.shared.termux.TermuxConstants
+import dev.freecode.app.core.AppUpdateManager
 import dev.freecode.app.core.BootstrapManager
 import dev.freecode.app.security.ApiKeyVault
 import dev.freecode.app.service.OpencodeAgentService
@@ -45,7 +46,8 @@ class FreeCodeBridge(
     private val onEmitWebEvent: (String, JSONObject) -> Unit = { _, _ -> },
     private val onOpenWorkspaceFolderPicker: () -> Unit = onOpenFolderPicker,
     private val onWorkspaceChanged: (File) -> Unit = {},
-    private val onTriggerHaptic: (String) -> Unit = {}
+    private val onTriggerHaptic: (String) -> Unit = {},
+    private val appUpdateManager: AppUpdateManager? = null
 ) {
 
     @Volatile
@@ -791,6 +793,74 @@ class FreeCodeBridge(
         }.getOrElse {
             JSONObject().apply { put("ok", false) }.toString()
         }
+    }
+
+    @JavascriptInterface
+    fun getAppUpdateState(): String {
+        return runCatching {
+            appUpdateManager?.getStateJson()?.toString() ?: "{}"
+        }.getOrElse { "{}" }
+    }
+
+    @JavascriptInterface
+    fun checkForAppUpdate(manual: Boolean): String {
+        return runCatching {
+            appUpdateManager?.checkForUpdates(manual)?.toString() ?: "{}"
+        }.getOrElse { "{}" }
+    }
+
+    @JavascriptInterface
+    fun downloadAppUpdate(): Boolean {
+        return runCatching { appUpdateManager?.downloadUpdate() ?: false }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun cancelAppUpdateDownload(): Boolean {
+        return runCatching { appUpdateManager?.cancelDownload() ?: false }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun installAppUpdate(): String {
+        return runCatching {
+            appUpdateManager?.installCachedApk() ?: "error:unavailable"
+        }.getOrElse { "error:${it.message ?: "install_failed"}" }
+    }
+
+    @JavascriptInterface
+    fun openInstallPermissionSettings(): Boolean {
+        return runCatching { appUpdateManager?.openInstallPermissionSettings() ?: false }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun setAutoCheckAppUpdates(enabled: Boolean): Boolean {
+        return runCatching {
+            appUpdateManager?.setAutoCheck(enabled)
+            appUpdateManager != null
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun skipAppUpdateVersion(version: String): Boolean {
+        return runCatching {
+            appUpdateManager?.skipVersion(version)
+            appUpdateManager != null
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun clearSkippedAppUpdateVersion(): Boolean {
+        return runCatching {
+            appUpdateManager?.clearSkippedVersion()
+            appUpdateManager != null
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun clearAppUpdateCache(): Boolean {
+        return runCatching {
+            appUpdateManager?.clearCache()
+            appUpdateManager != null
+        }.getOrDefault(false)
     }
 
     private fun syncLiveKeyToExtensionGateway(providerId: String, apiKey: String): Boolean {

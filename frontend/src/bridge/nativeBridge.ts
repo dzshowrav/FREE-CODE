@@ -1,4 +1,5 @@
 import type {
+  AppUpdateState,
   BootstrapState,
   LocalDirListing,
   PickedAttachment,
@@ -49,6 +50,16 @@ interface NativeInterface {
   getLastCrashReport?(): string;
   getPackageManagerStatus?(): string;
   repairPackageManager?(): string;
+  getAppUpdateState?(): string;
+  checkForAppUpdate?(manual: boolean): string;
+  downloadAppUpdate?(): boolean;
+  cancelAppUpdateDownload?(): boolean;
+  installAppUpdate?(): string;
+  openInstallPermissionSettings?(): boolean;
+  setAutoCheckAppUpdates?(enabled: boolean): boolean;
+  skipAppUpdateVersion?(version: string): boolean;
+  clearSkippedAppUpdateVersion?(): boolean;
+  clearAppUpdateCache?(): boolean;
   isSystemReduceAnimationsEnabled(): boolean;
 }
 
@@ -517,5 +528,59 @@ export const nativeBridge = {
     } catch {
       return null;
     }
+  },
+
+  getAppUpdateState(): AppUpdateState | null {
+    const raw = getNative()?.getAppUpdateState?.();
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as AppUpdateState;
+      return parsed && typeof parsed.status === "string" ? parsed : null;
+    } catch {
+      return null;
+    }
+  },
+
+  checkForAppUpdate(manual = true): AppUpdateState | null {
+    const raw = getNative()?.checkForAppUpdate?.(manual);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as AppUpdateState;
+      return parsed && typeof parsed.status === "string" ? parsed : null;
+    } catch {
+      return null;
+    }
+  },
+
+  downloadAppUpdate(): boolean {
+    return Boolean(getNative()?.downloadAppUpdate?.());
+  },
+
+  cancelAppUpdateDownload(): boolean {
+    return Boolean(getNative()?.cancelAppUpdateDownload?.());
+  },
+
+  installAppUpdate(): string {
+    return getNative()?.installAppUpdate?.() ?? "error:unavailable";
+  },
+
+  openInstallPermissionSettings(): boolean {
+    return Boolean(getNative()?.openInstallPermissionSettings?.());
+  },
+
+  setAutoCheckAppUpdates(enabled: boolean): boolean {
+    return Boolean(getNative()?.setAutoCheckAppUpdates?.(enabled));
+  },
+
+  skipAppUpdateVersion(version: string): boolean {
+    return Boolean(getNative()?.skipAppUpdateVersion?.(version));
+  },
+
+  clearSkippedAppUpdateVersion(): boolean {
+    return Boolean(getNative()?.clearSkippedAppUpdateVersion?.());
+  },
+
+  clearAppUpdateCache(): boolean {
+    return Boolean(getNative()?.clearAppUpdateCache?.());
   },
 };
