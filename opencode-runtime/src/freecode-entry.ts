@@ -4,11 +4,12 @@ import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect } from "effect"
 import { randomBytes } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { start } from "../../opencode/packages/server/src/process"
 import { findFreePort, startExtensionGateway } from "./freecode-extensions"
+import { resolveActiveShellLauncher } from "./freecode-runtime-mode"
 import { getActiveRootDir } from "./freecode-workspaces"
 
 declare const __OPENCODE_PKG_VERSION__: string | undefined
@@ -18,19 +19,21 @@ if (!process.env.OPENCODE_FLAGS) {
   process.env.OPENCODE_FLAGS = "todo,artifacts,session_asset,sqlite_fts,subagent_join,mcp_apps"
 }
 
-// Always prefer isolated FREE-CODE shell wrapper & terminfo so PTY never runs bash -l against com.termux/etc/profile
+// Always prefer active isolated FREE-CODE shell launcher (freecode-vterm in virtual-termux,
+// freecode-shell in native-fast) so PTY and AI shell tools never fall back to com.termux/etc/profile
 if (process.env.PREFIX) {
-  const fcShell = join(process.env.PREFIX, "bin", "freecode-shell")
-  const fcRc = join(process.env.PREFIX, "etc", "freecode.bashrc")
+  const launcher = resolveActiveShellLauncher(process.env.PREFIX)
   const terminfoDir = join(process.env.PREFIX, "share", "terminfo")
   process.env.TERMINFO = terminfoDir
   process.env.TERMINFO_DIRS = `${terminfoDir}:${join(process.env.PREFIX, "etc", "terminfo")}:/system/etc/terminfo`
-  if (existsSync(fcShell)) {
-    process.env.SHELL = fcShell
+  process.env.FREECODE_RUNTIME_MODE = launcher.mode
+  process.env.FREECODE_PROOT_NO_SECCOMP = launcher.noSeccomp ? "1" : "0"
+  if (launcher.shellBin && launcher.shellBin !== "/bin/sh") {
+    process.env.SHELL = launcher.shellBin
   }
-  if (existsSync(fcRc)) {
-    process.env.ENV = fcRc
-    process.env.BASH_ENV = fcRc
+  if (launcher.rcFile) {
+    process.env.ENV = launcher.rcFile
+    process.env.BASH_ENV = launcher.rcFile
   }
 }
 

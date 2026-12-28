@@ -1454,6 +1454,14 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           },
           activeRoot,
         )
+        const liveLauncher = resolveActiveShellLauncher(process.env.PREFIX || "")
+        if (liveLauncher.shellBin && liveLauncher.shellBin !== "/bin/sh") {
+          process.env.SHELL = liveLauncher.shellBin
+        }
+        if (liveLauncher.rcFile) {
+          process.env.ENV = liveLauncher.rcFile
+          process.env.BASH_ENV = liveLauncher.rcFile
+        }
         emitCustomSseEvent("freecode.runtime.updated", next as unknown as Record<string, unknown>)
         return sendJson(res, 200, { data: next })
       } catch (err) {

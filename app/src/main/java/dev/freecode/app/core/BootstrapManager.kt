@@ -2251,7 +2251,7 @@ class BootstrapManager(private val context: Context) {
         /**
          * Rewrites absolute symlinks under `<prefix>/<relDir>` that still point to
          * `/data/data/com.termux/files/usr/...` so binaries (`bzcmp`, `bzless`, `zipinfo`)
-         * and apt keyring links (`etc/apt/trusted.gpg.d/*.gpg`) resolve inside `dev.freecode.app`.
+         * and apt keyring links (`trusted.gpg.d` `.gpg` files) resolve inside `dev.freecode.app`.
          */
         fun rewritePrefixSymlinksInDir(prefixDir: File, relDir: String): Int {
             val targetDir = File(prefixDir, relDir)
@@ -3504,6 +3504,13 @@ class BootstrapManager(private val context: Context) {
                 |  }
                 |} catch {}
                 |delete process.env.LD_PRELOAD;
+                |const _fcArgs = process.argv.slice(2);
+                |if (_fcArgs.length === 1 && (_fcArgs[0] === '--version' || _fcArgs[0] === '-v')) {
+                |  try {
+                |    const npmPkg = JSON.parse(fs.readFileSync(path.join(PREFIX, 'lib', 'node_modules', 'npm', 'package.json'), 'utf8'));
+                |    if (npmPkg && npmPkg.version) { console.log(npmPkg.version); process.exit(0); }
+                |  } catch {}
+                |}
                 |if (!process.env.npm_config_loglevel) process.env.npm_config_loglevel = 'error';
                 |if (!process.env.npm_config_script_shell && fs.existsSync(${"\""}${npxShell.absolutePath}${"\""})) {
                 |  process.env.npm_config_script_shell = ${"\""}${npxShell.absolutePath}${"\""};
