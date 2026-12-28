@@ -3135,14 +3135,14 @@ class BootstrapManager(private val context: Context) {
                 |      case "${'$'}SHEBANG" in
                 |        '#!/usr/bin/env node'*|'#!/usr/bin/env -S node'*)
                 |          REST="${'$'}(printf '%s' "${'$'}CMD_STR" | sed "s/^[[:space:]]*'[^']*'[[:space:]]*//; t; s/^[[:space:]]*[^[:space:]]*[[:space:]]*//")"
-                |          exec "${'$'}SH_NOP" -c "exec \"$NODE_BIN\" \"$TARGET\" ${'$'}REST"
+                |          exec "$shBin" -c "exec \"${'$'}NODE_BIN\" \"${'$'}TARGET\" ${'$'}REST"
                 |          ;;
                 |      esac
                 |    fi
                 |  fi
                 |fi
                 |exec "$shBin" "$@"
-                """.trimMargin().replace("exec \"${'$'}SH_NOP\"", "exec \"$shBin\"") + "\n"
+                """.trimMargin() + "\n"
             )
             runCatching { npxShell.setExecutable(true, false) }
             runCatching { Os.chmod(npxShell.absolutePath, 493) }
