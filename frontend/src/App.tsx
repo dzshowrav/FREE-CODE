@@ -254,6 +254,7 @@ export const App: React.FC = () => {
   }, [sseConnected, loadComposerMeta]);
   const streamCharsRef = useRef(0);
   const streamStartMsRef = useRef(0);
+  const sessionStartTimesRef = useRef<Map<string, number>>(new Map());
   const streamRafRef = useRef<number | null>(null);
   const [instructionPresets, setInstructionPresets] = useState<SystemInstructionPreset[]>(() => {
     try {
@@ -1523,10 +1524,14 @@ export const App: React.FC = () => {
       }
 
       if (evType === "session.execution.started") {
+        const now = Date.now();
+        sessionStartTimesRef.current.set(sid, now);
         setRunningSessions((prev) => new Set(prev).add(sid));
-        streamCharsRef.current = 0;
-        streamStartMsRef.current = Date.now();
-        setLiveStreamStats({ estimatedOutputTokens: 0, tokensPerSec: 0 });
+        if (sid === activeSessionRef.current) {
+          streamCharsRef.current = 0;
+          streamStartMsRef.current = now;
+          setLiveStreamStats({ estimatedOutputTokens: 0, tokensPerSec: 0 });
+        }
         return;
       }
 
@@ -1536,7 +1541,11 @@ export const App: React.FC = () => {
         evType === "session.execution.interrupted" ||
         evType === "session.idle"
       ) {
-        const turnElapsedMs = streamStartMsRef.current ? Date.now() - streamStartMsRef.current : 0;
+        const startedAt =
+          sessionStartTimesRef.current.get(sid) ??
+          (sid === activeSessionRef.current ? streamStartMsRef.current : 0);
+        const turnElapsedMs = startedAt ? Date.now() - startedAt : 0;
+        sessionStartTimesRef.current.delete(sid);
         if (sid === activeSessionRef.current) {
           streamCharsRef.current = 0;
           streamStartMsRef.current = 0;
@@ -1565,8 +1574,12 @@ export const App: React.FC = () => {
 
       if (evType === "session.status" && ev.data?.status?.type) {
         if (ev.data.status.type === "busy") {
+          if (!sessionStartTimesRef.current.has(sid)) {
+            sessionStartTimesRef.current.set(sid, Date.now());
+          }
           setRunningSessions((prev) => new Set(prev).add(sid));
         } else if (ev.data.status.type === "idle") {
+          sessionStartTimesRef.current.delete(sid);
           setRunningSessions((prev) => {
             const next = new Set(prev);
             next.delete(sid);

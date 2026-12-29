@@ -4630,4 +4630,95 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(Array.from(darkVars).filter((k) => !lightVars.has(k))).toEqual([]);
     expect(lightVars.size).toBeGreaterThanOrEqual(25);
   });
+
+  it("shows Installed · Active / Attention badges and quick actions directly on matching Discover MCP cards", async () => {
+    const catSpy = vi.spyOn(opencodeClient, "getMarketplaceCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "npm-local-mcp",
+          name: "@acme/local-mcp",
+          description: "Already installed connected MCP",
+          kind: "mcp",
+          source: "npm",
+          sources: ["npm"],
+          url: "https://github.com/acme/local-mcp",
+          compatibility: "native",
+          transport: "local",
+          runtime: "node",
+          androidReady: true,
+          packageName: "@acme/local-mcp",
+          installCommand: "npx -y @acme/local-mcp",
+          mcpConfig: { type: "local", command: ["npx", "-y", "@acme/local-mcp"], enabled: true },
+        },
+        {
+          id: "reg-auth-mcp",
+          name: "io.acme/auth-mcp",
+          description: "Needs OAuth sign-in",
+          kind: "mcp",
+          source: "Official MCP Registry",
+          sources: ["Official Registry"],
+          url: "https://github.com/acme/auth-mcp",
+          compatibility: "native",
+          transport: "remote",
+          runtime: "http",
+          androidReady: true,
+          mcpConfig: { type: "remote", url: "https://auth.example.com/mcp", enabled: true },
+        },
+      ],
+      directories: [],
+      liveRegistryConnected: true,
+      githubLiveConnected: true,
+      awesomeLiveConnected: false,
+      npmLiveConnected: true,
+      totalItems: 2,
+      sourceCounts: { registry: 1, github: 0, awesome: 0, npm: 1, seed: 0 },
+    });
+    const disconnectSpy = vi.spyOn(opencodeClient, "disconnectMcpServer").mockResolvedValue(undefined);
+    const uninstallSpy = vi.spyOn(opencodeClient, "uninstallMarketplaceItem").mockResolvedValue({ ok: true, removed: "local-mcp" });
+    const onRefreshHub = vi.fn();
+
+    const view = render(
+      <MarketplaceView
+        mcpServers={[
+          { name: "local-mcp", status: "connected" },
+          { name: "auth-mcp", status: "needs_auth" },
+        ]}
+        onRefreshHub={onRefreshHub}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("Installed · Active")).toBeInTheDocument());
+    expect(screen.getByText("Installed · Attention")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review & Install" })).toBeNull();
+
+    // Disconnect quick toggle
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(disconnectSpy).toHaveBeenCalledWith("local-mcp"));
+    await waitFor(() => expect(onRefreshHub).toHaveBeenCalled());
+
+    // Remove quick action on matched Discover card
+    const removeBtns = screen.getAllByRole("button", { name: "Remove" });
+    expect(removeBtns.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(removeBtns[removeBtns.length - 1]);
+    await waitFor(() => expect(uninstallSpy).toHaveBeenCalled());
+
+    view.unmount();
+    catSpy.mockRestore();
+    disconnectSpy.mockRestore();
+    uninstallSpy.mockRestore();
+  });
+
+  it("tracks per-session turn start timestamps for accurate completion haptics and patches models.dev timeout", () => {
+    const root = path.resolve(__dirname, "../../..");
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    expect(appSrc).toContain("sessionStartTimesRef = useRef<Map<string, number>>(new Map())");
+    expect(appSrc).toContain("sessionStartTimesRef.current.set(sid, now)");
+    expect(appSrc).toContain("sessionStartTimesRef.current.delete(sid)");
+    expect(appSrc).toContain('evType === "session.execution.succeeded" && turnElapsedMs > 5000');
+
+    const buildSrc = fs.readFileSync(path.join(root, "opencode-runtime/build-server.mjs"), "utf8");
+    expect(buildSrc).toContain('Effect.timeout("3 seconds")');
+    expect(buildSrc).toContain("models.dev refresh skipped (using bundled snapshot)");
+  });
 });

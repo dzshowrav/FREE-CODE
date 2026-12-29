@@ -10,6 +10,7 @@ import {
   KeyRound,
   LogIn,
   Plug,
+  Power,
   RefreshCw,
   Search,
   Server,
@@ -143,6 +144,43 @@ function parseManualMcpInput(raw: string): {
     installCommand: trimmed,
     mcpConfig: { type: "local", command: tokens, enabled: true },
   };
+}
+
+export function normalizeMcpMatchKey(raw?: string): string {
+  if (!raw) return "";
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(mcp|reg|npm|gh-repo|awesome)-/, "")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function findInstalledMcpServer(
+  item: MarketplaceItem,
+  servers: McpServerInfo[],
+): McpServerInfo | null {
+  if (item.kind !== "mcp" || servers.length === 0) return null;
+  const candidates = new Set<string>();
+  const add = (val?: string) => {
+    if (!val) return;
+    const full = normalizeMcpMatchKey(val);
+    if (full.length >= 3) candidates.add(full);
+    const tail = val.includes("/") ? val.split("/").pop() : "";
+    if (tail) {
+      const tk = normalizeMcpMatchKey(tail);
+      if (tk.length >= 3) candidates.add(tk);
+    }
+  };
+  add(item.id);
+  add(item.name);
+  add(item.packageName);
+  if (candidates.size === 0) return null;
+
+  for (const srv of servers) {
+    const sk = normalizeMcpMatchKey(srv.name);
+    if (sk.length >= 3 && candidates.has(sk)) return srv;
+  }
+  return null;
 }
 
 function compatBadge(c: "native" | "reusable-only" | "directory-only") {
@@ -405,6 +443,25 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
   const [repairingName, setRepairingName] = useState<string | null>(null);
   const [oauthBusyName, setOauthBusyName] = useState<string | null>(null);
+  const [togglingName, setTogglingName] = useState<string | null>(null);
+
+  const handleToggleMcp = async (name: string, connect: boolean) => {
+    setTogglingName(name);
+    try {
+      if (connect) {
+        await opencodeClient.connectMcpServer(name);
+        onToast(`Connected MCP server ${name}`, "success");
+      } else {
+        await opencodeClient.disconnectMcpServer(name);
+        onToast(`Disconnected MCP server ${name}`, "caution");
+      }
+      await onRefreshHub();
+    } catch (err) {
+      onToast((err as Error).message || `Failed to ${connect ? "connect" : "disconnect"} ${name}`, "danger");
+    } finally {
+      setTogglingName(null);
+    }
+  };
 
   const handleAuthenticateMcp = async (name: string) => {
     setOauthBusyName(name);
@@ -700,6 +757,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                   item.kind === "plugin" ||
                   (item.kind === "mcp" && isGithubRepo),
               );
+              const matchedSrv = findInstalledMcpServer(item, safeMcpServers);
+              const matchedStatus = matchedSrv ? readMcpStatus(matchedSrv) : null;
+              const matchedDiag =
+                matchedSrv && matchedStatus
+                  ? diagnoseMcpUiError(matchedStatus.error, matchedStatus.status)
+                  : null;
+              const isMatchedAttention =
+                matchedStatus?.status === "needs_auth" || matchedStatus?.status === "failed";
               return (
                 <div
                   key={item.id}
@@ -714,6 +779,23 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                         <span className="text-[13.5px] font-semibold text-[var(--fc-text-primary)] break-words">
                           {item.name}
                         </span>
+                        {matchedSrv && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border ${
+                              matchedStatus?.status === "connected"
+                                ? "bg-[#39845B]/12 text-[#39845B] border-[#39845B]/35"
+                                : isMatchedAttention
+                                  ? "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/35"
+                                  : "bg-[var(--fc-bg-elevated)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
+                            }`}
+                          >
+                            {matchedStatus?.status === "connected"
+                              ? "Installed · Active"
+                              : isMatchedAttention
+                                ? "Installed · Attention"
+                                : "Installed"}
+                          </span>
+                        )}
                         {tBadge && (
                           <span className={`px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border ${tBadge.cls}`}>
                             {tBadge.text}
@@ -767,7 +849,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     <a
                       href={item.url}
                       target="_blank"
@@ -777,15 +859,65 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                       <ExternalLink className="w-3 h-3" />
                       Source
                     </a>
-                    {installable && item.compatibility === "native" && (
-                      <button
-                        type="button"
-                        onClick={() => void openSecurityReview(item)}
-                        className="fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
-                      >
-                        <Download className="w-3 h-3" />
-                        Review &amp; Install
-                      </button>
+                    {matchedSrv ? (
+                      <>
+                        {matchedDiag?.isNeedsAuth ? (
+                          <button
+                            type="button"
+                            disabled={oauthBusyName === matchedSrv.name}
+                            onClick={() => void handleAuthenticateMcp(matchedSrv.name)}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-50"
+                          >
+                            <LogIn className="w-3 h-3" />
+                            Authenticate
+                          </button>
+                        ) : matchedDiag?.isEnvShebangError ? (
+                          <button
+                            type="button"
+                            disabled={repairingName !== null}
+                            onClick={() => void handleRepairMcp(matchedSrv.name)}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-50"
+                          >
+                            <Wrench className={`w-3 h-3 ${repairingName === matchedSrv.name ? "animate-spin" : ""}`} />
+                            Repair
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={togglingName === matchedSrv.name}
+                            onClick={() =>
+                              void handleToggleMcp(
+                                matchedSrv.name,
+                                matchedStatus?.status !== "connected",
+                              )
+                            }
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[11.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
+                          >
+                            <Power className="w-3 h-3" />
+                            {matchedStatus?.status === "connected" ? "Disconnect" : "Connect"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveMcp(matchedSrv.name)}
+                          className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[11.5px] font-medium text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remove
+                        </button>
+                      </>
+                    ) : (
+                      installable &&
+                      item.compatibility === "native" && (
+                        <button
+                          type="button"
+                          onClick={() => void openSecurityReview(item)}
+                          className="fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
+                        >
+                          <Download className="w-3 h-3" />
+                          Review &amp; Install
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

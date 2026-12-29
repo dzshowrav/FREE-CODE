@@ -94,6 +94,25 @@ const buildResult = await build({
             code.replace("    var domino = require('@mixmark-io/domino');", "")
           )
         }
+        if (norm.endsWith("/packages/core/src/models-dev.ts")) {
+          let next = code
+          const patchedTimeout = next.replace('Effect.timeout("10 seconds")', 'Effect.timeout("3 seconds")')
+          if (patchedTimeout === next) {
+            console.warn('[opencode-runtime] WARN: models-dev.ts timeout pattern not found; keeping upstream timeout')
+          } else {
+            next = patchedTimeout
+          }
+          const patchedLog = next.replace(
+            'Effect.logError("Failed to fetch models.dev", { cause })',
+            'Effect.logWarning("models.dev refresh skipped (using bundled snapshot)", { cause })',
+          )
+          if (patchedLog === next) {
+            console.warn('[opencode-runtime] WARN: models-dev.ts logError pattern not found; keeping upstream log')
+          } else {
+            next = patchedLog
+          }
+          return next === code ? undefined : next
+        }
         if (norm.endsWith("/packages/core/src/pty/pty.node.ts")) {
           return [
             'import { createRequire } from "node:module";',
