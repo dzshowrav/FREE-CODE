@@ -2983,6 +2983,11 @@ export const App: React.FC = () => {
         }}
         onOpenFiles={() => {
           setActiveTab("chat");
+          setArtifactInitialTab(
+            diffs.length > 0 && !localPreview && artifacts.length === 0
+              ? "diffs"
+              : "artifacts",
+          );
           setArtifactOpen(true);
           void loadWorkspaceArtifacts(activeSessionId);
         }}
@@ -3930,6 +3935,11 @@ export const App: React.FC = () => {
         }}
         onOpenFiles={() => {
           setActiveTab("chat");
+          setArtifactInitialTab(
+            diffs.length > 0 && !localPreview && artifacts.length === 0
+              ? "diffs"
+              : "artifacts",
+          );
           setArtifactOpen(true);
           void loadWorkspaceArtifacts(activeSessionId);
         }}

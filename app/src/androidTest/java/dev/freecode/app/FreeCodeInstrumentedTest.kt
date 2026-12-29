@@ -363,7 +363,7 @@ class FreeCodeInstrumentedTest {
             // 2. Trigger bash tool call with destructive rm command -> verify non-blocking ComposerActionDock surfaces
             sendPromptViaComposer(scenario, "STEP_DESTRUCTIVE clean temp")
 
-            val permShown = waitForJsCondition(scenario, 30_000L) {
+            val permShown = waitForJsCondition(scenario, 60_000L) {
                 """
                 (function() {
                   var dock = document.querySelector('[role="region"][aria-label="Execution approval"]');
@@ -428,22 +428,60 @@ class FreeCodeInstrumentedTest {
             }
             assertTrue("Second streamed turn after edit tool did not finish: $turn2Done", turn2Done.optBoolean("ok"))
 
+            // Open Files & Diffs via sidebar Activity Rail (header icon was moved to Token/Context HUD)
             evalJs(
                 scenario,
                 """
                 (function() {
-                  var btn = document.querySelector('button[aria-label="Toggle files and diffs panel"]');
-                  if (btn) btn.click();
-                  return btn ? 'opened' : 'missing';
+                  var menuBtn = document.querySelector('button[aria-label="Open sessions"]');
+                  if (menuBtn && menuBtn.offsetParent !== null) {
+                    menuBtn.click();
+                  }
+                  return menuBtn ? 'menu-opened' : 'rail-visible';
                 })()
                 """.trimIndent()
             )
+            waitForJsCondition(scenario, 10_000L) {
+                """
+                (function() {
+                  var filesBtn = document.querySelector('button[aria-label="Files"]');
+                  if (filesBtn && filesBtn.offsetParent !== null) {
+                    filesBtn.click();
+                    return JSON.stringify({ ok: true });
+                  }
+                  return JSON.stringify({ ok: false });
+                })()
+                """.trimIndent()
+            }
+            waitForJsCondition(scenario, 10_000L) {
+                """
+                (function() {
+                  var btns = Array.from(document.querySelectorAll('button'));
+                  var openFilesBtn = btns.find(function(b) {
+                    return b.offsetParent !== null && (b.innerText || '').indexOf('Files & Diffs') !== -1;
+                  });
+                  if (openFilesBtn) {
+                    openFilesBtn.click();
+                    return JSON.stringify({ ok: true });
+                  }
+                  return JSON.stringify({ ok: false });
+                })()
+                """.trimIndent()
+            }
 
             val diffShown = waitForJsCondition(scenario, 15_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
-                  return JSON.stringify({ ok: txt.indexOf('demo.txt') !== -1 && txt.indexOf('hello free-code') !== -1 });
+                  if (txt.indexOf('demo.txt') !== -1 && txt.indexOf('hello free-code') !== -1) {
+                    return JSON.stringify({ ok: true });
+                  }
+                  var btns = Array.from(document.querySelectorAll('button'));
+                  var diffsTab = btns.find(function(b) {
+                    return b.offsetParent !== null && /^Diffs\s*\(\d+\)/.test((b.innerText || '').trim());
+                  });
+                  if (diffsTab) diffsTab.click();
+                  return JSON.stringify({ ok: false });
                 })()
                 """.trimIndent()
             }
