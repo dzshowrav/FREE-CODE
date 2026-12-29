@@ -41,6 +41,12 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
   );
   const [reviewEnvHints, setReviewEnvHints] = useState<string[]>([]);
   const [reviewReadme, setReviewReadme] = useState<string | undefined>();
+  const [resolvedInstallCommand, setResolvedInstallCommand] = useState<string | undefined>(
+    suggestion.installCommand,
+  );
+  const [resolvedMcpConfig, setResolvedMcpConfig] = useState<Record<string, unknown> | undefined>(
+    suggestion.mcpConfig,
+  );
   const [installing, setInstalling] = useState(false);
 
   const { label, Icon } = kindMeta(suggestion.kind);
@@ -50,12 +56,18 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
     setReviewLoading(true);
     setReviewReadme(undefined);
     setReviewEnvHints([]);
+    setResolvedInstallCommand(suggestion.installCommand);
+    setResolvedMcpConfig(suggestion.mcpConfig);
     void opencodeClient
       .inspectMarketplaceItem(suggestion.url)
       .then((res) => {
         if (res.warning) setReviewWarning(res.warning);
         if (Array.isArray(res.envHints)) setReviewEnvHints(res.envHints);
         if (res.readmePreview) setReviewReadme(res.readmePreview);
+        if (!suggestion.mcpConfig && res.suggestedMcpConfig) {
+          setResolvedMcpConfig(res.suggestedMcpConfig);
+          setResolvedInstallCommand(res.suggestedInstallCommand || suggestion.installCommand);
+        }
       })
       .catch(() => {
         // Keep conservative default warning when offline
@@ -70,8 +82,8 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
         id: suggestion.id,
         kind: suggestion.kind,
         url: suggestion.url,
-        installCommand: suggestion.installCommand,
-        mcpConfig: suggestion.mcpConfig,
+        installCommand: resolvedInstallCommand ?? suggestion.installCommand,
+        mcpConfig: resolvedMcpConfig ?? suggestion.mcpConfig,
       });
       setReviewOpen(false);
       onToast?.(`Installed ${suggestion.name}`, "success");

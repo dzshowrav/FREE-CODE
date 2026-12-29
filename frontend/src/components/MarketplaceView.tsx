@@ -15,6 +15,7 @@ import {
   Server,
   ShieldAlert,
   Sparkles,
+  Star,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -36,6 +37,18 @@ interface MarketplaceItem {
   mcpConfig?: Record<string, unknown>;
   verified?: boolean;
   envHints?: string[];
+  transport?: "remote" | "local" | "docker" | "unknown";
+  runtime?: "http" | "sse" | "node" | "python" | "docker" | "go" | "rust" | "binary" | "unknown";
+  runtimes?: Array<"http" | "sse" | "node" | "python" | "docker" | "go" | "rust" | "binary" | "unknown">;
+  supportsDocker?: boolean;
+  androidReady?: boolean;
+  category?: string;
+  stars?: number;
+  language?: string;
+  updatedAt?: string;
+  packageName?: string;
+  sources?: string[];
+  requiresAuth?: boolean;
 }
 
 interface DirectoryItem {
@@ -59,6 +72,78 @@ const FILTER_TABS: Array<{ id: "all" | "mcp" | "skill" | "plugin"; label: string
   { id: "skill", label: "Skills" },
   { id: "plugin", label: "Plugins" },
 ];
+
+type McpFilterMode = "all" | "remote" | "local" | "android" | "official";
+const MCP_FILTER_CHIPS: Array<{ id: McpFilterMode; label: string }> = [
+  { id: "all", label: "All MCPs" },
+  { id: "remote", label: "Remote" },
+  { id: "local", label: "Local" },
+  { id: "android", label: "Android Ready" },
+  { id: "official", label: "Official" },
+];
+
+function formatStars(count: number): string {
+  if (count >= 1000) return `${(count / 1000).toFixed(count >= 10000 ? 0 : 1)}k`;
+  return String(count);
+}
+
+function transportBadge(item: MarketplaceItem): { text: string; cls: string } | null {
+  if (item.kind !== "mcp") return null;
+  if (item.transport === "remote") {
+    return {
+      text: item.runtime === "sse" ? "Remote · SSE" : "Remote · HTTP",
+      cls: "bg-[#2563EB]/12 text-[#2563EB] border-[#2563EB]/30",
+    };
+  }
+  if (item.transport === "docker") {
+    return {
+      text: "Docker",
+      cls: "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/35",
+    };
+  }
+  if (item.transport === "local") {
+    const rt =
+      item.runtime && item.runtime !== "unknown"
+        ? ` · ${item.runtime}`
+        : "";
+    return {
+      text: `Local${rt}`,
+      cls: item.androidReady
+        ? "bg-[#39845B]/12 text-[#39845B] border-[#39845B]/35"
+        : "bg-[var(--fc-bg-elevated)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]",
+    };
+  }
+  return null;
+}
+
+function formatConfigSourceLabel(src?: "readme-json" | "readme-cli" | "package-json"): string | null {
+  if (src === "readme-json") return "Detected from README JSON";
+  if (src === "readme-cli") return "Detected from README CLI";
+  if (src === "package-json") return "Detected from package.json";
+  return null;
+}
+
+function parseManualMcpInput(raw: string): {
+  installCommand?: string;
+  mcpConfig?: Record<string, unknown>;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  if (/^https?:\/\//i.test(trimmed)) {
+    return {
+      installCommand: trimmed,
+      mcpConfig: { type: "remote", url: trimmed, enabled: true },
+    };
+  }
+  const tokens = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)?.map((t) =>
+    t.replace(/^["']|["']$/g, ""),
+  );
+  if (!tokens || tokens.length === 0) return {};
+  return {
+    installCommand: trimmed,
+    mcpConfig: { type: "local", command: tokens, enabled: true },
+  };
+}
 
 function compatBadge(c: "native" | "reusable-only" | "directory-only") {
   if (c === "native") {
@@ -85,14 +170,29 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   onToast,
 }) => {
   const [kind, setKind] = useState<"all" | "mcp" | "skill" | "plugin">("all");
+  const [mcpFilter, setMcpFilter] = useState<McpFilterMode>("all");
   const [query, setQuery] = useState("");
   const [nativeOnly, setNativeOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<MarketplaceItem[]>([]);
   const [directories, setDirectories] = useState<DirectoryItem[]>([]);
-  const [liveConnected, setLiveConnected] = useState(false);
+  const [sourceStatus, setSourceStatus] = useState({
+    registry: false,
+    github: false,
+    awesome: false,
+    npm: false,
+  });
+  const [sourceCounts, setSourceCounts] = useState<{
+    registry: number;
+    github: number;
+    awesome: number;
+    npm: number;
+    seed: number;
+  } | null>(null);
   const [totalRegistry, setTotalRegistry] = useState<number | undefined>();
+  const [totalItems, setTotalItems] = useState<number>(0);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const [nextRegistryCursor, setNextRegistryCursor] = useState<string | undefined>();
   const [loadingMore, setLoadingMore] = useState(false);
 
   // Mandatory security review modal state
@@ -101,46 +201,73 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [reviewWarning, setReviewWarning] = useState("");
   const [reviewEnvHints, setReviewEnvHints] = useState<string[]>([]);
   const [reviewReadme, setReviewReadme] = useState<string | undefined>();
+  const [reviewCommandInput, setReviewCommandInput] = useState("");
+  const [reviewConfigSource, setReviewConfigSource] = useState<
+    "readme-json" | "readme-cli" | "package-json" | undefined
+  >();
+  const [reviewResolvedConfig, setReviewResolvedConfig] = useState<
+    Record<string, unknown> | undefined
+  >();
   const [installing, setInstalling] = useState(false);
 
-  const loadCatalog = useCallback(async (targetKind: string, search: string, cursor?: string) => {
-    if (cursor) setLoadingMore(true);
-    else setLoading(true);
-    try {
-      const data = await opencodeClient.getMarketplaceCatalog({
-        kind: targetKind,
-        q: search,
-        limit: 30,
-        cursor,
-      });
-      const safeItems = Array.isArray(data?.items) ? data.items : [];
-      const safeDirs = Array.isArray(data?.directories) ? data.directories : [];
-      if (cursor) {
-        setItems((prev) => {
-          const seen = new Set(prev.map((p) => p.id));
-          return [...prev, ...safeItems.filter((it) => it && !seen.has(it.id))];
+  const loadCatalog = useCallback(
+    async (
+      targetKind: string,
+      search: string,
+      filterMode: McpFilterMode,
+      opts?: { cursor?: string; registryCursor?: string; refresh?: boolean },
+    ) => {
+      const appending = Boolean(opts?.cursor || opts?.registryCursor);
+      if (appending) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        const data = await opencodeClient.getMarketplaceCatalog({
+          kind: targetKind,
+          q: search,
+          limit: 30,
+          filter: targetKind === "all" || targetKind === "mcp" ? filterMode : "all",
+          cursor: opts?.cursor,
+          registryCursor: opts?.registryCursor,
+          refresh: opts?.refresh,
         });
-      } else {
-        setItems(safeItems);
+        const safeItems = Array.isArray(data?.items) ? data.items : [];
+        const safeDirs = Array.isArray(data?.directories) ? data.directories : [];
+        if (appending) {
+          setItems((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            return [...prev, ...safeItems.filter((it) => it && !seen.has(it.id))];
+          });
+        } else {
+          setItems(safeItems);
+        }
+        setDirectories(safeDirs);
+        setSourceStatus({
+          registry: Boolean(data?.liveRegistryConnected),
+          github: Boolean(data?.githubLiveConnected),
+          awesome: Boolean(data?.awesomeLiveConnected),
+          npm: Boolean(data?.npmLiveConnected),
+        });
+        setSourceCounts(data?.sourceCounts ?? null);
+        setTotalRegistry(data?.totalMcpRegistry);
+        setTotalItems(data?.totalItems ?? safeItems.length);
+        setNextCursor(data?.nextCursor);
+        setNextRegistryCursor(data?.nextRegistryCursor);
+      } catch (err) {
+        onToast(`Marketplace unavailable: ${(err as Error).message}`, "caution");
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
       }
-      setDirectories(safeDirs);
-      setLiveConnected(Boolean(data?.liveRegistryConnected || data?.githubLiveConnected));
-      setTotalRegistry(data?.totalMcpRegistry ?? data?.totalItems);
-      setNextCursor(data?.nextCursor);
-    } catch (err) {
-      onToast(`Marketplace unavailable: ${(err as Error).message}`, "caution");
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
-  }, [onToast]);
+    },
+    [onToast],
+  );
 
   useEffect(() => {
     const t = window.setTimeout(() => {
-      void loadCatalog(kind, query);
+      void loadCatalog(kind, query, mcpFilter);
     }, query ? 260 : 0);
     return () => window.clearTimeout(t);
-  }, [kind, query, loadCatalog]);
+  }, [kind, query, mcpFilter, loadCatalog]);
 
   const safeMcpServers = useMemo(
     () => (Array.isArray(mcpServers) ? mcpServers.filter((m) => m && typeof m === "object") : []),
@@ -186,6 +313,9 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     setReviewItem(null);
     setReviewSecretInputs({});
     setReviewSecretReveal({});
+    setReviewCommandInput("");
+    setReviewConfigSource(undefined);
+    setReviewResolvedConfig(undefined);
   };
 
   const openSecurityReview = async (item: MarketplaceItem) => {
@@ -193,6 +323,12 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     setReviewLoading(true);
     setReviewSecretInputs({});
     setReviewSecretReveal({});
+    const initialCmd =
+      item.installCommand ||
+      (typeof item.mcpConfig?.url === "string" ? item.mcpConfig.url : "");
+    setReviewCommandInput(initialCmd);
+    setReviewConfigSource(undefined);
+    setReviewResolvedConfig(item.mcpConfig);
     setReviewWarning(
       "Third-party tools can execute commands or access network resources. Review source, script, and required API keys before installing.",
     );
@@ -203,6 +339,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       if (info.warning) setReviewWarning(info.warning);
       setReviewEnvHints(Array.from(new Set([...(item.envHints || []), ...(info.envHints || [])])));
       setReviewReadme(info.readmePreview);
+      if (!item.mcpConfig && info.suggestedMcpConfig) {
+        setReviewResolvedConfig(info.suggestedMcpConfig);
+        setReviewConfigSource(info.suggestedConfigSource);
+        setReviewCommandInput(
+          info.suggestedInstallCommand ||
+            (typeof info.suggestedMcpConfig.url === "string" ? info.suggestedMcpConfig.url : ""),
+        );
+      }
     } catch {
       // Keep default warning even if remote README preview is unreachable
     } finally {
@@ -212,6 +356,23 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
   const confirmInstall = async () => {
     if (!reviewItem) return;
+    const baseCmd =
+      reviewItem.installCommand ||
+      (typeof reviewItem.mcpConfig?.url === "string" ? reviewItem.mcpConfig.url : "");
+    const edited = reviewCommandInput.trim() !== baseCmd.trim();
+    const parsedManual = edited ? parseManualMcpInput(reviewCommandInput) : {};
+    const effectiveConfig =
+      reviewItem.kind === "mcp"
+        ? (edited ? parsedManual.mcpConfig : reviewResolvedConfig ?? reviewItem.mcpConfig) ??
+          parseManualMcpInput(reviewCommandInput).mcpConfig
+        : reviewItem.mcpConfig;
+    const effectiveCommand =
+      (edited ? parsedManual.installCommand : reviewCommandInput.trim()) ||
+      reviewItem.installCommand;
+    if (reviewItem.kind === "mcp" && !effectiveConfig) {
+      onToast("Enter an MCP command (e.g. npx -y pkg) or remote URL before installing", "caution");
+      return;
+    }
     setInstalling(true);
     try {
       const envEntries = Object.entries(reviewSecretInputs)
@@ -225,8 +386,8 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         id: reviewItem.id,
         kind: reviewItem.kind,
         url: reviewItem.url,
-        installCommand: reviewItem.installCommand,
-        mcpConfig: reviewItem.mcpConfig,
+        installCommand: effectiveCommand,
+        mcpConfig: effectiveConfig,
         ...(secretsPayload ? { secrets: secretsPayload } : {}),
       });
       onToast(
@@ -320,7 +481,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           <button
             type="button"
             aria-label="Refresh marketplace"
-            onClick={() => void loadCatalog(kind, query)}
+            onClick={() => void loadCatalog(kind, query, mcpFilter, { refresh: true })}
             className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -356,15 +517,44 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center justify-between text-[11px] text-[var(--fc-text-muted)] px-0.5">
-          <span className="inline-flex items-center gap-1.5">
+        {(kind === "all" || kind === "mcp") && (
+          <div className="flex items-center gap-1.5 overflow-x-auto fc-scroll-x py-0.5" role="group" aria-label="MCP transport filters">
+            {MCP_FILTER_CHIPS.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                aria-pressed={mcpFilter === chip.id}
+                onClick={() => setMcpFilter(chip.id)}
+                className={`fc-focus-ring shrink-0 px-2.5 py-1 rounded-[var(--fc-radius-pill)] text-[11px] font-medium border transition-colors ${
+                  mcpFilter === chip.id
+                    ? "bg-[var(--fc-text-primary)] text-[var(--fc-text-inverse)] border-[var(--fc-text-primary)]"
+                    : "bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--fc-text-muted)] px-0.5">
+          {[
+            { label: "Registry", ok: sourceStatus.registry, count: totalRegistry ?? sourceCounts?.registry },
+            { label: "GitHub", ok: sourceStatus.github, count: sourceCounts?.github },
+            { label: "awesome-mcp", ok: sourceStatus.awesome, count: sourceCounts?.awesome },
+            { label: "npm", ok: sourceStatus.npm, count: sourceCounts?.npm },
+          ].map((s) => (
             <span
-              className={`w-2 h-2 rounded-full ${liveConnected ? "bg-[#39845B]" : "bg-[var(--fc-caution)]"}`}
-            />
-            {liveConnected
-              ? `Official MCP Registry live${totalRegistry ? ` (${totalRegistry} servers indexed)` : ""}`
-              : "Showing curated local index (offline or registry rate-limited)"}
-          </span>
+              key={s.label}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)]"
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${s.ok ? "bg-[#39845B]" : "bg-[var(--fc-caution)]"}`} />
+              <span>{s.label}</span>
+              {typeof s.count === "number" && s.count > 0 && (
+                <span className="fc-mono text-[var(--fc-text-secondary)]">{formatStars(s.count)}</span>
+              )}
+            </span>
+          ))}
         </div>
       </div>
 
@@ -490,7 +680,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       <section className="space-y-2">
         <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--fc-text-secondary)] flex items-center gap-1.5">
           <Sparkles className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
-          Discover ({filteredItems.length})
+          Discover ({totalItems > filteredItems.length ? `${filteredItems.length} / ${totalItems}` : filteredItems.length})
         </h3>
         {filteredItems.length === 0 ? (
           <div className="py-6 text-center text-[13px] text-[var(--fc-text-muted)]">
@@ -501,7 +691,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             {filteredItems.map((item) => {
               const Icon = kindIcon(item.kind);
               const badge = compatBadge(item.compatibility);
-              const installable = Boolean(item.mcpConfig || item.installCommand || item.kind === "plugin");
+              const tBadge = transportBadge(item);
+              const needsKey = Boolean(item.requiresAuth || (item.envHints && item.envHints.length > 0));
+              const isGithubRepo = /github\.com\/[^/]+\/[^/]+/i.test(item.url);
+              const installable = Boolean(
+                item.mcpConfig ||
+                  item.installCommand ||
+                  item.kind === "plugin" ||
+                  (item.kind === "mcp" && isGithubRepo),
+              );
               return (
                 <div
                   key={item.id}
@@ -513,12 +711,44 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13.5px] font-semibold text-[var(--fc-text-primary)] truncate">
+                        <span className="text-[13.5px] font-semibold text-[var(--fc-text-primary)] break-words">
                           {item.name}
                         </span>
-                        <span className={`px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[10px] font-semibold border ${badge.cls}`}>
-                          {badge.text}
-                        </span>
+                        {tBadge && (
+                          <span className={`px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border ${tBadge.cls}`}>
+                            {tBadge.text}
+                          </span>
+                        )}
+                        {item.kind === "mcp" && item.supportsDocker && item.transport !== "docker" && (
+                          <span
+                            title="Docker image also available"
+                            className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
+                          >
+                            Docker
+                          </span>
+                        )}
+                        {item.verified && (
+                          <span className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/35">
+                            Official
+                          </span>
+                        )}
+                        {needsKey && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/35">
+                            <KeyRound className="w-2.5 h-2.5" />
+                            Key
+                          </span>
+                        )}
+                        {typeof item.stars === "number" && item.stars > 0 && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]">
+                            <Star className="w-2.5 h-2.5 text-[var(--fc-caution)]" />
+                            {formatStars(item.stars)}
+                          </span>
+                        )}
+                        {!tBadge && (
+                          <span className={`px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[10px] font-semibold border ${badge.cls}`}>
+                            {badge.text}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[12px] text-[var(--fc-text-secondary)] mt-0.5 line-clamp-2">
                         {item.description}
@@ -526,8 +756,13 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                       {item.compatNote && (
                         <p className="text-[11px] text-[var(--fc-caution)] mt-1">{item.compatNote}</p>
                       )}
-                      <div className="text-[10.5px] fc-mono text-[var(--fc-text-muted)] mt-1 truncate">
-                        {item.source}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] fc-mono text-[var(--fc-text-muted)] mt-1">
+                        {item.category && (
+                          <span className="text-[var(--fc-text-secondary)]">{item.category}</span>
+                        )}
+                        <span className="truncate">
+                          {item.sources && item.sources.length > 0 ? item.sources.join(" · ") : item.source}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -558,12 +793,19 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             })}
           </div>
         )}
-        {nextCursor && !loading && (
+        {(nextCursor || nextRegistryCursor) && !loading && (
           <div className="flex justify-center pt-1">
             <button
               type="button"
               disabled={loadingMore}
-              onClick={() => void loadCatalog(kind, query, nextCursor)}
+              onClick={() =>
+                void loadCatalog(
+                  kind,
+                  query,
+                  mcpFilter,
+                  nextCursor ? { cursor: nextCursor } : { registryCursor: nextRegistryCursor },
+                )
+              }
               className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[12px] font-semibold text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-60"
             >
               {loadingMore ? "Loading more..." : "Load more"}
@@ -625,14 +867,48 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               </div>
             </div>
 
-            {reviewItem.installCommand && (
+            {reviewItem.kind === "mcp" ? (
+              <div className="space-y-1.5 text-[12px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="review-mcp-command"
+                    className="font-semibold text-[var(--fc-text-secondary)]"
+                  >
+                    Command or Remote MCP URL
+                  </label>
+                  {formatConfigSourceLabel(reviewConfigSource) && (
+                    <span className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] text-[9.5px] font-semibold border bg-[#39845B]/12 text-[#39845B] border-[#39845B]/35">
+                      {formatConfigSourceLabel(reviewConfigSource)}
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="review-mcp-command"
+                  type="text"
+                  autoComplete="off"
+                  value={reviewCommandInput}
+                  onChange={(e) => {
+                    setReviewCommandInput(e.target.value);
+                    const parsed = parseManualMcpInput(e.target.value);
+                    setReviewResolvedConfig(parsed.mcpConfig);
+                  }}
+                  placeholder="npx -y <package> or https://host/mcp"
+                  className="fc-focus-ring w-full min-h-[40px] px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] text-[11.5px] fc-mono text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
+                />
+                {!reviewLoading && !reviewCommandInput.trim() && (
+                  <p className="text-[11px] text-[var(--fc-caution)]">
+                    No install command detected from upstream README. Paste a command (e.g. npx -y pkg) or remote MCP URL above, or check Source.
+                  </p>
+                )}
+              </div>
+            ) : reviewItem.installCommand ? (
               <div className="space-y-1 text-[12px]">
                 <div className="font-semibold text-[var(--fc-text-secondary)]">Command</div>
                 <div className="fc-selectable fc-mono text-[11px] break-all p-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[var(--fc-text-primary)]">
                   {reviewItem.installCommand}
                 </div>
               </div>
-            )}
+            ) : null}
 
             {reviewEnvHints.length > 0 && (
               <div className="space-y-2 text-[12px] p-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)]">
@@ -708,7 +984,10 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={installing}
+                disabled={
+                  installing ||
+                  (reviewItem.kind === "mcp" && !reviewCommandInput.trim() && !reviewItem.mcpConfig)
+                }
                 onClick={() => void confirmInstall()}
                 className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
               >

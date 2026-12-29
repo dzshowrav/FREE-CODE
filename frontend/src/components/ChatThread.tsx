@@ -1151,7 +1151,10 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </div>
             )}
 
-            <div className="relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md border border-[var(--fc-border)] p-2 shadow-[var(--fc-shadow-md)] focus-within:border-[var(--fc-border-focus)] transition-colors">
+            <div className="relative z-[2]" style={{ ["--fc-work-radius" as string]: "16px" }}>
+              {running && <span className="fc-work-ambient is-working" aria-hidden="true" />}
+              <div className="relative z-[1] space-y-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md border border-[var(--fc-border)] p-2 shadow-[var(--fc-shadow-md)] focus-within:border-[var(--fc-border-focus)] transition-colors">
+                {running && <span className="fc-work-ring is-working" aria-hidden="true" />}
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {attachments.map((att, idx) => (
@@ -1329,6 +1332,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     <Layers className="w-3 h-3" />
                     <span>Tools</span>
                   </button>
+              </div>
               </div>
             </div>
 

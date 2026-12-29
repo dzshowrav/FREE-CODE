@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from "react";
 import { Lexer, type Token, type Tokens } from "marked";
 import { Check, Copy, ExternalLink, Sparkles } from "lucide-react";
-import { MermaidBlock } from "./MermaidBlock";
+const MermaidBlock = React.lazy(() =>
+  import("./MermaidBlock").then((m) => ({ default: m.MermaidBlock })),
+);
 import { GenerativeUIBlock } from "../generative/GenerativeUIBlock";
 
 interface MarkdownRendererProps {
@@ -204,7 +206,18 @@ function renderBlocks(
         const c = tok as Tokens.Code;
         const langName = (c.lang || "").trim().split(/\s+/)[0].toLowerCase();
         if (langName === "mermaid") {
-          return <MermaidBlock key={key} code={c.text} />;
+          return (
+            <React.Suspense
+              key={key}
+              fallback={
+                <div className="my-2 p-3 rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-tool)] text-[12px] text-[var(--fc-text-muted)]">
+                  Loading diagram...
+                </div>
+              }
+            >
+              <MermaidBlock code={c.text} />
+            </React.Suspense>
+          );
         }
         if (langName === "freecode-ui" || langName === "dil" || langName === "openui") {
           return <GenerativeUIBlock key={key} code={c.text} onSubmit={onSubmitGenerativeUI} />;

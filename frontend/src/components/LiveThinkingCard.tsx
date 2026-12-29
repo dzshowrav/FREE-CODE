@@ -70,65 +70,74 @@ export const LiveThinkingCard: React.FC<LiveThinkingCardProps> = ({
         : "Responded";
 
   return (
-    <div
-      className="my-1.5 rounded-[16px] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
-      style={{ touchAction: "pan-y" }}
-      aria-live={running ? "polite" : "off"}
-    >
-      <button
-        type="button"
-        disabled={!hasReasoning}
-        aria-expanded={hasReasoning ? expanded : undefined}
-        onClick={() => hasReasoning && setExpanded((v) => !v)}
+    <div className="relative my-1.5" style={{ ["--fc-work-radius" as string]: "16px" }}>
+      {running && <span className="fc-work-ambient is-working" aria-hidden="true" />}
+      <div
+        className="relative z-[1] rounded-[16px] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
         style={{ touchAction: "pan-y" }}
-        className={`w-full px-3.5 py-2.5 text-left transition-colors ${
-          hasReasoning ? "hover:bg-[var(--fc-bg-hover)] cursor-pointer" : "cursor-default"
-        }`}
+        aria-live={running ? "polite" : "off"}
       >
-        <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--fc-text-muted)] mb-1">
-          <span className="truncate fc-mono">
-            {modelLabel}
-            {agentLabel ? ` · ${agentLabel}` : ""}
-            {` • ${timeStr}`}
-          </span>
-          {hasReasoning && (
-            <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--fc-text-secondary)] shrink-0">
-              <span>{expanded ? "Hide" : "Reasoning"}</span>
-              {expanded ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
+        {running && <span className="fc-work-ring is-working" aria-hidden="true" />}
+        {running && <span className="fc-work-wash is-working" aria-hidden="true" />}
+        <button
+          type="button"
+          disabled={!hasReasoning}
+          aria-expanded={hasReasoning ? expanded : undefined}
+          onClick={() => hasReasoning && setExpanded((v) => !v)}
+          style={{ touchAction: "pan-y" }}
+          className={`relative z-[1] w-full px-3.5 py-2.5 text-left transition-colors ${
+            hasReasoning ? "hover:bg-[var(--fc-bg-hover)] cursor-pointer" : "cursor-default"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--fc-text-muted)] mb-1">
+            <span className="truncate fc-mono">
+              {modelLabel}
+              {agentLabel ? ` · ${agentLabel}` : ""}
+              {` • ${timeStr}`}
             </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <InfinityBrandLogo
-            width={34}
-            state={running ? "thinking" : justCompleted ? "complete" : "idle"}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="text-[13.5px] font-medium text-[var(--fc-text-primary)] truncate">
-              {headline}
-            </div>
-            {running && (
-              <div className="text-[11.5px] fc-mono text-[var(--fc-text-muted)] tabular-nums">
-                {formatDuration(elapsed)}
-              </div>
+            {hasReasoning && (
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--fc-text-secondary)] shrink-0">
+                <span>{expanded ? "Hide" : "Reasoning"}</span>
+                {expanded ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </span>
             )}
           </div>
-        </div>
-      </button>
 
-      {hasReasoning && expanded && (
-        <div className="border-t border-[var(--fc-border-subtle)] bg-[var(--fc-bg-tool)]/60 px-3.5 py-2.5 text-[13px] text-[var(--fc-text-secondary)] max-h-[42dvh] overflow-y-auto fc-scroll fc-selectable">
-          <MarkdownRenderer
-            text={reasoningText!}
-            onOpenCodeAsArtifact={onOpenCodeAsArtifact}
-          />
-        </div>
-      )}
+          <div className="flex items-center gap-2.5">
+            <InfinityBrandLogo
+              width={34}
+              state={running ? "thinking" : justCompleted ? "complete" : "idle"}
+            />
+            <div className="min-w-0 flex-1">
+              <div
+                className={`text-[13.5px] font-medium text-[var(--fc-text-primary)] truncate ${
+                  running ? "fc-work-shimmer" : ""
+                }`}
+              >
+                {headline}
+              </div>
+              {running && (
+                <div className="text-[11.5px] fc-mono text-[var(--fc-text-muted)] tabular-nums">
+                  {formatDuration(elapsed)}
+                </div>
+              )}
+            </div>
+          </div>
+        </button>
+
+        {hasReasoning && expanded && (
+          <div className="relative z-[1] border-t border-[var(--fc-border-subtle)] bg-[var(--fc-bg-tool)]/60 px-3.5 py-2.5 text-[13px] text-[var(--fc-text-secondary)] max-h-[42dvh] overflow-y-auto fc-scroll fc-selectable">
+            <MarkdownRenderer
+              text={reasoningText!}
+              onOpenCodeAsArtifact={onOpenCodeAsArtifact}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 };

@@ -446,7 +446,7 @@ export async function ensureCoreTables(dbPath: string): Promise<void> {
   }
 }
 
-function ensureDefaultPermissionsRegistered(opts: ExtensionServerOptions): void {
+export function ensureDefaultPermissionsRegistered(): boolean {
   try {
     const { path: cfgPath, data } = readGlobalConfig()
     const fc =
@@ -455,20 +455,23 @@ function ensureDefaultPermissionsRegistered(opts: ExtensionServerOptions): void 
         : {}
     const mode: "full" | "ask" | "readonly" =
       fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
-    if (Array.isArray(data.permissions) && data.permissions.length > 0) return
+    if (Array.isArray(data.permissions) && data.permissions.length > 0) return false
     const rules = buildPermissionRulesForMode(mode)
     writeGlobalConfig(cfgPath, {
       ...data,
       freecode: { ...fc, permissionMode: mode },
       permissions: rules,
     })
-    void triggerUpstreamReload(opts).catch(() => {})
+    return true
   } catch {
     // Non-fatal: permission-mode endpoint can still seed on first read
+    return false
   }
 }
 
-function ensureCoreMcpRegistered(opts: ExtensionServerOptions): void {
+export function ensureCoreMcpRegistered(
+  opts: Pick<ExtensionServerOptions, "hostname" | "publicPort" | "password">,
+): boolean {
   try {
     const { path: cfgPath, data } = readGlobalConfig()
     const mcpBlock =
@@ -480,14 +483,16 @@ function ensureCoreMcpRegistered(opts: ExtensionServerOptions): void {
     const desired = buildCoreMcpServerEntry(opts.hostname, opts.publicPort, opts.password)
     const prev = servers[CORE_MCP_SERVER_NAME] as { url?: string; headers?: { Authorization?: string } } | undefined
     if (prev?.url === desired.url && prev?.headers?.Authorization === desired.headers.Authorization) {
-      return
+      return false
     }
     servers[CORE_MCP_SERVER_NAME] = desired
     mcpBlock.servers = servers
     data.mcp = mcpBlock
     writeGlobalConfig(cfgPath, data)
+    return true
   } catch {
     // Non-fatal: server remains callable directly over HTTP
+    return false
   }
 }
 
@@ -3145,7 +3150,18 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const q = parsedUrl.searchParams.get("q") || ""
         const limit = Number(parsedUrl.searchParams.get("limit") || "30")
         const cursor = parsedUrl.searchParams.get("cursor") || undefined
-        const catalog = await queryMarketplaceCatalog({ kind, q, limit, cursor })
+        const filter = parsedUrl.searchParams.get("filter") || "all"
+        const registryCursor = parsedUrl.searchParams.get("registryCursor") || undefined
+        const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
+        const catalog = await queryMarketplaceCatalog({
+          kind,
+          q,
+          limit,
+          cursor,
+          filter,
+          registryCursor,
+          forceRefresh,
+        })
         return sendJson(res, 200, { data: catalog })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Marketplace fetch failed" })
@@ -4180,8 +4196,11 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
     void initMemoryDb()
       .then(() => maybeRunDailyMemoryBackup())
       .catch(() => {})
-    ensureCoreMcpRegistered(opts)
-    ensureDefaultPermissionsRegistered(opts)
+    const coreChanged = ensureCoreMcpRegistered(opts)
+    const permsChanged = ensureDefaultPermissionsRegistered()
+    if (coreChanged || permsChanged) {
+      void triggerUpstreamReload(opts).catch(() => {})
+    }
     startGithubAuthWatcher((snap) => {
       emitCustomSseEvent("freecode.github.updated", { scope: "auth", auth: snap })
     })

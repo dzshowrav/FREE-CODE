@@ -60,30 +60,65 @@ import { isFreeModel } from "./utils/modelPricing";
 import { ChatThread } from "./components/ChatThread";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SidebarPanelView } from "./components/sidebar/ActivityRail";
-import { ArtifactPanel, type LocalPreviewArtifact } from "./components/ArtifactPanel";
+import type { LocalPreviewArtifact } from "./components/ArtifactPanel";
 import type { PresentedFileItem } from "./components/PresentedFilesCard";
 import type { InteractivePromptItem } from "./components/InteractivePromptCard";
 import type { SuggestedInstallItem } from "./components/SuggestedInstallCard";
-import { WorkspaceWelcomeScreen } from "./components/WorkspaceWelcomeScreen";
-import { SettingsScreen } from "./components/SettingsScreen";
-import { AppUpdateModal } from "./components/AppUpdateModal";
 import { PermissionDialog } from "./components/PermissionDialog";
 import { FormPromptDialog } from "./components/FormPromptDialog";
 import { AttachmentSheet } from "./components/AttachmentSheet";
 import { ModelPickerSheet } from "./components/ModelPickerSheet";
 import { ContextUsageModal, formatTokenCount } from "./components/ContextUsageModal";
-import { WorkspaceHubModal, type HubTab, type RegisteredToolInfo } from "./components/WorkspaceHubModal";
-import {
-  SystemInstructionsModal,
-  type SystemInstructionPreset,
-} from "./components/SystemInstructionsModal";
-import { RuntimeControlModal } from "./components/RuntimeControlModal";
-import { TerminalDrawer } from "./components/TerminalDrawer";
-import { SessionInspectorModal } from "./components/SessionInspectorModal";
-import { SecurityCredentialsModal } from "./components/SecurityCredentialsModal";
-import { DevToolsModal } from "./components/DevToolsModal";
-import { StudioMediaModal } from "./components/StudioMediaModal";
-import { RemoteSyncModal } from "./components/RemoteSyncModal";
+import type { HubTab, RegisteredToolInfo } from "./components/WorkspaceHubModal";
+import type { SystemInstructionPreset } from "./components/SystemInstructionsModal";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
+
+// Lazy-load secondary heavy screens, drawers & modals to keep initial Android WebView boot fast
+const ArtifactPanel = React.lazy(() =>
+  import("./components/ArtifactPanel").then((m) => ({ default: m.ArtifactPanel })),
+);
+const WorkspaceWelcomeScreen = React.lazy(() =>
+  import("./components/WorkspaceWelcomeScreen").then((m) => ({ default: m.WorkspaceWelcomeScreen })),
+);
+const SettingsScreen = React.lazy(() =>
+  import("./components/SettingsScreen").then((m) => ({ default: m.SettingsScreen })),
+);
+const AppUpdateModal = React.lazy(() =>
+  import("./components/AppUpdateModal").then((m) => ({ default: m.AppUpdateModal })),
+);
+const WorkspaceHubModal = React.lazy(() =>
+  import("./components/WorkspaceHubModal").then((m) => ({ default: m.WorkspaceHubModal })),
+);
+const SystemInstructionsModal = React.lazy(() =>
+  import("./components/SystemInstructionsModal").then((m) => ({ default: m.SystemInstructionsModal })),
+);
+const RuntimeControlModal = React.lazy(() =>
+  import("./components/RuntimeControlModal").then((m) => ({ default: m.RuntimeControlModal })),
+);
+const TerminalDrawer = React.lazy(() =>
+  import("./components/TerminalDrawer").then((m) => ({ default: m.TerminalDrawer })),
+);
+const SessionInspectorModal = React.lazy(() =>
+  import("./components/SessionInspectorModal").then((m) => ({ default: m.SessionInspectorModal })),
+);
+const SecurityCredentialsModal = React.lazy(() =>
+  import("./components/SecurityCredentialsModal").then((m) => ({ default: m.SecurityCredentialsModal })),
+);
+const DevToolsModal = React.lazy(() =>
+  import("./components/DevToolsModal").then((m) => ({ default: m.DevToolsModal })),
+);
+const StudioMediaModal = React.lazy(() =>
+  import("./components/StudioMediaModal").then((m) => ({ default: m.StudioMediaModal })),
+);
+const RemoteSyncModal = React.lazy(() =>
+  import("./components/RemoteSyncModal").then((m) => ({ default: m.RemoteSyncModal })),
+);
+
+const PanelLoadingFallback: React.FC = () => (
+  <div className="flex h-full w-full items-center justify-center bg-[var(--fc-bg-canvas)] text-[12.5px] text-[var(--fc-text-muted)]">
+    Loading...
+  </div>
+);
 import { ConfirmActionModal } from "./components/ui/ConfirmActionModal";
 import type { BuiltinSlashCommand } from "./components/SlashCommandSheet";
 import { ToastStack, type ToastItem } from "./components/ui/ToastStack";
@@ -460,6 +495,37 @@ export const App: React.FC = () => {
   useEffect(() => {
     runningSessionsRef.current = runningSessions;
   }, [runningSessions]);
+
+  // Safety-net reconciliation while a turn is actively running so a slow device
+  // or transient SSE drop during reload never leaves a pending approval dock hidden.
+  const isActiveSessionStreaming = Boolean(activeSessionId && runningSessions.has(activeSessionId));
+  useEffect(() => {
+    if (!activeSessionId || !isActiveSessionStreaming) return;
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled || permissionModeRef.current !== "ask") return;
+      void opencodeClient
+        .listPendingPermissions(activeSessionId)
+        .then((perms) => {
+          if (cancelled || !Array.isArray(perms)) return;
+          setPendingPermissions((prev) => {
+            if (
+              prev.length === perms.length &&
+              prev.every((p, idx) => p.id === perms[idx]?.id)
+            ) {
+              return prev;
+            }
+            return perms;
+          });
+        })
+        .catch(() => {});
+    };
+    const timer = window.setInterval(poll, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeSessionId, isActiveSessionStreaming]);
 
   const syncConnectionFromNative = useCallback(() => {
     const conn = nativeBridge.getServerConnectionInfo();
@@ -2909,18 +2975,22 @@ export const App: React.FC = () => {
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
         />
-        <WorkspaceWelcomeScreen
-          workspaceState={workspaceState}
-          storageStatus={storageStatus}
-          canDismiss={Boolean(workspaceState.activeRoot && workspaceState.firstRunCompleted)}
-          onDismissToChat={() => setShowWelcomeScreen(false)}
-          onRequestStorageAccess={() => nativeBridge.requestStorageAccess()}
-          onWorkspaceActivated={(next) => {
-            applyWorkspaceUpdate(next);
-            setShowWelcomeScreen(false);
-          }}
-          onToast={pushToast}
-        />
+        <ErrorBoundary fallbackTitle="Welcome screen failed to load">
+          <React.Suspense fallback={<PanelLoadingFallback />}>
+            <WorkspaceWelcomeScreen
+              workspaceState={workspaceState}
+              storageStatus={storageStatus}
+              canDismiss={Boolean(workspaceState.activeRoot && workspaceState.firstRunCompleted)}
+              onDismissToChat={() => setShowWelcomeScreen(false)}
+              onRequestStorageAccess={() => nativeBridge.requestStorageAccess()}
+              onWorkspaceActivated={(next) => {
+                applyWorkspaceUpdate(next);
+                setShowWelcomeScreen(false);
+              }}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       </>
     );
   }
@@ -3386,8 +3456,10 @@ export const App: React.FC = () => {
                 onOpenEnvironment={() => setRemoteOpen(true)}
               />
             ) : (
-              <SettingsScreen
-                theme={theme}
+              <ErrorBoundary fallbackTitle="Settings failed to load">
+                <React.Suspense fallback={<PanelLoadingFallback />}>
+                  <SettingsScreen
+                    theme={theme}
                 onChangeTheme={(next) => {
                   triggerHaptic("tick");
                   setTheme(next);
@@ -3464,11 +3536,16 @@ export const App: React.FC = () => {
                 }}
                 onToast={pushToast}
               />
+                </React.Suspense>
+              </ErrorBoundary>
             )}
           </main>
 
-          <ArtifactPanel
-            open={artifactOpen}
+          {artifactOpen && (
+            <ErrorBoundary fallbackTitle="Files & Diffs panel failed to load">
+              <React.Suspense fallback={null}>
+                <ArtifactPanel
+                  open={artifactOpen}
             onClose={() => setArtifactOpen(false)}
             initialTab={artifactInitialTab}
             diffs={diffs}
@@ -3536,12 +3613,18 @@ export const App: React.FC = () => {
             }}
             onRefresh={() => void loadWorkspaceArtifacts(activeSessionId)}
           />
+              </React.Suspense>
+            </ErrorBoundary>
+          )}
         </div>
       </div>
 
       {/* Expanded Permission Gate Modal (only when user clicks Expand or off chat tab) */}
-      <AppUpdateModal
-        open={updateModalOpen}
+      {updateModalOpen && (
+        <ErrorBoundary fallbackTitle="Update dialog failed to load">
+          <React.Suspense fallback={null}>
+            <AppUpdateModal
+              open={updateModalOpen}
         state={appUpdateState}
         onClose={() => setUpdateModalOpen(false)}
         onCheckNow={() => {
@@ -3573,6 +3656,9 @@ export const App: React.FC = () => {
           pushToast("Cleared cached update APK", "caution");
         }}
       />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       <PermissionDialog
         request={
@@ -3672,8 +3758,11 @@ export const App: React.FC = () => {
       />
 
       {/* MCP, Skills, Plugins & Agents Hub */}
-      <WorkspaceHubModal
-        open={hubOpen}
+      {hubOpen && (
+        <ErrorBoundary fallbackTitle="Capabilities Hub failed to load">
+          <React.Suspense fallback={null}>
+            <WorkspaceHubModal
+              open={hubOpen}
         initialTab={hubTab}
         onClose={() => setHubOpen(false)}
         tools={registeredTools}
@@ -3751,10 +3840,16 @@ export const App: React.FC = () => {
         }}
         onAgentsChanged={() => void loadCapabilities()}
       />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Global System Instructions Modal */}
-      <SystemInstructionsModal
-        open={instructionsOpen}
+      {instructionsOpen && (
+        <ErrorBoundary fallbackTitle="System Instructions failed to load">
+          <React.Suspense fallback={null}>
+            <SystemInstructionsModal
+              open={instructionsOpen}
         onClose={() => setInstructionsOpen(false)}
         presets={instructionPresets}
         activePresetId={activeInstructionId}
@@ -3772,68 +3867,113 @@ export const App: React.FC = () => {
         }}
         models={models}
       />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Phase 2 Control Panels */}
-      <RuntimeControlModal
-        open={runtimeOpen}
-        activeSessionId={activeSessionId}
-        onClose={() => setRuntimeOpen(false)}
-        onOpenFullTerminal={() => {
-          setRuntimeOpen(false);
-          setTerminalOpen(true);
-        }}
-        onToast={pushToast}
-      />
+      {runtimeOpen && (
+        <ErrorBoundary fallbackTitle="Runtime Controls failed to load">
+          <React.Suspense fallback={null}>
+            <RuntimeControlModal
+              open={runtimeOpen}
+              activeSessionId={activeSessionId}
+              onClose={() => setRuntimeOpen(false)}
+              onOpenFullTerminal={() => {
+                setRuntimeOpen(false);
+                setTerminalOpen(true);
+              }}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <TerminalDrawer
-        open={terminalOpen}
-        onClose={() => setTerminalOpen(false)}
-        onToast={pushToast}
-      />
+      {terminalOpen && (
+        <ErrorBoundary fallbackTitle="Terminal failed to load">
+          <React.Suspense fallback={null}>
+            <TerminalDrawer
+              open={terminalOpen}
+              onClose={() => setTerminalOpen(false)}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <SessionInspectorModal
-        open={inspectorOpen}
-        activeSessionId={activeSessionId}
-        onClose={() => setInspectorOpen(false)}
-        onToast={pushToast}
-      />
+      {inspectorOpen && (
+        <ErrorBoundary fallbackTitle="Session Inspector failed to load">
+          <React.Suspense fallback={null}>
+            <SessionInspectorModal
+              open={inspectorOpen}
+              activeSessionId={activeSessionId}
+              onClose={() => setInspectorOpen(false)}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <SecurityCredentialsModal
-        open={securityOpen}
-        onClose={() => setSecurityOpen(false)}
-        onToast={pushToast}
-        onMetadataChanged={() => void refreshMetadata(false)}
-      />
+      {securityOpen && (
+        <ErrorBoundary fallbackTitle="Security & Credentials failed to load">
+          <React.Suspense fallback={null}>
+            <SecurityCredentialsModal
+              open={securityOpen}
+              onClose={() => setSecurityOpen(false)}
+              onToast={pushToast}
+              onMetadataChanged={() => void refreshMetadata(false)}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <DevToolsModal
-        open={devToolsOpen}
-        onClose={() => setDevToolsOpen(false)}
-        onToast={pushToast}
-      />
+      {devToolsOpen && (
+        <ErrorBoundary fallbackTitle="DevTools failed to load">
+          <React.Suspense fallback={null}>
+            <DevToolsModal
+              open={devToolsOpen}
+              onClose={() => setDevToolsOpen(false)}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <StudioMediaModal
-        open={studioOpen}
-        activeSessionId={activeSessionId}
-        activeModel={
-          activeModelRef && activeModelRef.includes("/")
-            ? {
-                providerID: activeModelRef.split("/")[0],
-                id: activeModelRef.slice(activeModelRef.indexOf("/") + 1),
-                variant: activeVariant,
+      {studioOpen && (
+        <ErrorBoundary fallbackTitle="Media Studio failed to load">
+          <React.Suspense fallback={null}>
+            <StudioMediaModal
+              open={studioOpen}
+              activeSessionId={activeSessionId}
+              activeModel={
+                activeModelRef && activeModelRef.includes("/")
+                  ? {
+                      providerID: activeModelRef.split("/")[0],
+                      id: activeModelRef.slice(activeModelRef.indexOf("/") + 1),
+                      variant: activeVariant,
+                    }
+                  : null
               }
-            : null
-        }
-        models={models}
-        onClose={() => setStudioOpen(false)}
-        onToast={pushToast}
-      />
+              models={models}
+              onClose={() => setStudioOpen(false)}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <RemoteSyncModal
-        open={remoteOpen}
-        activeSessionId={activeSessionId}
-        onClose={() => setRemoteOpen(false)}
-        onToast={pushToast}
-      />
+      {remoteOpen && (
+        <ErrorBoundary fallbackTitle="Remote & Sync failed to load">
+          <React.Suspense fallback={null}>
+            <RemoteSyncModal
+              open={remoteOpen}
+              activeSessionId={activeSessionId}
+              onClose={() => setRemoteOpen(false)}
+              onToast={pushToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       <ConfirmActionModal
         open={confirmAction !== null}

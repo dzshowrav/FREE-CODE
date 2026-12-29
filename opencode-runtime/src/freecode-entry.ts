@@ -4,11 +4,16 @@ import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect } from "effect"
 import { randomBytes } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { start } from "../../opencode/packages/server/src/process"
-import { findFreePort, startExtensionGateway } from "./freecode-extensions"
+import {
+  ensureCoreMcpRegistered,
+  ensureDefaultPermissionsRegistered,
+  findFreePort,
+  startExtensionGateway,
+} from "./freecode-extensions"
 import { resolveActiveShellLauncher } from "./freecode-runtime-mode"
 import { getActiveRootDir } from "./freecode-workspaces"
 
@@ -83,6 +88,10 @@ const main = Effect.gen(function* () {
   const dbPath = join(global.data, "opencode.db")
   const allowedOrigins = ["https://appassets.androidplatform.net"]
   const internalPort = yield* Effect.promise(() => findFreePort(hostname))
+  // Seed fresh freecode-core auth header & default permission rules BEFORE upstream boots
+  // so upstream never hits 401 Unauthorized on freecode-core or races with a mid-boot reload.
+  ensureCoreMcpRegistered({ hostname, publicPort: port, password })
+  ensureDefaultPermissionsRegistered()
   yield* start({
     app: {
       name: process.env.OPENCODE_CLIENT ?? "cli",

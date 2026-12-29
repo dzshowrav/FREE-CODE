@@ -1,9 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { getActiveCredentialForGit } from "./freecode-github-auth"
 
 export type MarketplaceKind = "mcp" | "skill" | "plugin"
 export type MarketplaceCompat = "native" | "reusable-only" | "directory-only"
+export type McpTransportKind = "remote" | "local" | "docker" | "unknown"
+export type McpRuntimeKind = "http" | "sse" | "node" | "python" | "docker" | "go" | "rust" | "binary" | "unknown"
+export type MarketplaceFilter = "all" | "remote" | "local" | "android" | "official"
 
 export interface MarketplaceEntry {
   id: string
@@ -19,6 +23,18 @@ export interface MarketplaceEntry {
   verified?: boolean
   envHints?: string[]
   isDirectory?: boolean
+  transport?: McpTransportKind
+  runtime?: McpRuntimeKind
+  runtimes?: McpRuntimeKind[]
+  supportsDocker?: boolean
+  androidReady?: boolean
+  category?: string
+  stars?: number
+  language?: string
+  updatedAt?: string
+  packageName?: string
+  sources?: string[]
+  requiresAuth?: boolean
 }
 
 export interface DirectorySource {
@@ -201,7 +217,8 @@ const SEED_ENTRIES: MarketplaceEntry[] = [
 ]
 
 const CACHE_TTL_MS = 30 * 60 * 1000
-const memoryCache = new Map<string, { ts: number; items: MarketplaceEntry[]; total?: number }>()
+const AWESOME_CACHE_TTL_MS = 6 * 60 * 60 * 1000
+const memoryCache = new Map<string, { ts: number; items: MarketplaceEntry[]; total?: number; nextCursor?: string }>()
 
 function getCacheFile(key: string): string {
   const dir = join(homedir(), ".cache", "freecode", "marketplace")
@@ -210,10 +227,13 @@ function getCacheFile(key: string): string {
   return join(dir, `${safe}.json`)
 }
 
-function readCache(key: string): { items: MarketplaceEntry[]; total?: number } | null {
+function readCache(
+  key: string,
+  ttlMs = CACHE_TTL_MS,
+): { items: MarketplaceEntry[]; total?: number; nextCursor?: string } | null {
   const mem = memoryCache.get(key)
-  if (mem && Date.now() - mem.ts < CACHE_TTL_MS) {
-    return { items: mem.items, total: mem.total }
+  if (mem && Date.now() - mem.ts < ttlMs) {
+    return { items: mem.items, total: mem.total, nextCursor: mem.nextCursor }
   }
   try {
     const file = getCacheFile(key)
@@ -222,10 +242,11 @@ function readCache(key: string): { items: MarketplaceEntry[]; total?: number } |
       ts: number
       items: MarketplaceEntry[]
       total?: number
+      nextCursor?: string
     }
-    if (Date.now() - parsed.ts < CACHE_TTL_MS && Array.isArray(parsed.items)) {
+    if (Date.now() - parsed.ts < ttlMs && Array.isArray(parsed.items)) {
       memoryCache.set(key, parsed)
-      return { items: parsed.items, total: parsed.total }
+      return { items: parsed.items, total: parsed.total, nextCursor: parsed.nextCursor }
     }
   } catch {
     // Ignore stale cache errors
@@ -233,8 +254,8 @@ function readCache(key: string): { items: MarketplaceEntry[]; total?: number } |
   return null
 }
 
-function writeCache(key: string, items: MarketplaceEntry[], total?: number) {
-  const payload = { ts: Date.now(), items, total }
+function writeCache(key: string, items: MarketplaceEntry[], total?: number, nextCursor?: string) {
+  const payload = { ts: Date.now(), items, total, nextCursor }
   memoryCache.set(key, payload)
   try {
     writeFileSync(getCacheFile(key), JSON.stringify(payload), "utf8")
@@ -243,20 +264,100 @@ function writeCache(key: string, items: MarketplaceEntry[], total?: number) {
   }
 }
 
-export async function fetchOfficialMcpRegistry(query: string, limit = 30): Promise<{ items: MarketplaceEntry[]; total?: number; live: boolean }> {
+export function normalizeGithubRepoKey(rawUrl?: string): string | null {
+  if (!rawUrl) return null
+  const m = rawUrl.match(/github\.com\/([^/\s#?]+)\/([^/\s#?]+)/i)
+  if (!m) return null
+  const owner = m[1].toLowerCase()
+  const repo = m[2].replace(/\.git$/i, "").toLowerCase()
+  if (!owner || !repo || repo === "tree" || repo === "blob") return null
+  return `${owner}/${repo}`
+}
+
+function classifyRegistryEntry(
+  remoteUrl?: string,
+  remoteType?: string,
+  pkg?: { identifier?: string; registryType?: string; environmentVariables?: Array<{ name?: string }> },
+): {
+  transport: McpTransportKind
+  runtime: McpRuntimeKind
+  androidReady: boolean
+  installCommand?: string
+  mcpConfig?: Record<string, unknown>
+  packageName?: string
+} {
+  if (remoteUrl) {
+    const rt: McpRuntimeKind = remoteType?.toLowerCase().includes("sse") ? "sse" : "http"
+    return {
+      transport: "remote",
+      runtime: rt,
+      androidReady: true,
+      mcpConfig: { type: "remote", url: remoteUrl, enabled: true },
+    }
+  }
+  const id = pkg?.identifier?.trim()
+  const regType = (pkg?.registryType || "").toLowerCase()
+  if (id && (regType === "npm" || (!regType && !id.includes("docker")))) {
+    return {
+      transport: "local",
+      runtime: "node",
+      androidReady: true,
+      packageName: id,
+      installCommand: `npx -y ${id}`,
+      mcpConfig: { type: "local", command: ["npx", "-y", id], enabled: true },
+    }
+  }
+  if (id && (regType === "pypi" || regType === "uv" || regType === "python")) {
+    return {
+      transport: "local",
+      runtime: "python",
+      androidReady: true,
+      packageName: id,
+      installCommand: `uvx ${id}`,
+      mcpConfig: { type: "local", command: ["uvx", id], enabled: true },
+    }
+  }
+  if (id && (regType === "oci" || regType === "docker")) {
+    return {
+      transport: "docker",
+      runtime: "docker",
+      androidReady: false,
+      packageName: id,
+      installCommand: `docker run -i --rm ${id}`,
+      mcpConfig: { type: "local", command: ["docker", "run", "-i", "--rm", id], enabled: true },
+    }
+  }
+  return {
+    transport: "unknown",
+    runtime: "unknown",
+    androidReady: false,
+    packageName: id || undefined,
+  }
+}
+
+export async function fetchOfficialMcpRegistry(
+  query: string,
+  limit = 100,
+  cursor?: string,
+  forceRefresh = false,
+): Promise<{ items: MarketplaceEntry[]; total?: number; nextCursor?: string; live: boolean }> {
   const cleanQ = query.trim()
-  const cacheKey = `mcp_reg_${cleanQ.toLowerCase()}_${limit}`
-  const cached = readCache(cacheKey)
-  if (cached) return { ...cached, live: true }
+  const safeLimit = Math.min(100, Math.max(10, limit))
+  const cacheKey = `mcp_reg_${cleanQ.toLowerCase()}_${safeLimit}_${cursor || "p0"}`
+  if (!forceRefresh) {
+    const cached = readCache(cacheKey)
+    if (cached) return { ...cached, live: true }
+  }
 
   try {
     const params = new URLSearchParams({
-      limit: String(Math.min(50, Math.max(10, limit))),
+      limit: String(safeLimit),
       version: "latest",
     })
     if (cleanQ) params.set("search", cleanQ)
+    if (cursor) params.set("cursor", cursor)
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 5000)
+    const timer = setTimeout(() => ctrl.abort(), 6000)
     const res = await fetch(`https://registry.modelcontextprotocol.io/v0/servers?${params.toString()}`, {
       signal: ctrl.signal,
       headers: { Accept: "application/json" },
@@ -269,14 +370,14 @@ export async function fetchOfficialMcpRegistry(query: string, limit = 30): Promi
           name?: string
           description?: string
           repository?: { url?: string }
-          remotes?: Array<{ url?: string; transportType?: string }>
+          remotes?: Array<{ url?: string; type?: string; transportType?: string }>
           packages?: Array<{ identifier?: string; registryType?: string; environmentVariables?: Array<{ name?: string }> }>
         }
         name?: string
         description?: string
         repository?: { url?: string }
       }>
-      metadata?: { totalCount?: number }
+      metadata?: { totalCount?: number; nextCursor?: string }
     }
     const rawList = Array.isArray(json.servers) ? json.servers : []
     const items: MarketplaceEntry[] = []
@@ -286,37 +387,456 @@ export async function fetchOfficialMcpRegistry(query: string, limit = 30): Promi
       if (!name) continue
       const desc = typeof s.description === "string" ? s.description.trim() : "MCP server from Official Registry"
       const repoUrl = s.repository?.url || `https://registry.modelcontextprotocol.io`
-      const remoteUrl = "remotes" in s && Array.isArray(s.remotes) ? s.remotes[0]?.url : undefined
-      const pkg = "packages" in s && Array.isArray(s.packages) ? s.packages[0] : undefined
-      const envHints = Array.isArray(pkg?.environmentVariables)
-        ? pkg!.environmentVariables!.map((e) => e.name || "").filter(Boolean)
-        : []
-      const installCmd = pkg?.identifier ? `npx -y ${pkg.identifier}` : undefined
-      const mcpConfig: Record<string, unknown> | undefined = remoteUrl
-        ? { type: "remote", url: remoteUrl, enabled: true }
-        : pkg?.identifier
-          ? { type: "local", command: ["npx", "-y", pkg.identifier], enabled: true }
-          : undefined
+      const remoteObj = "remotes" in s && Array.isArray(s.remotes) ? s.remotes[0] : undefined
+      const remoteUrl = remoteObj?.url
+      const remoteType = remoteObj?.type || remoteObj?.transportType
+      const pkgs = "packages" in s && Array.isArray(s.packages) ? s.packages : []
+      const pkg = pkgs[0]
+      const envSet = new Set<string>()
+      const runtimeSet = new Set<McpRuntimeKind>()
+      let supportsDocker = false
+      for (const p of pkgs) {
+        if (Array.isArray(p?.environmentVariables)) {
+          for (const e of p.environmentVariables) {
+            if (e?.name) envSet.add(e.name)
+          }
+        }
+        const rt = (p?.registryType || "").toLowerCase()
+        if (rt === "npm") runtimeSet.add("node")
+        else if (rt === "pypi" || rt === "uv" || rt === "python") runtimeSet.add("python")
+        else if (rt === "oci" || rt === "docker") {
+          runtimeSet.add("docker")
+          supportsDocker = true
+        }
+      }
+      const envHints = Array.from(envSet)
+      const meta = classifyRegistryEntry(remoteUrl, remoteType, pkg)
+      if (meta.runtime !== "unknown") runtimeSet.add(meta.runtime)
+      if (meta.transport === "docker") supportsDocker = true
+      const runtimes = Array.from(runtimeSet)
       items.push({
         id: `reg-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
         name,
         description: desc,
         kind: "mcp",
         source: "Official MCP Registry",
+        sources: ["Official Registry"],
         url: remoteUrl || repoUrl,
-        compatibility: "native",
+        compatibility: meta.androidReady ? "native" : "reusable-only",
+        compatNote: meta.transport === "docker" ? "Uses Docker container (not supported directly on Android without remote host)." : undefined,
         verified: true,
-        installCommand: installCmd,
-        mcpConfig,
+        installCommand: meta.installCommand,
+        mcpConfig: meta.mcpConfig,
         envHints,
+        requiresAuth: envHints.length > 0,
+        transport: meta.transport,
+        runtime: meta.runtime,
+        runtimes: runtimes.length > 0 ? runtimes : undefined,
+        supportsDocker: supportsDocker || undefined,
+        androidReady: meta.androidReady,
+        packageName: meta.packageName,
       })
     }
     const total = json.metadata?.totalCount
-    writeCache(cacheKey, items, total)
-    return { items, total, live: true }
+    const nextCursor = typeof json.metadata?.nextCursor === "string" && json.metadata.nextCursor.trim()
+      ? json.metadata.nextCursor.trim()
+      : undefined
+    writeCache(cacheKey, items, total, nextCursor)
+    return { items, total, nextCursor, live: true }
   } catch {
     return { items: [], live: false }
   }
+}
+
+/**
+ * Pure parser for `punkpeye/awesome-mcp-servers` README.md (zero API rate-limit).
+ * Extracts category headings, GitHub URLs, descriptions, and runtime/transport hints.
+ */
+export function parseAwesomeMcpMarkdown(markdown: string): MarketplaceEntry[] {
+  const lines = String(markdown || "").split(/\r?\n/)
+  let currentCategory = ""
+  const items: MarketplaceEntry[] = []
+  const seenUrls = new Set<string>()
+  const skipHeadings = new Set([
+    "table of contents",
+    "contents",
+    "legend",
+    "tutorials",
+    "community",
+    "clients",
+    "frameworks",
+    "tips and tricks",
+    "contributing",
+    "license",
+    "star history",
+    "sponsors",
+    "related resources",
+  ])
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    const headingMatch = line.match(/^#{2,4}\s+(.+)$/)
+    if (headingMatch) {
+      const cleaned = headingMatch[1]
+        .replace(/<[^>]+>/g, "")
+        .replace(/[^\w\s&/+.-]/g, "")
+        .trim()
+      if (cleaned) currentCategory = cleaned
+      continue
+    }
+    if (!line.startsWith("-") && !line.startsWith("*")) continue
+    if (currentCategory && skipHeadings.has(currentCategory.toLowerCase())) continue
+
+    const linkMatch = line.match(/^[-*]\s+\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(.*)$/)
+    if (!linkMatch) continue
+    const rawName = linkMatch[1].replace(/<[^>]+>/g, "").trim()
+    const url = linkMatch[2].trim()
+    const rest = linkMatch[3] || ""
+    if (!rawName || !url || !/github\.com\/[^/]+\/[^/]+/i.test(url)) continue
+    if (/punkpeye\/awesome-mcp-servers|modelcontextprotocol\/servers$/i.test(url)) continue
+    const normKey = normalizeGithubRepoKey(url) || url.toLowerCase()
+    if (seenUrls.has(normKey)) continue
+    seenUrls.add(normKey)
+
+    const isNode = /📇|typescript|javascript|node\.?js|\bnpx\b|\bnpm\b/i.test(rest)
+    const isPython = /🐍|python|\buvx\b|\bpip\b/i.test(rest)
+    const isGo = /🏎|\bgo\b|golang/i.test(rest)
+    const isRust = /🦀|\brust\b|\bcargo\b/i.test(rest)
+    const isDocker = /🐋|🐳|\bdocker\b/i.test(rest)
+    const isRemote = /☁|remote|hosted|http\/sse|streamable http|\bsse\b/i.test(rest)
+    const isLocal = /🏠|local|stdio/i.test(rest)
+
+    const runtimes: McpRuntimeKind[] = []
+    if (isRemote) runtimes.push(/sse/i.test(rest) ? "sse" : "http")
+    if (isNode) runtimes.push("node")
+    if (isPython) runtimes.push("python")
+    if (isGo) runtimes.push("go")
+    if (isRust) runtimes.push("rust")
+    if (isDocker) runtimes.push("docker")
+
+    let runtime: McpRuntimeKind = "unknown"
+    let transport: McpTransportKind = "unknown"
+    if (isRemote && !isLocal) {
+      transport = "remote"
+      runtime = /sse/i.test(rest) ? "sse" : "http"
+    } else if (isNode) {
+      transport = "local"
+      runtime = "node"
+    } else if (isPython) {
+      transport = "local"
+      runtime = "python"
+    } else if (isGo) {
+      transport = "local"
+      runtime = "go"
+    } else if (isRust) {
+      transport = "local"
+      runtime = "rust"
+    } else if (isDocker) {
+      transport = "docker"
+      runtime = "docker"
+    } else if (isLocal) {
+      transport = "local"
+    }
+
+    const androidReady = transport === "remote" || runtime === "node" || runtime === "python"
+    const desc = rest
+      .replace(/<[^>]+>/g, " ")
+      .replace(/^[—–:\-\s]+/, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 260) || "Community MCP server from awesome-mcp-servers"
+
+    const requiresAuth = /\b(api[\s_-]?key|token|oauth|auth|secret|pat)\b/i.test(desc)
+    items.push({
+      id: `awesome-${normKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+      name: rawName,
+      description: desc,
+      kind: "mcp",
+      source: "awesome-mcp-servers",
+      sources: ["awesome-mcp-servers"],
+      url,
+      compatibility: transport === "docker" ? "reusable-only" : "native",
+      compatNote: transport === "docker" ? "Docker-based MCP server (needs remote host or Termux workaround)." : undefined,
+      category: currentCategory || undefined,
+      transport,
+      runtime,
+      runtimes: runtimes.length > 0 ? runtimes : undefined,
+      supportsDocker: isDocker || undefined,
+      androidReady,
+      requiresAuth,
+    })
+  }
+  return items
+}
+
+export async function fetchAwesomeMcpServers(
+  forceRefresh = false,
+): Promise<{ items: MarketplaceEntry[]; live: boolean }> {
+  const cacheKey = "awesome_mcp_servers_readme"
+  if (!forceRefresh) {
+    const cached = readCache(cacheKey, AWESOME_CACHE_TTL_MS)
+    if (cached && cached.items.length > 0) return { items: cached.items, live: true }
+  }
+  try {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 7000)
+    const res = await fetch("https://raw.githubusercontent.com/punkpeye/awesome-mcp-servers/main/README.md", {
+      signal: ctrl.signal,
+      headers: { Accept: "text/plain", "User-Agent": "FREE-CODE-Android-App" },
+    })
+    clearTimeout(timer)
+    if (!res.ok) return { items: [], live: false }
+    const md = await res.text()
+    const items = parseAwesomeMcpMarkdown(md)
+    if (items.length > 0) {
+      writeCache(cacheKey, items, items.length)
+      return { items, live: true }
+    }
+    return { items: [], live: false }
+  } catch {
+    return { items: [], live: false }
+  }
+}
+
+export async function fetchGithubMcpSearch(
+  query: string,
+  limit = 40,
+  forceRefresh = false,
+): Promise<{ items: MarketplaceEntry[]; total?: number; live: boolean }> {
+  const cleanQ = query.trim()
+  const perPage = Math.min(50, Math.max(10, limit))
+  const cacheKey = `gh_mcp_search_${cleanQ.toLowerCase() || "top"}_${perPage}`
+  if (!forceRefresh) {
+    const cached = readCache(cacheKey)
+    if (cached) return { ...cached, live: true }
+  }
+
+  try {
+    const searchExpr = cleanQ
+      ? `${cleanQ} mcp server`
+      : `topic:mcp-server`
+    const params = new URLSearchParams({
+      q: searchExpr,
+      sort: "stars",
+      order: "desc",
+      per_page: String(perPage),
+    })
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "FREE-CODE-Android-App",
+    }
+    const cred = getActiveCredentialForGit()
+    if (cred?.token) {
+      headers.Authorization = `Bearer ${cred.token}`
+    }
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 6000)
+    const res = await fetch(`https://api.github.com/search/repositories?${params.toString()}`, {
+      signal: ctrl.signal,
+      headers,
+    })
+    clearTimeout(timer)
+    if (!res.ok) return { items: [], live: false }
+    const json = (await res.json()) as {
+      total_count?: number
+      items?: Array<{
+        full_name?: string
+        name?: string
+        description?: string
+        html_url?: string
+        stargazers_count?: number
+        language?: string
+        updated_at?: string
+        topics?: string[]
+      }>
+    }
+    const rows = Array.isArray(json.items) ? json.items : []
+    const items: MarketplaceEntry[] = []
+    for (const r of rows) {
+      const fullName = typeof r.full_name === "string" ? r.full_name.trim() : ""
+      if (!fullName || !r.html_url) continue
+      const lang = (r.language || "").trim()
+      const desc = (r.description || "").trim() || `GitHub MCP repository (${fullName})`
+      const textBlob = `${fullName} ${desc} ${lang} ${(r.topics || []).join(" ")}`.toLowerCase()
+      let runtime: McpRuntimeKind = "unknown"
+      let transport: McpTransportKind = "local"
+      if (/\bremote\b|\bhosted\b|\bsse\b|streamable[\s-]?http/.test(textBlob)) {
+        transport = "remote"
+        runtime = /\bsse\b/.test(textBlob) ? "sse" : "http"
+      } else if (/typescript|javascript/.test(lang.toLowerCase())) {
+        runtime = "node"
+      } else if (/python/.test(lang.toLowerCase())) {
+        runtime = "python"
+      } else if (/\bgo\b/.test(lang.toLowerCase())) {
+        runtime = "go"
+      } else if (/rust/.test(lang.toLowerCase())) {
+        runtime = "rust"
+      } else if (/dockerfile|\bdocker\b/.test(textBlob)) {
+        transport = "docker"
+        runtime = "docker"
+      }
+      const hasDocker = /dockerfile|\bdocker\b/.test(textBlob)
+      const ghRuntimes: McpRuntimeKind[] = []
+      if (transport === "remote") ghRuntimes.push(runtime)
+      else if (runtime !== "unknown") ghRuntimes.push(runtime)
+      if (hasDocker && !ghRuntimes.includes("docker")) ghRuntimes.push("docker")
+      const androidReady = transport === "remote" || runtime === "node" || runtime === "python"
+      items.push({
+        id: `gh-repo-${fullName.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+        name: r.name || fullName,
+        description: desc,
+        kind: "mcp",
+        source: fullName,
+        sources: ["GitHub"],
+        url: r.html_url,
+        compatibility: transport === "docker" ? "reusable-only" : "native",
+        stars: typeof r.stargazers_count === "number" ? r.stargazers_count : undefined,
+        language: lang || undefined,
+        updatedAt: typeof r.updated_at === "string" ? r.updated_at : undefined,
+        transport,
+        runtime,
+        runtimes: ghRuntimes.length > 0 ? ghRuntimes : undefined,
+        supportsDocker: hasDocker || undefined,
+        androidReady,
+        requiresAuth: /\b(api[\s_-]?key|token|oauth|auth|secret)\b/i.test(desc),
+      })
+    }
+    writeCache(cacheKey, items, json.total_count)
+    return { items, total: json.total_count, live: true }
+  } catch {
+    return { items: [], live: false }
+  }
+}
+
+export async function fetchNpmMcpSearch(
+  query: string,
+  limit = 35,
+  forceRefresh = false,
+): Promise<{ items: MarketplaceEntry[]; total?: number; live: boolean }> {
+  const cleanQ = query.trim()
+  const size = Math.min(50, Math.max(10, limit))
+  const cacheKey = `npm_mcp_${cleanQ.toLowerCase() || "top"}_${size}`
+  if (!forceRefresh) {
+    const cached = readCache(cacheKey)
+    if (cached) return { ...cached, live: true }
+  }
+
+  try {
+    const text = cleanQ ? `${cleanQ} mcp server` : "mcp server"
+    const params = new URLSearchParams({ text, size: String(size) })
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 5500)
+    const res = await fetch(`https://registry.npmjs.org/-/v1/search?${params.toString()}`, {
+      signal: ctrl.signal,
+      headers: { Accept: "application/json" },
+    })
+    clearTimeout(timer)
+    if (!res.ok) return { items: [], live: false }
+    const json = (await res.json()) as {
+      total?: number
+      objects?: Array<{
+        package?: {
+          name?: string
+          description?: string
+          date?: string
+          keywords?: string[]
+          links?: { repository?: string; homepage?: string; npm?: string }
+        }
+      }>
+    }
+    const items: MarketplaceEntry[] = []
+    for (const obj of Array.isArray(json.objects) ? json.objects : []) {
+      const p = obj.package
+      const pkgName = p?.name?.trim()
+      if (!pkgName) continue
+      const desc = (p?.description || "").trim() || `npm MCP package (${pkgName})`
+      const repoUrl = p?.links?.repository?.replace(/^git\+/, "").replace(/\.git$/i, "")
+      const url = (repoUrl && /^https?:\/\//i.test(repoUrl) ? repoUrl : p?.links?.npm) || `https://www.npmjs.com/package/${pkgName}`
+      items.push({
+        id: `npm-${pkgName.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+        name: pkgName,
+        description: desc,
+        kind: "mcp",
+        source: "npm",
+        sources: ["npm"],
+        url,
+        compatibility: "native",
+        installCommand: `npx -y ${pkgName}`,
+        mcpConfig: { type: "local", command: ["npx", "-y", pkgName], enabled: true },
+        packageName: pkgName,
+        updatedAt: typeof p?.date === "string" ? p.date : undefined,
+        transport: "local",
+        runtime: "node",
+        androidReady: true,
+        requiresAuth: /\b(api[\s_-]?key|token|oauth|auth|secret)\b/i.test(desc),
+      })
+    }
+    writeCache(cacheKey, items, json.total)
+    return { items, total: json.total, live: true }
+  } catch {
+    return { items: [], live: false }
+  }
+}
+
+export function dedupeAndMergeEntries(entries: MarketplaceEntry[]): MarketplaceEntry[] {
+  const byKey = new Map<string, MarketplaceEntry>()
+  const out: MarketplaceEntry[] = []
+
+  const keyFor = (it: MarketplaceEntry): string => {
+    const gh = normalizeGithubRepoKey(it.url)
+    if (it.kind === "mcp" && gh) return `gh:${gh}`
+    if (it.kind === "mcp" && it.packageName) return `pkg:${it.packageName.toLowerCase()}`
+    return `id:${it.id}`
+  }
+
+  for (const item of entries) {
+    const key = keyFor(item)
+    const prev = byKey.get(key)
+    if (!prev) {
+      const cloned: MarketplaceEntry = {
+        ...item,
+        sources: item.sources ? [...item.sources] : [item.source],
+        runtimes: item.runtimes ? [...item.runtimes] : undefined,
+        envHints: item.envHints ? [...item.envHints] : undefined,
+      }
+      byKey.set(key, cloned)
+      out.push(cloned)
+      continue
+    }
+    // Merge richest metadata into existing record without dropping anything useful
+    const mergedSources = new Set<string>([...(prev.sources || [prev.source]), ...(item.sources || [item.source])])
+    prev.sources = Array.from(mergedSources)
+    if (!prev.mcpConfig && item.mcpConfig) prev.mcpConfig = item.mcpConfig
+    if (!prev.installCommand && item.installCommand) prev.installCommand = item.installCommand
+    if (!prev.packageName && item.packageName) prev.packageName = item.packageName
+    if (!prev.category && item.category) prev.category = item.category
+    if (!prev.language && item.language) prev.language = item.language
+    if (!prev.updatedAt && item.updatedAt) prev.updatedAt = item.updatedAt
+    if ((item.stars ?? -1) > (prev.stars ?? -1)) prev.stars = item.stars
+    if (item.verified) prev.verified = true
+    if (item.requiresAuth) prev.requiresAuth = true
+    if ((!prev.transport || prev.transport === "unknown") && item.transport && item.transport !== "unknown") {
+      prev.transport = item.transport
+    }
+    if ((!prev.runtime || prev.runtime === "unknown") && item.runtime && item.runtime !== "unknown") {
+      prev.runtime = item.runtime
+    }
+    if (item.supportsDocker) prev.supportsDocker = true
+    if (item.runtimes && item.runtimes.length > 0) {
+      const mergedRuntimes = new Set<McpRuntimeKind>([...(prev.runtimes || []), ...item.runtimes])
+      prev.runtimes = Array.from(mergedRuntimes)
+    }
+    if (item.androidReady && !prev.androidReady) prev.androidReady = true
+    if (item.description.length > prev.description.length && prev.description.startsWith("Community MCP server")) {
+      prev.description = item.description
+    }
+    if (item.envHints && item.envHints.length > 0) {
+      const mergedEnv = new Set<string>([...(prev.envHints || []), ...item.envHints])
+      prev.envHints = Array.from(mergedEnv)
+    }
+  }
+  return out
 }
 
 async function fetchGithubDirEntries(
@@ -403,56 +923,133 @@ export async function queryMarketplaceCatalog(opts: {
   q?: string
   limit?: number
   cursor?: string
+  filter?: string
+  registryCursor?: string
+  forceRefresh?: boolean
 }): Promise<{
   items: MarketplaceEntry[]
   directories: DirectorySource[]
   liveRegistryConnected: boolean
   githubLiveConnected: boolean
+  awesomeLiveConnected: boolean
+  npmLiveConnected: boolean
   totalMcpRegistry?: number
   totalItems: number
+  sourceCounts: { registry: number; github: number; awesome: number; npm: number; seed: number }
   nextCursor?: string
+  nextRegistryCursor?: string
 }> {
   const kind = opts.kind === "mcp" || opts.kind === "skill" || opts.kind === "plugin" ? opts.kind : "all"
+  const filter: MarketplaceFilter =
+    opts.filter === "remote" || opts.filter === "local" || opts.filter === "android" || opts.filter === "official"
+      ? opts.filter
+      : "all"
   const q = (opts.q || "").trim().toLowerCase()
-  const limit = Math.min(60, Math.max(10, opts.limit || 30))
+  const limit = Math.min(80, Math.max(10, opts.limit || 30))
   const offset = Math.max(0, Number.parseInt(opts.cursor || "0", 10) || 0)
+  const forceRefresh = Boolean(opts.forceRefresh)
 
-  let liveItems: MarketplaceEntry[] = []
-  let githubItems: MarketplaceEntry[] = []
+  let regItems: MarketplaceEntry[] = []
+  let ghSearchItems: MarketplaceEntry[] = []
+  let awesomeItems: MarketplaceEntry[] = []
+  let npmItems: MarketplaceEntry[] = []
+  let githubDirItems: MarketplaceEntry[] = []
   let liveRegistryConnected = false
   let githubLiveConnected = false
+  let awesomeLiveConnected = false
+  let npmLiveConnected = false
   let totalMcpRegistry: number | undefined
+  let nextRegistryCursor: string | undefined
 
   const tasks: Array<Promise<void>> = []
   if (kind === "all" || kind === "mcp") {
     tasks.push(
-      fetchOfficialMcpRegistry(q, Math.max(limit, 50)).then((reg) => {
-        liveItems = reg.items
+      fetchOfficialMcpRegistry(q, 100, opts.registryCursor, forceRefresh).then((reg) => {
+        regItems = reg.items
         liveRegistryConnected = reg.live
         totalMcpRegistry = reg.total
+        nextRegistryCursor = reg.nextCursor
+      }),
+    )
+    tasks.push(
+      fetchGithubMcpSearch(q, 45, forceRefresh).then((gh) => {
+        ghSearchItems = gh.items
+        if (gh.live) githubLiveConnected = true
+      }),
+    )
+    tasks.push(
+      fetchAwesomeMcpServers(forceRefresh).then((aw) => {
+        awesomeItems = aw.items
+        awesomeLiveConnected = aw.live
+      }),
+    )
+    tasks.push(
+      fetchNpmMcpSearch(q, 35, forceRefresh).then((nm) => {
+        npmItems = nm.items
+        npmLiveConnected = nm.live
       }),
     )
   }
   tasks.push(
     fetchGithubIndex(kind).then((gh) => {
-      githubItems = gh.items
-      githubLiveConnected = gh.live
+      githubDirItems = gh.items
+      if (gh.live) githubLiveConnected = true
     }),
   )
   await Promise.all(tasks)
 
-  const combined: MarketplaceEntry[] = []
-  const seen = new Set<string>()
-  for (const item of [...SEED_ENTRIES, ...liveItems, ...githubItems]) {
-    if (kind !== "all" && item.kind !== kind) continue
-    if (q) {
-      const hay = `${item.name} ${item.description} ${item.source} ${item.kind}`.toLowerCase()
-      if (!hay.includes(q)) continue
+  const taggedSeeds: MarketplaceEntry[] = SEED_ENTRIES.map((s) => {
+    if (s.kind !== "mcp") return s
+    const isRemote = s.mcpConfig?.type === "remote"
+    return {
+      ...s,
+      transport: isRemote ? "remote" : "local",
+      runtime: isRemote ? "http" : "node",
+      androidReady: true,
+      requiresAuth: Boolean(s.envHints?.length),
+      sources: [s.source],
     }
-    if (seen.has(item.id)) continue
-    seen.add(item.id)
-    combined.push(item)
-  }
+  })
+
+  const merged = dedupeAndMergeEntries([
+    ...taggedSeeds,
+    ...regItems,
+    ...ghSearchItems,
+    ...npmItems,
+    ...awesomeItems,
+    ...githubDirItems,
+  ])
+
+  const filtered = merged.filter((item) => {
+    if (kind !== "all" && item.kind !== kind) return false
+    if (q) {
+      const hay = `${item.name} ${item.description} ${item.source} ${item.kind} ${item.category || ""} ${item.packageName || ""} ${item.url}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    if (filter === "remote" && item.transport !== "remote") return false
+    if (filter === "local" && item.transport !== "local") return false
+    if (filter === "android" && !item.androidReady) return false
+    if (filter === "official" && !item.verified) return false
+    return true
+  })
+
+  filtered.sort((a, b) => {
+    if (q) {
+      const aExact = a.name.toLowerCase() === q ? 2 : a.name.toLowerCase().includes(q) ? 1 : 0
+      const bExact = b.name.toLowerCase() === q ? 2 : b.name.toLowerCase().includes(q) ? 1 : 0
+      if (aExact !== bExact) return bExact - aExact
+    }
+    const aVer = a.verified ? 1 : 0
+    const bVer = b.verified ? 1 : 0
+    if (aVer !== bVer) return bVer - aVer
+    const aStars = a.stars ?? -1
+    const bStars = b.stars ?? -1
+    if (aStars !== bStars) return bStars - aStars
+    const aReady = a.androidReady ? 1 : 0
+    const bReady = b.androidReady ? 1 : 0
+    if (aReady !== bReady) return bReady - aReady
+    return a.name.localeCompare(b.name)
+  })
 
   const dirs = CURATED_DIRECTORIES.filter((d) => {
     if (kind !== "all" && d.kind !== kind) return false
@@ -460,17 +1057,222 @@ export async function queryMarketplaceCatalog(opts: {
     return `${d.name} ${d.notes} ${d.url}`.toLowerCase().includes(q)
   })
 
-  const pageItems = combined.slice(offset, offset + limit)
+  const pageItems = filtered.slice(offset, offset + limit)
   const nextOffset = offset + pageItems.length
   return {
     items: pageItems,
     directories: dirs,
     liveRegistryConnected,
     githubLiveConnected,
+    awesomeLiveConnected,
+    npmLiveConnected,
     totalMcpRegistry,
-    totalItems: combined.length,
-    nextCursor: nextOffset < combined.length ? String(nextOffset) : undefined,
+    totalItems: filtered.length,
+    sourceCounts: {
+      registry: regItems.length,
+      github: ghSearchItems.length + githubDirItems.length,
+      awesome: awesomeItems.length,
+      npm: npmItems.length,
+      seed: taggedSeeds.length,
+    },
+    nextCursor: nextOffset < filtered.length ? String(nextOffset) : undefined,
+    nextRegistryCursor,
   }
+}
+
+export type ConfigSuggestionSource = "readme-json" | "readme-cli" | "package-json"
+
+export interface ExtractedMcpInstall {
+  installCommand?: string
+  mcpConfig?: Record<string, unknown>
+  transport?: McpTransportKind
+  runtime?: McpRuntimeKind
+  configSource?: ConfigSuggestionSource
+  envHints: string[]
+}
+
+function isPlaceholderArg(token: string): boolean {
+  const t = token.trim()
+  if (!t) return true
+  if (/^<[^>]+>$/.test(t)) return true
+  if (/your[_-]/i.test(t) || /example\.com/i.test(t) || /my-server/i.test(t) || /path\/to/i.test(t)) return true
+  if (t === "@modelcontextprotocol/inspector" || t === "skills") return true
+  return false
+}
+
+function extractEntryFromJsonConfig(raw: unknown): ExtractedMcpInstall | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+
+  const candidateServer = (() => {
+    const mcpServers = obj.mcpServers
+    if (mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers)) {
+      const first = Object.values(mcpServers as Record<string, unknown>).find((v) => v && typeof v === "object")
+      if (first) return first as Record<string, unknown>
+    }
+    const mcpBlock = obj.mcp
+    if (mcpBlock && typeof mcpBlock === "object" && !Array.isArray(mcpBlock)) {
+      const servers = (mcpBlock as Record<string, unknown>).servers
+      if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+        const first = Object.values(servers as Record<string, unknown>).find((v) => v && typeof v === "object")
+        if (first) return first as Record<string, unknown>
+      }
+    }
+    if (typeof obj.command === "string" || Array.isArray(obj.command) || typeof obj.url === "string") {
+      return obj
+    }
+    return null
+  })()
+
+  if (!candidateServer) return null
+  const envHints: string[] = []
+  if (candidateServer.env && typeof candidateServer.env === "object" && !Array.isArray(candidateServer.env)) {
+    for (const k of Object.keys(candidateServer.env as Record<string, unknown>)) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !envHints.includes(k)) envHints.push(k)
+    }
+  }
+
+  if (typeof candidateServer.url === "string" && /^https?:\/\//i.test(candidateServer.url.trim())) {
+    const cleanUrl = candidateServer.url.trim()
+    if (/example\.com|localhost:?\d*\/your/i.test(cleanUrl)) return null
+    const isSse = String(candidateServer.type || "").toLowerCase().includes("sse") || /\/sse\b/i.test(cleanUrl)
+    const cfg: Record<string, unknown> = { type: "remote", url: cleanUrl, enabled: true }
+    if (candidateServer.headers && typeof candidateServer.headers === "object" && !Array.isArray(candidateServer.headers)) {
+      const safeHeaders: Record<string, string> = {}
+      for (const [hk, hv] of Object.entries(candidateServer.headers as Record<string, unknown>)) {
+        if (typeof hv === "string") {
+          const envPlaceholder = hv.match(/\$\{([A-Z][A-Z0-9_]+)\}|\{env:([A-Z][A-Z0-9_]+)\}/)
+          if (envPlaceholder) {
+            const name = envPlaceholder[1] || envPlaceholder[2]
+            if (name && !envHints.includes(name)) envHints.push(name)
+          }
+          safeHeaders[hk] = hv
+        }
+      }
+      if (Object.keys(safeHeaders).length > 0) cfg.headers = safeHeaders
+    }
+    return {
+      installCommand: cleanUrl,
+      mcpConfig: cfg,
+      transport: "remote",
+      runtime: isSse ? "sse" : "http",
+      configSource: "readme-json",
+      envHints,
+    }
+  }
+
+  const cmdArr = Array.isArray(candidateServer.command)
+    ? candidateServer.command.map((x) => String(x).trim()).filter(Boolean)
+    : typeof candidateServer.command === "string" && candidateServer.command.trim()
+      ? [
+          candidateServer.command.trim(),
+          ...(Array.isArray(candidateServer.args) ? candidateServer.args.map((x) => String(x).trim()).filter(Boolean) : []),
+        ]
+      : []
+
+  if (cmdArr.length === 0) return null
+  const bin = cmdArr[0].toLowerCase()
+  const pkgArg = cmdArr.find((a, i) => i > 0 && !a.startsWith("-"))
+  if (pkgArg && isPlaceholderArg(pkgArg)) return null
+  if (bin === "npx" && cmdArr.some((a) => /inspector|skills/i.test(a))) return null
+
+  const isDocker = bin === "docker"
+  const isPython = bin === "uvx" || bin === "uv" || bin === "pipx" || bin === "python" || bin === "python3"
+  const isNode = bin === "npx" || bin === "node" || bin === "bunx"
+  return {
+    installCommand: cmdArr.join(" "),
+    mcpConfig: { type: "local", command: cmdArr, enabled: true },
+    transport: isDocker ? "docker" : "local",
+    runtime: isDocker ? "docker" : isPython ? "python" : isNode ? "node" : "binary",
+    configSource: "readme-json",
+    envHints,
+  }
+}
+
+/**
+ * Pure extractor that inspects an upstream README for real, explicit MCP install config
+ * (JSON `mcpServers`/`mcp.servers` snippet first, then fenced CLI commands). Never guesses from repo name alone.
+ */
+export function extractMcpInstallSuggestion(readme: string): ExtractedMcpInstall {
+  const text = String(readme || "")
+  const envHints: string[] = []
+  const envMatches = text.match(/\b[A-Z][A-Z0-9_]{2,}(?:_API_KEY|_TOKEN|_SECRET|_PASSWORD)\b/g) || []
+  for (const m of envMatches) {
+    if (!envHints.includes(m)) envHints.push(m)
+  }
+
+  // 1. Prefer explicit JSON MCP config snippets inside fenced code blocks
+  const jsonBlocks = Array.from(text.matchAll(/```(?:jsonc?|json5)?\s*([\s\S]*?)```/gi))
+  for (const match of jsonBlocks) {
+    const rawBlock = match[1].trim()
+    if (!rawBlock.startsWith("{")) continue
+    const stripped = rawBlock
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/,\s*([}\]])/g, "$1")
+    try {
+      const parsed = JSON.parse(stripped)
+      const hit = extractEntryFromJsonConfig(parsed)
+      if (hit) {
+        const mergedEnv = Array.from(new Set([...hit.envHints, ...envHints])).slice(0, 12)
+        return { ...hit, envHints: mergedEnv }
+      }
+    } catch {
+      // Skip non-JSON or incomplete template blocks
+    }
+  }
+
+  // 2. Fallback to explicit CLI install commands in fenced shell/bash blocks
+  const shellBlocks = Array.from(text.matchAll(/```(?:bash|sh|shell|zsh|console|text)?\s*([\s\S]*?)```/gi))
+  for (const match of shellBlocks) {
+    const lines = match[1].split(/\r?\n/)
+    for (const rawLine of lines) {
+      const line = rawLine.trim().replace(/^\$\s*/, "")
+      if (!line || line.startsWith("#")) continue
+      const npxM = line.match(/^npx\s+(?:(?:-y|--yes)\s+)?(@?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9._-]+)?(?:@[a-z0-9._-]+)?)(?:\s|$)/i)
+      if (
+        npxM &&
+        !npxM[1].startsWith("-") &&
+        !isPlaceholderArg(npxM[1]) &&
+        !/^(install|init|create|add|run|build|test)$/i.test(npxM[1])
+      ) {
+        const pkg = npxM[1]
+        return {
+          installCommand: `npx -y ${pkg}`,
+          mcpConfig: { type: "local", command: ["npx", "-y", pkg], enabled: true },
+          transport: "local",
+          runtime: "node",
+          configSource: "readme-cli",
+          envHints: envHints.slice(0, 12),
+        }
+      }
+      const uvxM = line.match(/^uvx\s+([a-z0-9][a-z0-9._-]*(?:\[[a-z0-9_,.-]+\])?)(?:\s|$)/i)
+      if (uvxM && !uvxM[1].startsWith("-") && !isPlaceholderArg(uvxM[1])) {
+        const pkg = uvxM[1]
+        return {
+          installCommand: `uvx ${pkg}`,
+          mcpConfig: { type: "local", command: ["uvx", pkg], enabled: true },
+          transport: "local",
+          runtime: "python",
+          configSource: "readme-cli",
+          envHints: envHints.slice(0, 12),
+        }
+      }
+      const dockerM = line.match(/^docker\s+run\s+(?:-[a-z-]+\s+)*([a-z0-9][a-z0-9._/-]*(?::[a-z0-9._-]+)?)(?:\s|$)/i)
+      if (dockerM && !dockerM[1].startsWith("-") && !isPlaceholderArg(dockerM[1])) {
+        const img = dockerM[1]
+        return {
+          installCommand: `docker run -i --rm ${img}`,
+          mcpConfig: { type: "local", command: ["docker", "run", "-i", "--rm", img], enabled: true },
+          transport: "docker",
+          runtime: "docker",
+          configSource: "readme-cli",
+          envHints: envHints.slice(0, 12),
+        }
+      }
+    }
+  }
+
+  return { envHints: envHints.slice(0, 12) }
 }
 
 export async function inspectMarketplaceItem(url: string): Promise<{
@@ -479,9 +1281,15 @@ export async function inspectMarketplaceItem(url: string): Promise<{
   warning: string
   envHints: string[]
   readmePreview?: string
+  suggestedInstallCommand?: string
+  suggestedMcpConfig?: Record<string, unknown>
+  suggestedTransport?: McpTransportKind
+  suggestedRuntime?: McpRuntimeKind
+  suggestedConfigSource?: ConfigSuggestionSource
 }> {
-  const envHints: string[] = []
+  let envHints: string[] = []
   let readmePreview: string | undefined
+  let suggested: ExtractedMcpInstall = { envHints: [] }
   const ghMatch = url.match(/github\.com\/([^/]+)\/([^/#?]+)/i)
   if (ghMatch) {
     const owner = ghMatch[1]
@@ -496,10 +1304,33 @@ export async function inspectMarketplaceItem(url: string): Promise<{
         clearTimeout(timer)
         if (r.ok) {
           const text = await r.text()
-          readmePreview = text.slice(0, 1200)
-          const matches = text.match(/\b[A-Z][A-Z0-9_]{2,}(?:_API_KEY|_TOKEN|_SECRET)\b/g) || []
-          for (const m of matches) {
-            if (!envHints.includes(m)) envHints.push(m)
+          readmePreview = text.slice(0, 1600)
+          suggested = extractMcpInstallSuggestion(text)
+          envHints = suggested.envHints
+          if (!suggested.mcpConfig) {
+            try {
+              const pCtrl = new AbortController()
+              const pTimer = setTimeout(() => pCtrl.abort(), 2500)
+              const pr = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/package.json`, {
+                signal: pCtrl.signal,
+              })
+              clearTimeout(pTimer)
+              if (pr.ok) {
+                const pkg = (await pr.json()) as { name?: string; private?: boolean; bin?: unknown }
+                if (pkg.name && !pkg.private && pkg.bin && !isPlaceholderArg(pkg.name)) {
+                  suggested = {
+                    installCommand: `npx -y ${pkg.name}`,
+                    mcpConfig: { type: "local", command: ["npx", "-y", pkg.name], enabled: true },
+                    transport: "local",
+                    runtime: "node",
+                    configSource: "package-json",
+                    envHints,
+                  }
+                }
+              }
+            } catch {
+              // Ignore optional package.json fetch error
+            }
           }
           break
         }
@@ -515,5 +1346,10 @@ export async function inspectMarketplaceItem(url: string): Promise<{
       "Third-party tools can execute commands or access network resources. Always review scripts, source repo, and required API keys before installing.",
     envHints: envHints.slice(0, 12),
     readmePreview,
+    suggestedInstallCommand: suggested.installCommand,
+    suggestedMcpConfig: suggested.mcpConfig,
+    suggestedTransport: suggested.transport,
+    suggestedRuntime: suggested.runtime,
+    suggestedConfigSource: suggested.configSource,
   }
 }

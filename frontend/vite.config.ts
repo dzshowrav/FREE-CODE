@@ -19,6 +19,23 @@ export default defineConfig({
     outDir: path.resolve(__dirname, "../app/src/main/assets/www"),
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("@xterm")) return "vendor-xterm";
+          if (id.includes("lucide-react")) return "vendor-icons";
+          if (
+            id.includes("/react/") ||
+            id.includes("/react-dom/") ||
+            id.includes("scheduler")
+          ) {
+            return "vendor-react";
+          }
+          if (id.includes("marked")) return "vendor-markdown";
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

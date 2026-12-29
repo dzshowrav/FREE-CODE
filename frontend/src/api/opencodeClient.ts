@@ -2381,13 +2381,26 @@ export class OpencodeApiClient {
     };
   }
 
-  // Marketplace aggregator (Phase 6)
-  async getMarketplaceCatalog(params: { kind?: string; q?: string; limit?: number; cursor?: string } = {}) {
+  // Marketplace aggregator (Phase 6 + 4-source live MCP search)
+  async getMarketplaceCatalog(
+    params: {
+      kind?: string;
+      q?: string;
+      limit?: number;
+      cursor?: string;
+      filter?: string;
+      registryCursor?: string;
+      refresh?: boolean;
+    } = {},
+  ) {
     const qs = new URLSearchParams();
     if (params.kind) qs.set("kind", params.kind);
     if (params.q) qs.set("q", params.q);
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.cursor) qs.set("cursor", params.cursor);
+    if (params.filter && params.filter !== "all") qs.set("filter", params.filter);
+    if (params.registryCursor) qs.set("registryCursor", params.registryCursor);
+    if (params.refresh) qs.set("refresh", "1");
     const res = await this.request<{
       data: {
         items: Array<{
@@ -2403,6 +2416,18 @@ export class OpencodeApiClient {
           mcpConfig?: Record<string, unknown>;
           verified?: boolean;
           envHints?: string[];
+          transport?: "remote" | "local" | "docker" | "unknown";
+          runtime?: "http" | "sse" | "node" | "python" | "docker" | "go" | "rust" | "binary" | "unknown";
+          runtimes?: Array<"http" | "sse" | "node" | "python" | "docker" | "go" | "rust" | "binary" | "unknown">;
+          supportsDocker?: boolean;
+          androidReady?: boolean;
+          category?: string;
+          stars?: number;
+          language?: string;
+          updatedAt?: string;
+          packageName?: string;
+          sources?: string[];
+          requiresAuth?: boolean;
         }>;
         directories: Array<{
           id: string;
@@ -2414,9 +2439,13 @@ export class OpencodeApiClient {
         }>;
         liveRegistryConnected: boolean;
         githubLiveConnected?: boolean;
+        awesomeLiveConnected?: boolean;
+        npmLiveConnected?: boolean;
         totalMcpRegistry?: number;
         totalItems?: number;
+        sourceCounts?: { registry: number; github: number; awesome: number; npm: number; seed: number };
         nextCursor?: string;
+        nextRegistryCursor?: string;
       };
     }>(`/api/experimental/marketplace/catalog?${qs.toString()}`, {}, true);
     return res.data;
@@ -2430,6 +2459,11 @@ export class OpencodeApiClient {
         warning: string;
         envHints: string[];
         readmePreview?: string;
+        suggestedInstallCommand?: string;
+        suggestedMcpConfig?: Record<string, unknown>;
+        suggestedTransport?: "remote" | "local" | "docker" | "unknown";
+        suggestedRuntime?: "http" | "sse" | "node" | "python" | "docker" | "go" | "rust" | "binary" | "unknown";
+        suggestedConfigSource?: "readme-json" | "readme-cli" | "package-json";
       };
     }>(
       "/api/experimental/marketplace/inspect",

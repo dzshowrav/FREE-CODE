@@ -124,7 +124,7 @@ export const QueueTray: React.FC<QueueTrayProps> = ({
     "Upstream provider interrupted or rate-limited this request.";
 
   return (
-    <div className="relative">
+    <div className="relative z-[2]">
       {retry && retryDetailOpen && (
         <div
           role="region"
@@ -154,11 +154,16 @@ export const QueueTray: React.FC<QueueTrayProps> = ({
 
       <div
         aria-live="polite"
+        style={
+          visible && escalated
+            ? { backgroundImage: "linear-gradient(var(--fc-caution-soft), var(--fc-caution-soft))" }
+            : undefined
+        }
         className={`w-[calc(100%-16px)] mx-auto rounded-[13px] border px-2.5 overflow-hidden transition-all duration-200 ${
           visible
             ? `${retry ? "max-h-[96px]" : "max-h-[72px]"} py-1 mb-1.5 opacity-100 ${
                 escalated
-                  ? "border-[var(--fc-caution)]/50 bg-[var(--fc-caution-soft)]"
+                  ? "border-[var(--fc-caution)]/50 bg-[var(--fc-bg-surface)]"
                   : "border-[var(--fc-border)] bg-[var(--fc-bg-secondary)]"
               } shadow-[var(--fc-shadow-sm)]`
             : "max-h-0 py-0 mb-0 opacity-0 border-transparent bg-[var(--fc-bg-secondary)] pointer-events-none"

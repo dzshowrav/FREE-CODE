@@ -35,7 +35,9 @@ import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { opencodeClient } from "../api/opencodeClient";
-import { MarketplaceView } from "./MarketplaceView";
+const MarketplaceView = React.lazy(() =>
+  import("./MarketplaceView").then((m) => ({ default: m.MarketplaceView })),
+);
 import { McpSecretsModal } from "./McpSecretsModal";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { diagnoseMcpUiError } from "../utils/mcpDiagnostics";
@@ -1446,11 +1448,19 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
           onBack={() => setTab("mcp")}
           onReset={() => void onRefresh()}
         >
-          <MarketplaceView
-            mcpServers={Array.isArray(mcpServers) ? mcpServers : []}
-            onRefreshHub={onRefresh}
-            onToast={onToast ?? (() => {})}
-          />
+          <React.Suspense
+            fallback={
+              <div className="py-8 text-center text-[12px] text-[var(--fc-text-muted)]">
+                Loading Marketplace...
+              </div>
+            }
+          >
+            <MarketplaceView
+              mcpServers={Array.isArray(mcpServers) ? mcpServers : []}
+              onRefreshHub={onRefresh}
+              onToast={onToast ?? (() => {})}
+            />
+          </React.Suspense>
         </ErrorBoundary>
       )}
       <McpSecretsModal

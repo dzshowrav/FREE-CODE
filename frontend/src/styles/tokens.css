@@ -87,6 +87,7 @@
   /* Mapped --fc-* component tokens */
   --fc-bg-canvas: #FAF7F2;
   --fc-bg-surface: #FFFFFF;
+  --fc-bg-secondary: #F5F0E8;
   --fc-bg-sidebar: #F3EEE6;
   --fc-bg-elevated: #F5F0E8;
   --fc-bg-tool: #FAF7F2;
@@ -132,6 +133,7 @@
 [data-theme="dark"] {
   --fc-bg-canvas: #171310;
   --fc-bg-surface: #201B17;
+  --fc-bg-secondary: #2A231E;
   --fc-bg-sidebar: #1B1612;
   --fc-bg-elevated: #2A231E;
   --fc-bg-tool: #1B1713;
@@ -174,6 +176,7 @@
 }
 
 :root {
+  --fc-radius-xs: 6px;
   --fc-radius-sm: 8px;
   --fc-radius-md: 12px;
   --fc-radius-lg: 16px;
@@ -888,4 +891,180 @@ button:not(:disabled):active,
   0%   { transform: rotate(0deg) scale(0.95); }
   50%  { transform: rotate(180deg) scale(1.06); }
   100% { transform: rotate(360deg) scale(0.95); }
+}
+
+/* ================= ACTIVE WORKING CARD GLOW (purely additive, zero design change) ================= */
+:root,
+[data-theme="light"] {
+  --fc-work-ambient-opacity: 0.24;
+  --fc-work-ambient-blur: 14px;
+  --fc-work-wash-blue: rgba(66, 133, 244, 0.085);
+  --fc-work-wash-yellow: rgba(251, 188, 5, 0.085);
+  --fc-work-wash-green: rgba(52, 168, 83, 0.07);
+  --fc-work-beam-fade: rgba(66, 133, 244, 0.2);
+  --fc-work-shimmer-base: rgba(95, 99, 104, 0.72);
+  --fc-work-shimmer-1: #d93025;
+  --fc-work-shimmer-2: #e37400;
+  --fc-work-shimmer-3: #188038;
+  --fc-work-shimmer-4: #1a73e8;
+}
+
+[data-theme="dark"] {
+  --fc-work-ambient-opacity: 0.42;
+  --fc-work-ambient-blur: 16px;
+  --fc-work-wash-blue: rgba(66, 133, 244, 0.12);
+  --fc-work-wash-yellow: rgba(251, 188, 5, 0.1);
+  --fc-work-wash-green: rgba(52, 168, 83, 0.09);
+  --fc-work-beam-fade: rgba(66, 133, 244, 0.15);
+  --fc-work-shimmer-base: rgba(232, 230, 226, 0.58);
+  --fc-work-shimmer-1: #f2a79e;
+  --fc-work-shimmer-2: #ecd094;
+  --fc-work-shimmer-3: #93d1b2;
+  --fc-work-shimmer-4: #98bfff;
+}
+
+.fc-work-ambient {
+  position: absolute;
+  inset: -1px;
+  border-radius: var(--fc-work-radius, 16px);
+  overflow: hidden;
+  filter: blur(var(--fc-work-ambient-blur));
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity 0.55s ease, filter 0.3s ease;
+}
+
+.fc-work-ambient::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 190%;
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%) rotate(0deg);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(66, 133, 244, 0.55) 45deg,
+    rgba(52, 168, 83, 0.5) 95deg,
+    rgba(251, 188, 5, 0.45) 145deg,
+    rgba(234, 67, 53, 0.52) 195deg,
+    transparent 245deg,
+    transparent 360deg
+  );
+  animation: fcWorkSpin 4.2s linear infinite;
+}
+
+.fc-work-ambient.is-working {
+  opacity: var(--fc-work-ambient-opacity);
+}
+
+.fc-work-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  margin: 0 !important;
+  pointer-events: none;
+  z-index: 3;
+  overflow: hidden;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+
+.fc-work-ring::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 220%;
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%) rotate(0deg);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(66, 133, 244, 0.95) 40deg,
+    rgba(52, 168, 83, 0.9) 92deg,
+    rgba(251, 188, 5, 0.92) 142deg,
+    rgba(234, 67, 53, 0.92) 192deg,
+    var(--fc-work-beam-fade) 235deg,
+    transparent 275deg,
+    transparent 360deg
+  );
+  animation: fcWorkSpin 4.2s linear infinite;
+}
+
+.fc-work-ring.is-working {
+  opacity: 1;
+}
+
+.fc-work-wash {
+  position: absolute;
+  inset: 0;
+  margin: 0 !important;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse 46% 90% at 15% 50%, var(--fc-work-wash-blue), transparent 70%),
+    radial-gradient(ellipse 42% 90% at 52% 90%, var(--fc-work-wash-yellow), transparent 72%),
+    radial-gradient(ellipse 44% 85% at 78% 15%, var(--fc-work-wash-green), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.55s ease;
+  animation: fcWorkWashDrift 6s ease-in-out infinite alternate;
+}
+
+.fc-work-wash.is-working {
+  opacity: 1;
+}
+
+.fc-work-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--fc-work-shimmer-base) 0%,
+    var(--fc-work-shimmer-base) 28%,
+    var(--fc-work-shimmer-1) 41%,
+    var(--fc-work-shimmer-2) 50%,
+    var(--fc-work-shimmer-3) 59%,
+    var(--fc-work-shimmer-4) 68%,
+    var(--fc-work-shimmer-base) 80%,
+    var(--fc-work-shimmer-base) 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: fcWorkTextShimmer 2.3s linear infinite;
+}
+
+@keyframes fcWorkSpin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to   { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes fcWorkWashDrift {
+  0%   { transform: translateX(-4%); }
+  100% { transform: translateX(4%); }
+}
+
+@keyframes fcWorkTextShimmer {
+  0%   { background-position: 100% 0; }
+  100% { background-position: -160% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-work-ambient::before,
+  .fc-work-ring::before,
+  .fc-work-wash,
+  .fc-work-shimmer {
+    animation: none !important;
+  }
+  .fc-work-shimmer {
+    background: none !important;
+    color: var(--fc-text-primary) !important;
+  }
 }

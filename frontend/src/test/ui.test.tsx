@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { PermissionDialog } from "../components/PermissionDialog";
 import { ToolCallCard } from "../components/ToolCallCard";
+import { LiveThinkingCard } from "../components/LiveThinkingCard";
 import { SelectCombobox } from "../components/ui/SelectCombobox";
 import { CustomSwitch } from "../components/ui/CustomSwitch";
 import { ConfirmActionModal } from "../components/ui/ConfirmActionModal";
@@ -2153,11 +2154,11 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getByRole("button", { name: "FREE-CODE (1)" })).toBeInTheDocument();
   });
 
-  it("renders Phase 4 MermaidBlock header, diagram type badge & Source/Diagram toggle", () => {
+  it("renders Phase 4 MermaidBlock header, diagram type badge & Source/Diagram toggle", async () => {
     const { container } = render(
       <MarkdownRenderer text={"```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```"} />,
     );
-    expect(screen.getByText("Mermaid")).toBeInTheDocument();
+    expect(await screen.findByText("Mermaid")).toBeInTheDocument();
     expect(screen.getByText("flowchart")).toBeInTheDocument();
     const srcBtn = screen.getByRole("button", { name: "Show Mermaid source code" });
     const diagBtn = screen.getByRole("button", { name: "Show rendered Mermaid diagram" });
@@ -2470,6 +2471,12 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(chatSrc).toContain("bg-[var(--fc-bg-surface)]/95 backdrop-blur-md");
     expect(tokensSrc).toContain(".fc-composer-fade");
     expect(tokensSrc).toContain("linear-gradient(");
+    expect(tokensSrc).toMatch(/--fc-bg-secondary:\s*#F5F0E8/);
+    expect(tokensSrc).toMatch(/--fc-bg-secondary:\s*#2A231E/);
+    expect(tokensSrc).toMatch(/--fc-radius-xs:\s*6px/);
+    const queueTraySrc = fs.readFileSync(path.join(root, "frontend/src/components/composer/QueueTray.tsx"), "utf8");
+    expect(queueTraySrc).toContain('className="relative z-[2]"');
+    expect(queueTraySrc).toContain("bg-[var(--fc-bg-secondary)]");
     expect(metaSrc).toContain("bg-[var(--fc-bg-surface)]/95 backdrop-blur-md");
     expect(metaSrc).not.toContain("bg-[#FBF4EC]");
     expect(metaSrc).not.toContain("bg-[#EFF6FF]");
@@ -2572,7 +2579,9 @@ describe("FREE-CODE custom UI & DOM audit", () => {
         onMentionAgent={vi.fn()}
       />,
     );
-    expect(hubView.getAllByPlaceholderText(/Search live MCP registry/i).length).toBeGreaterThanOrEqual(2);
+    await waitFor(() =>
+      expect(hubView.getAllByPlaceholderText(/Search live MCP registry/i).length).toBeGreaterThanOrEqual(2),
+    );
     expect(hubView.queryByText(/onToast is not defined/i)).toBeNull();
     expect(termSrc).not.toMatch(/setTimeout\(\(\) => \{\s*if \(!touchStateRef\.current\.moved\) \{\s*setMoreOpen\(true\);/);
     const clipSrc = fs.readFileSync(path.join(root, "frontend/src/components/ui/CustomClipboardBar.tsx"), "utf8");
@@ -4343,5 +4352,282 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(onOpenModal).toHaveBeenCalledTimes(1);
     assertZeroNativeStockChrome(settings.baseElement);
     settings.unmount();
+  });
+
+  it("renders 4-source live MCP Marketplace filters, badges, source status strip, force refresh & registry pagination", async () => {
+    const catSpy = vi.spyOn(opencodeClient, "getMarketplaceCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "reg-cloud-db",
+          name: "Cloud DB MCP",
+          description: "Hosted SSE database MCP connector",
+          kind: "mcp",
+          source: "Official MCP Registry",
+          sources: ["Official Registry", "GitHub", "awesome-mcp-servers"],
+          url: "https://github.com/acme/cloud-db-mcp",
+          compatibility: "native",
+          verified: true,
+          transport: "remote",
+          runtime: "sse",
+          androidReady: true,
+          category: "Databases",
+          stars: 1420,
+          requiresAuth: true,
+          envHints: ["DB_API_KEY"],
+          mcpConfig: { type: "remote", url: "https://db.example.com/mcp", enabled: true },
+        },
+        {
+          id: "npm-local-fs",
+          name: "@acme/local-mcp",
+          description: "Offline Node MCP server",
+          kind: "mcp",
+          source: "npm",
+          sources: ["npm"],
+          url: "https://github.com/acme/local-mcp",
+          compatibility: "native",
+          transport: "local",
+          runtime: "node",
+          runtimes: ["node", "docker"],
+          supportsDocker: true,
+          androidReady: true,
+          installCommand: "npx -y @acme/local-mcp",
+          mcpConfig: { type: "local", command: ["npx", "-y", "@acme/local-mcp"], enabled: true },
+        },
+        {
+          id: "gh-pure-mcp",
+          name: "pure-github-mcp",
+          description: "Pure GitHub MCP without pre-built config",
+          kind: "mcp",
+          source: "acme/pure-github-mcp",
+          sources: ["GitHub", "awesome-mcp-servers"],
+          url: "https://github.com/acme/pure-github-mcp",
+          compatibility: "native",
+          transport: "local",
+          runtime: "node",
+          androidReady: true,
+        },
+        {
+          id: "aw-docker-mcp",
+          name: "Docker Only MCP",
+          description: "Containerized MCP server",
+          kind: "mcp",
+          source: "awesome-mcp-servers",
+          sources: ["awesome-mcp-servers"],
+          url: "https://github.com/acme/docker-mcp",
+          compatibility: "reusable-only",
+          transport: "docker",
+          runtime: "docker",
+          androidReady: false,
+        },
+      ],
+      directories: [],
+      liveRegistryConnected: true,
+      githubLiveConnected: true,
+      awesomeLiveConnected: true,
+      npmLiveConnected: true,
+      totalMcpRegistry: 1200,
+      totalItems: 3,
+      sourceCounts: { registry: 100, github: 45, awesome: 5051, npm: 35, seed: 4 },
+      nextRegistryCursor: "reg-page-2",
+    });
+
+    const view = render(
+      <MarketplaceView mcpServers={[]} onRefreshHub={vi.fn()} onToast={vi.fn()} />,
+    );
+
+    await waitFor(() => expect(screen.getByText("Cloud DB MCP")).toBeInTheDocument());
+    // 4-source live status strip
+    expect(screen.getByText("Registry")).toBeInTheDocument();
+    expect(screen.getByText("GitHub")).toBeInTheDocument();
+    expect(screen.getByText("awesome-mcp")).toBeInTheDocument();
+    expect(screen.getAllByText("npm").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("5.1k")).toBeInTheDocument();
+
+    // Rich card badges: Remote · SSE, Local · node, dual Docker badge, Official, Key, stars, category, merged sources
+    expect(screen.getByText("Remote · SSE")).toBeInTheDocument();
+    expect(screen.getAllByText("Local · node").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Docker").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Key")).toBeInTheDocument();
+    expect(screen.getByText("1.4k")).toBeInTheDocument();
+    expect(screen.getByText("Databases")).toBeInTheDocument();
+    expect(screen.getByText("Official Registry · GitHub · awesome-mcp-servers")).toBeInTheDocument();
+
+    // Pure GitHub MCP repo exposes Review & Install and auto-loads README config
+    const inspectSpy = vi.spyOn(opencodeClient, "inspectMarketplaceItem").mockResolvedValue({
+      ok: true,
+      url: "https://github.com/acme/pure-github-mcp",
+      warning: "Review before installing.",
+      envHints: ["PURE_API_KEY"],
+      readmePreview: "# Pure MCP",
+      suggestedInstallCommand: "npx -y @acme/pure-mcp",
+      suggestedMcpConfig: { type: "local", command: ["npx", "-y", "@acme/pure-mcp"], enabled: true },
+      suggestedTransport: "local",
+      suggestedRuntime: "node",
+      suggestedConfigSource: "readme-json",
+    });
+    const reviewBtns = screen.getAllByRole("button", { name: "Review & Install" });
+    expect(reviewBtns.length).toBe(3);
+    fireEvent.click(reviewBtns[2]);
+    await waitFor(() =>
+      expect(screen.getByText("Detected from README JSON")).toBeInTheDocument(),
+    );
+    expect(screen.getByDisplayValue("npx -y @acme/pure-mcp")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    inspectSpy.mockRestore();
+
+    // Filter chip sends filter param to backend
+    fireEvent.click(screen.getByRole("button", { name: "Remote" }));
+    await waitFor(() =>
+      expect(catSpy).toHaveBeenCalledWith(expect.objectContaining({ filter: "remote" })),
+    );
+
+    // Refresh button forces fresh live fetch
+    fireEvent.click(screen.getByRole("button", { name: "Refresh marketplace" }));
+    await waitFor(() =>
+      expect(catSpy).toHaveBeenCalledWith(expect.objectContaining({ refresh: true })),
+    );
+
+    // Load more advances Official Registry cursor when local offset is exhausted
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() =>
+      expect(catSpy).toHaveBeenCalledWith(expect.objectContaining({ registryCursor: "reg-page-2" })),
+    );
+
+    assertZeroNativeStockChrome(view.baseElement);
+    view.unmount();
+    catSpy.mockRestore();
+  });
+
+  it("applies additive active glow animations only while working on LiveThinkingCard, ToolCallCard & Composer", () => {
+    // 1. LiveThinkingCard: full ambient + ring + wash + shimmer when running, calm when idle
+    const thinkActive = render(
+      <LiveThinkingCard
+        running={true}
+        modelLabel="mock/coder"
+        activeStepLabel="Analyzing files..."
+      />,
+    );
+    expect(thinkActive.container.querySelector(".fc-work-ambient.is-working")).toBeTruthy();
+    expect(thinkActive.container.querySelector(".fc-work-ring.is-working")).toBeTruthy();
+    expect(thinkActive.container.querySelector(".fc-work-wash.is-working")).toBeTruthy();
+    expect(thinkActive.container.querySelector(".fc-work-shimmer")).toBeTruthy();
+    thinkActive.unmount();
+
+    const thinkIdle = render(
+      <LiveThinkingCard
+        running={false}
+        modelLabel="mock/coder"
+        activeStepLabel=""
+        completedDurationSec={3}
+      />,
+    );
+    expect(thinkIdle.container.querySelector(".fc-work-ambient")).toBeNull();
+    expect(thinkIdle.container.querySelector(".fc-work-ring")).toBeNull();
+    expect(thinkIdle.container.querySelector(".fc-work-wash")).toBeNull();
+    expect(thinkIdle.container.querySelector(".fc-work-shimmer")).toBeNull();
+    thinkIdle.unmount();
+
+    // 2. ToolCallCard: lightweight ring + shimmer only (no heavy outer ambient halo) when running
+    const toolActive = render(
+      <ToolCallCard
+        tool={{
+          type: "tool",
+          id: "t-run-1",
+          name: "shell",
+          state: { status: "running", input: { command: "npm test" } },
+        }}
+      />,
+    );
+    expect(toolActive.container.querySelector(".fc-work-ring.is-working")).toBeTruthy();
+    expect(toolActive.container.querySelector(".fc-work-shimmer")).toBeTruthy();
+    expect(toolActive.container.querySelector(".fc-work-ambient")).toBeNull();
+    toolActive.unmount();
+
+    const toolDone = render(
+      <ToolCallCard
+        tool={{
+          type: "tool",
+          id: "t-done-1",
+          name: "shell",
+          state: { status: "completed", input: { command: "npm test" } },
+        }}
+      />,
+    );
+    expect(toolDone.container.querySelector(".fc-work-ring")).toBeNull();
+    expect(toolDone.container.querySelector(".fc-work-shimmer")).toBeNull();
+    toolDone.unmount();
+
+    // 3. Composer card source guard + reduced-motion CSS guard
+    const root = path.resolve(__dirname, "../../..");
+    const chatSrc = fs.readFileSync(path.join(root, "frontend/src/components/ChatThread.tsx"), "utf8");
+    const tokensSrc = fs.readFileSync(path.join(root, "frontend/src/styles/tokens.css"), "utf8");
+    expect(chatSrc).toContain('running && <span className="fc-work-ambient is-working"');
+    expect(chatSrc).toContain('running && <span className="fc-work-ring is-working"');
+    expect(chatSrc).not.toContain("fc-work-wash");
+    expect(tokensSrc).toContain("prefers-reduced-motion: reduce");
+    expect(tokensSrc).toContain(".fc-work-ring::before");
+  });
+
+  it("enforces zero undefined --fc-* CSS variables and full light/dark theme parity", () => {
+    const srcDir = path.resolve(__dirname, "..");
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "test" || entry.name === "node_modules") continue;
+          out.push(...walk(full));
+        } else if (/\.(ts|tsx|css)$/.test(entry.name)) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+
+    const defs = new Set<string>();
+    const uses = new Map<string, Set<string>>();
+    for (const file of walk(srcDir)) {
+      const content = fs.readFileSync(file, "utf8");
+      const rel = path.relative(srcDir, file).replaceAll("\\", "/");
+      for (const m of content.matchAll(/(--fc-[a-z0-9-]+)\s*:/gi)) defs.add(m[1]);
+      for (const m of content.matchAll(/\[\s*["'](--fc-[a-z0-9-]+)["'](?:\s+as\s+string)?\s*\]\s*:/gi)) {
+        defs.add(m[1]);
+      }
+      for (const m of content.matchAll(/setProperty\(\s*["'](--fc-[a-z0-9-]+)["']/gi)) {
+        defs.add(m[1]);
+      }
+      // Only flag var(--fc-...) usages without an inline fallback value
+      for (const m of content.matchAll(/var\(\s*(--fc-[a-z0-9-]+)\s*\)/gi)) {
+        const bucket = uses.get(m[1]) ?? new Set<string>();
+        bucket.add(rel);
+        uses.set(m[1], bucket);
+      }
+    }
+
+    const missing = Array.from(uses.entries())
+      .filter(([token]) => !defs.has(token))
+      .map(([token, files]) => ({ token, files: Array.from(files).sort() }));
+    expect(missing).toEqual([]);
+
+    const tokensCss = fs.readFileSync(path.join(srcDir, "styles/tokens.css"), "utf8");
+    const lightBlocks = Array.from(
+      tokensCss.matchAll(/(?::root,\s*)?\[data-theme="light"\]\s*\{([^}]*)\}/g),
+    )
+      .map((m) => m[1])
+      .join("\n");
+    const darkBlocks = Array.from(tokensCss.matchAll(/\[data-theme="dark"\]\s*\{([^}]*)\}/g))
+      .map((m) => m[1])
+      .join("\n");
+    const grabThemeVars = (block: string) =>
+      new Set(
+        Array.from(block.matchAll(/(--fc-(?:bg|border|text|work)-[a-z0-9-]+)\s*:/g)).map(
+          (m) => m[1],
+        ),
+      );
+    const lightVars = grabThemeVars(lightBlocks);
+    const darkVars = grabThemeVars(darkBlocks);
+    expect(Array.from(lightVars).filter((k) => !darkVars.has(k))).toEqual([]);
+    expect(Array.from(darkVars).filter((k) => !lightVars.has(k))).toEqual([]);
+    expect(lightVars.size).toBeGreaterThanOrEqual(25);
   });
 });

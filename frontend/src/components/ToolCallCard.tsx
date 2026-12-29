@@ -122,13 +122,16 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
     ? tool.state.error.message.replace(/<tool-repair>[\s\S]*?<\/tool-repair>/g, "").trim()
     : "";
 
+  const isWorking = status === "running" || status === "streaming";
+
   return (
     <div ref={trackRef} className="fc-card-track" data-fc-distance="0">
       <div
         ref={cardRef}
-        className="fc-card rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] overflow-hidden"
+        className="fc-card relative rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] overflow-hidden"
         style={{ touchAction: "pan-y" }}
       >
+        {isWorking && <span className="fc-work-ring is-working" aria-hidden="true" />}
         <div className="flex items-center">
           <button
             type="button"
@@ -161,7 +164,11 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
                 Deferred MCP
               </span>
             )}
-            <span className="fc-mono text-[12px] text-[var(--fc-text-primary)] truncate flex-1">
+            <span
+              className={`fc-mono text-[12px] text-[var(--fc-text-primary)] truncate flex-1 ${
+                isWorking ? "fc-work-shimmer" : ""
+              }`}
+            >
               {summary}
             </span>
             <span className="shrink-0 ml-1" aria-label={`Tool status: ${status}`}>

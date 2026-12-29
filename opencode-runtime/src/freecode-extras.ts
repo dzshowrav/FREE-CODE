@@ -182,11 +182,12 @@ export function registerExtrasMcpTools(deps: {
     {
       name: "marketplace_search",
       description:
-        "Search the live FREE-CODE Marketplace catalog for MCP servers, skills, or plugins.",
+        "Search the live FREE-CODE Marketplace catalog across Official MCP Registry, GitHub, awesome-mcp-servers, and npm for remote or local/offline MCP servers, skills, or plugins.",
       inputSchema: {
         type: "object",
         properties: {
           kind: { type: "string", enum: ["all", "mcp", "skill", "plugin"] },
+          filter: { type: "string", enum: ["all", "remote", "local", "android", "official"] },
           q: { type: "string", description: "Search keywords" },
           limit: { type: "number", minimum: 1, maximum: 20 },
         },
@@ -195,12 +196,16 @@ export function registerExtrasMcpTools(deps: {
     },
     async (args) => {
       const kind = typeof args.kind === "string" ? args.kind : "all"
+      const filter = typeof args.filter === "string" ? args.filter : "all"
       const q = typeof args.q === "string" ? args.q : ""
       const limit = Math.min(20, Math.max(1, Number(args.limit || 8)))
-      const res = await queryMarketplaceCatalog({ kind, q, limit })
+      const res = await queryMarketplaceCatalog({ kind, filter, q, limit })
       return {
         totalItems: res.totalItems,
         liveRegistryConnected: res.liveRegistryConnected,
+        githubLiveConnected: res.githubLiveConnected,
+        awesomeLiveConnected: res.awesomeLiveConnected,
+        npmLiveConnected: res.npmLiveConnected,
         items: res.items.slice(0, limit).map((it) => ({
           id: it.id,
           name: it.name,
@@ -208,6 +213,15 @@ export function registerExtrasMcpTools(deps: {
           description: it.description,
           url: it.url,
           compatibility: it.compatibility,
+          transport: it.transport,
+          runtime: it.runtime,
+          runtimes: it.runtimes,
+          supportsDocker: it.supportsDocker,
+          androidReady: it.androidReady,
+          category: it.category,
+          stars: it.stars,
+          requiresAuth: it.requiresAuth,
+          sources: it.sources,
           installCommand: it.installCommand,
           mcpConfig: it.mcpConfig,
         })),
