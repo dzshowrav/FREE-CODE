@@ -925,39 +925,35 @@ button:not(:disabled):active,
 
 .fc-work-ambient {
   position: absolute;
-  inset: -1px;
-  border-radius: var(--fc-work-radius, 16px);
+  inset: -10px;
+  border-radius: calc(var(--fc-work-radius, 16px) + 10px);
   overflow: hidden;
-  filter: blur(var(--fc-work-ambient-blur));
-  opacity: 0;
   pointer-events: none;
   z-index: 0;
-  transition: opacity 0.55s ease, filter 0.3s ease;
+  contain: layout paint;
+  opacity: 0;
+  transition: opacity 0.55s ease;
+  /* Pre-softened multi-stop radial glow — avoids expensive live filter:blur() per frame on mobile GPUs & WebView */
+  background:
+    radial-gradient(ellipse 52% 48% at 18% 35%, rgba(66, 133, 244, 0.52), transparent 72%),
+    radial-gradient(ellipse 50% 48% at 82% 28%, rgba(52, 168, 83, 0.44), transparent 72%),
+    radial-gradient(ellipse 48% 52% at 54% 82%, rgba(251, 188, 5, 0.42), transparent 74%),
+    radial-gradient(ellipse 44% 48% at 84% 76%, rgba(234, 67, 53, 0.44), transparent 72%);
+  will-change: opacity, transform;
 }
 
 .fc-work-ambient::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 190%;
-  aspect-ratio: 1 / 1;
-  transform: translate(-50%, -50%) rotate(0deg);
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    rgba(66, 133, 244, 0.55) 45deg,
-    rgba(52, 168, 83, 0.5) 95deg,
-    rgba(251, 188, 5, 0.45) 145deg,
-    rgba(234, 67, 53, 0.52) 195deg,
-    transparent 245deg,
-    transparent 360deg
-  );
-  animation: fcWorkSpin 4.2s linear infinite;
+  content: none;
 }
 
 .fc-work-ambient.is-working {
   opacity: var(--fc-work-ambient-opacity);
+  animation: fcWorkAmbientPulse 3.8s ease-in-out infinite alternate;
+}
+
+@keyframes fcWorkAmbientPulse {
+  0%   { transform: scale(0.985); }
+  100% { transform: scale(1.015); }
 }
 
 .fc-work-ring {
@@ -969,6 +965,7 @@ button:not(:disabled):active,
   pointer-events: none;
   z-index: 3;
   overflow: hidden;
+  contain: layout paint;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -985,6 +982,7 @@ button:not(:disabled):active,
   width: 220%;
   aspect-ratio: 1 / 1;
   transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
@@ -1057,6 +1055,7 @@ button:not(:disabled):active,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .fc-work-ambient,
   .fc-work-ambient::before,
   .fc-work-ring::before,
   .fc-work-wash,

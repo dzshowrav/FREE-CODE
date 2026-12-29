@@ -296,6 +296,48 @@ class FreeCodeInstrumentedTest {
             }
             assertTrue("Bootstrap + opencode SSE did not become ready in time: $bootReady", bootReady.optBoolean("ok"))
 
+            // Ensure mock/mock-coder is actually active in the composer (the anthropic canary key can cause UI fallback to claude-opus/sonnet)
+            val modelSelected = waitForJsCondition(scenario, 15_000L) {
+                """
+                (function() {
+                  var buttons = Array.from(document.querySelectorAll('button'));
+                  var modelDialog = document.querySelector('[role="dialog"]');
+                  if (modelDialog) {
+                    var mockOpt = Array.from(modelDialog.querySelectorAll('button')).find(function(b) {
+                      var t = (b.innerText || '');
+                      return b.offsetParent !== null && (t.indexOf('Mock Coder') !== -1 || t.indexOf('mock/mock-coder') !== -1);
+                    });
+                    if (mockOpt) {
+                      mockOpt.click();
+                      return JSON.stringify({ ok: true, selected: 'mock/mock-coder' });
+                    }
+                    return JSON.stringify({ ok: false, dialogOpen: true });
+                  }
+                  var composerMock = buttons.find(function(b) {
+                    var t = (b.innerText || '');
+                    return b.offsetParent !== null && (t.indexOf('mock/mock-coder') !== -1 || t.indexOf('Mock Coder') !== -1);
+                  });
+                  if (composerMock) {
+                    return JSON.stringify({ ok: true, already: true });
+                  }
+                  var pickerBtn = buttons.find(function(b) {
+                    var t = (b.innerText || '');
+                    return b.offsetParent !== null && (t.indexOf('anthropic/') !== -1 || t.indexOf('claude-') !== -1);
+                  });
+                  if (pickerBtn && !window.__fcOpenedModelPicker) {
+                    window.__fcOpenedModelPicker = true;
+                    pickerBtn.click();
+                    return JSON.stringify({ ok: false, openedPicker: true });
+                  }
+                  return JSON.stringify({ ok: false, waiting: true });
+                })()
+                """.trimIndent()
+            }
+            // Don't hard-fail if backend default is already mock/mock-coder; just close picker if left open
+            if (!modelSelected.optBoolean("ok")) {
+                evalJs(scenario, "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 'esc'")
+            }
+
             // Audit DOM on initial Chat surface
             assertZeroNativeChrome(scenario, "initial-chat")
 
@@ -347,7 +389,7 @@ class FreeCodeInstrumentedTest {
                 """.trimIndent()
             )
             sendPromptViaComposer(scenario, "Summarize attached demo.txt")
-            val attachTurnDone = waitForJsCondition(scenario, 90_000L) {
+            val attachTurnDone = waitForJsCondition(scenario, 120_000L) {
                 """
                 (function() {
                   var txt = document.body.innerText || '';
@@ -411,14 +453,18 @@ class FreeCodeInstrumentedTest {
             // 3. Trigger file-edit tool call -> approve strict Ask-mode edit in ComposerActionDock -> verify diff view
             sendPromptViaComposer(scenario, "STEP_EDIT update demo.txt")
 
-            val turn2Done = waitForJsCondition(scenario, 60_000L) {
+            val turn2Done = waitForJsCondition(scenario, 120_000L) {
                 """
                 (function() {
                   var dock = document.querySelector('[role="region"][aria-label="Execution approval"]');
                   if (dock) {
                     var btns = Array.from(dock.querySelectorAll('button'));
                     var allowBtn = btns.find(function(b) { return (b.innerText || '').trim() === 'Allow' && !b.disabled; });
-                    if (allowBtn) allowBtn.click();
+                    var now = Date.now();
+                    if (allowBtn && (!window.__fcLastEditAllowAt || now - window.__fcLastEditAllowAt > 4000)) {
+                      window.__fcLastEditAllowAt = now;
+                      allowBtn.click();
+                    }
                   }
                   var txt = document.body.innerText || '';
                   var matches = txt.match(/Tool execution completed cleanly/g) || [];

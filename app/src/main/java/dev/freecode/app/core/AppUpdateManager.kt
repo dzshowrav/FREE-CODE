@@ -581,6 +581,12 @@ class AppUpdateManager(
                 else -> STATUS_UP_TO_DATE
             }
             val keepExistingMetadata = state.latestVersion == best.version
+            if (!keepExistingMetadata) {
+                runCatching { if (partFile.exists()) partFile.delete() }
+                if (state.cachedApkVersion != best.version) {
+                    runCatching { if (apkFile.exists()) apkFile.delete() }
+                }
+            }
             updateState(
                 state.copy(
                     status = nextStatus,
@@ -591,7 +597,12 @@ class AppUpdateManager(
                     changelog = if (keepExistingMetadata && state.changelog.isNotBlank()) state.changelog else best.changelog,
                     isPreRelease = best.isPreRelease,
                     assetName = if (keepExistingMetadata && state.assetName.isNotBlank()) state.assetName else best.assetName,
+                    assetSize = if (keepExistingMetadata) state.assetSize else 0L,
+                    assetSha256 = if (keepExistingMetadata) state.assetSha256 else "",
                     downloadUrl = if (keepExistingMetadata && isAllowedDownloadUrl(state.downloadUrl)) state.downloadUrl else best.downloadUrl,
+                    downloadedBytes = if (cachedMatches) apkFile.length() else if (keepExistingMetadata && partFile.exists()) partFile.length() else 0L,
+                    cachedApkVersion = if (cachedMatches) best.version else if (keepExistingMetadata) state.cachedApkVersion else "",
+                    cachedApkSize = if (cachedMatches) apkFile.length() else if (keepExistingMetadata) state.cachedApkSize else 0L,
                     lastCheckedAt = now,
                     error = null,
                     errorCode = null
@@ -781,9 +792,10 @@ class AppUpdateManager(
                 )
             )
 
-            if (expectedSize > 0L && partFile.length() != expectedSize) {
+            val actualSize = partFile.length()
+            if (expectedSize > 0L && actualSize != expectedSize) {
                 partFile.delete()
-                throw IllegalStateException("Downloaded APK size mismatch (${partFile.length()} != $expectedSize)")
+                throw IllegalStateException("Downloaded APK size mismatch ($actualSize != $expectedSize)")
             }
 
             val expectedSha = state.assetSha256.trim().lowercase()
