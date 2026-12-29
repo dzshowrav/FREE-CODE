@@ -14,7 +14,7 @@ import {
 import { Modal } from "../ui/Modal";
 
 const GoogleShellIcon: React.FC<{ busy: boolean }> = ({ busy }) => (
-  <TerminalLogo size={16} animated={busy} aura={busy} />
+  <TerminalLogo size={20} animated={busy} aura={false} />
 );
 
 export type ComposerPermissionMode = "full" | "ask" | "readonly";
@@ -33,6 +33,8 @@ interface ComposerMetaBarProps {
   activeShellCount: number;
   onClickRadial: () => void;
   onOpenEnvironment?: () => void;
+  connectionConnected?: boolean;
+  connectionLabel?: string;
 }
 
 const PERM_META: Record<
@@ -42,19 +44,19 @@ const PERM_META: Record<
   full: {
     label: "Full",
     sub: "Auto-approve all tools",
-    cls: "text-[#C9853B] border-[#C9853B]/45 bg-transparent",
+    cls: "text-[#C9853B] border-[#C9853B]/40 bg-[var(--fc-bg-surface)]/95 backdrop-blur-md shadow-[var(--fc-shadow-sm)]",
     Icon: ShieldAlert,
   },
   ask: {
     label: "Ask",
     sub: "Confirm shell, edits & tools",
-    cls: "text-[#2563EB] border-[#2563EB]/35 bg-transparent",
+    cls: "text-[#2563EB] border-[#2563EB]/35 bg-[var(--fc-bg-surface)]/95 backdrop-blur-md shadow-[var(--fc-shadow-sm)]",
     Icon: ShieldCheck,
   },
   readonly: {
     label: "Read Only",
     sub: "Inspect only (blocks edits & shell)",
-    cls: "text-[var(--fc-text-secondary)] border-[var(--fc-border)] bg-transparent",
+    cls: "text-[var(--fc-text-secondary)] border-[var(--fc-border)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md shadow-[var(--fc-shadow-sm)]",
     Icon: Shield,
   },
 };
@@ -73,6 +75,8 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
   activeShellCount,
   onClickRadial,
   onOpenEnvironment,
+  connectionConnected,
+  connectionLabel,
 }) => {
   const [openMenu, setOpenMenu] = useState<"perm" | "branch" | null>(null);
   const [newBranch, setNewBranch] = useState("");
@@ -224,7 +228,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           type="button"
           onClick={onOpenEnvironment}
           aria-label="Execution environment"
-          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-transparent text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0"
+          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md shadow-[var(--fc-shadow-sm)] text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0"
         >
           <Monitor className="w-3 h-3 shrink-0" />
           <span>{environmentLabel}</span>
@@ -244,6 +248,23 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           <ChevronDown className="w-2.5 h-2.5 opacity-70" />
         </button>
 
+        {connectionLabel && (
+          <span
+            role="status"
+            aria-label={`Connection status: ${connectionLabel}`}
+            className="h-[26px] px-2 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md shadow-[var(--fc-shadow-sm)] text-[10.5px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+          >
+            <span
+              className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                connectionConnected
+                  ? "bg-[var(--fc-accent)]"
+                  : "bg-[var(--fc-caution)] animate-pulse"
+              }`}
+            />
+            <span>{connectionLabel}</span>
+          </span>
+        )}
+
         <button
           type="button"
           aria-haspopup="listbox"
@@ -253,7 +274,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
             if (openMenu !== "branch") onRefreshBranches();
             setOpenMenu((m) => (m === "branch" ? null : "branch"));
           }}
-          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border-subtle)] bg-transparent text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0 ml-auto hover:bg-[var(--fc-bg-hover)]"
+          className="fc-focus-ring h-[26px] px-2.5 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md shadow-[var(--fc-shadow-sm)] text-[11px] font-medium text-[var(--fc-text-secondary)] inline-flex items-center gap-1 shrink-0 ml-auto hover:bg-[var(--fc-bg-hover)]"
         >
           <GitBranch className="w-3 h-3 shrink-0" />
           <span className="fc-mono max-w-[96px] truncate">{gitBranch || "no-git"}</span>
@@ -265,9 +286,7 @@ export const ComposerMetaBar: React.FC<ComposerMetaBarProps> = ({
           type="button"
           onClick={onClickRadial}
           aria-label={isBusy ? "View active running tasks" : "Open terminal"}
-          className={`fc-focus-ring w-[26px] h-[26px] rounded-full border border-[var(--fc-border)] bg-transparent inline-flex items-center justify-center shrink-0 ${
-            isBusy ? "fc-google-shell-btn-busy border-transparent" : ""
-          }`}
+          className="fc-focus-ring w-[26px] h-[26px] rounded-[var(--fc-radius-sm)] bg-transparent inline-flex items-center justify-center shrink-0"
         >
           <GoogleShellIcon busy={isBusy} />
         </button>

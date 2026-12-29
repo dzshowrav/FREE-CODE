@@ -11,7 +11,6 @@ import {
   PanelLeftClose,
   Pencil,
   Plus,
-  ScrollText,
   Search,
   ShieldCheck,
   Sparkles,
@@ -602,13 +601,6 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           <div className="flex-1 overflow-y-auto fc-scroll">
             {renderQuickRows(
               [
-                onOpenInstructions && {
-                  label: "System instructions",
-                  sub: activeInstructionTitle || "Default rules",
-                  Icon: ScrollText,
-                  accent: true,
-                  action: onOpenInstructions,
-                },
                 onOpenSecurity && {
                   label: "Credentials & Rules",
                   sub: "API keys, MCP secrets & policy",

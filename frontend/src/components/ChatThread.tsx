@@ -110,6 +110,8 @@ interface ChatThreadProps {
   onOpenTerminal?: () => void;
   onOpenEnvironment?: () => void;
   environmentLabel?: string;
+  connectionConnected?: boolean;
+  connectionLabel?: string;
   // next7.md Phase 4: present_files output cards
   presentedFiles?: PresentedFileItem[];
   onPreviewPresentedFile?: (file: PresentedFileItem) => void;
@@ -199,6 +201,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onOpenTerminal,
   onOpenEnvironment,
   environmentLabel = "Local",
+  connectionConnected,
+  connectionLabel,
   presentedFiles = [],
   onPreviewPresentedFile,
   onRemovePresentedFile,
@@ -1003,12 +1007,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         </button>
       )}
 
-      {/* True floating transparent Composer + Live Token HUD */}
+      {/* Floating frosted Composer with smooth ChatGPT-style bottom fade */}
       <div
         ref={composerShellRef}
         className="fc-composer-shell bg-transparent absolute inset-x-0 bottom-0 z-20 px-3 pt-1.5 pb-2.5 pointer-events-none"
       >
-        <div className="max-w-3xl mx-auto pointer-events-auto">
+        <div className="fc-composer-fade" aria-hidden="true" />
+        <div className="relative z-[1] max-w-3xl mx-auto pointer-events-auto">
           <SlashCommandSheet
             mode={trigger.mode}
             query={trigger.query}
@@ -1146,14 +1151,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </div>
             )}
 
-            <div className="relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] bg-transparent border border-[var(--fc-border)] p-2 focus-within:border-[var(--fc-border-focus)] transition-colors">
+            <div className="relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md border border-[var(--fc-border)] p-2 shadow-[var(--fc-shadow-md)] focus-within:border-[var(--fc-border-focus)] transition-colors">
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {attachments.map((att, idx) => (
                     <span
                       key={idx}
                       title={att.path || att.uri}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-transparent border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)]/90 border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
                     >
                       {att.kind === "directory" && (
                         <Folder className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
@@ -1247,7 +1252,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     type="button"
                     onClick={onOpenModelPicker}
                     aria-label="Change active model"
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)]/90 border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] max-w-[165px]"
                   >
                     <span className="fc-mono text-[var(--fc-text-primary)] truncate">
                       {activeModelLabel}
@@ -1271,7 +1276,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     aria-label="Switch active agent"
                     aria-haspopup="menu"
                     aria-expanded={chipMenu?.kind === "agent"}
-                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border text-[var(--fc-text-secondary)] shrink-0 ${
+                    className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)]/90 border text-[var(--fc-text-secondary)] shrink-0 ${
                       chipMenu?.kind === "agent"
                         ? "border-[var(--fc-accent)] text-[var(--fc-text-primary)]"
                         : "border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50"
@@ -1288,7 +1293,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                       aria-haspopup="menu"
                       aria-expanded={chipMenu?.kind === "effort"}
                       onClick={(e) => openChipMenu("effort", e.currentTarget)}
-                      className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border text-[var(--fc-text-primary)] shrink-0 ${
+                      className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)]/90 border text-[var(--fc-text-primary)] shrink-0 ${
                         chipMenu?.kind === "effort"
                           ? "border-[var(--fc-accent)]"
                           : "border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50"
@@ -1307,7 +1312,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                       className={`fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] border shrink-0 transition-colors ${
                         webSearchEnabled
                           ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/50 text-[var(--fc-accent)] font-semibold"
-                          : "bg-transparent border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                          : "bg-[var(--fc-bg-canvas)]/90 border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
                       }`}
                     >
                       <Globe className="w-3 h-3" />
@@ -1319,7 +1324,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     type="button"
                     onClick={onOpenHub}
                     aria-label="Open registered tools"
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-transparent border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)]/90 border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[var(--fc-text-secondary)] shrink-0"
                   >
                     <Layers className="w-3 h-3" />
                     <span>Tools</span>
@@ -1343,6 +1348,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 activeShellCount={trayShells.length}
                 onClickRadial={() => onOpenTerminal?.()}
                 onOpenEnvironment={onOpenEnvironment}
+                connectionConnected={connectionConnected}
+                connectionLabel={connectionLabel}
               />
             )}
 

@@ -353,6 +353,24 @@ button:not(:disabled):active,
   padding-bottom: 6px !important;
 }
 
+/* ChatGPT-style floating composer bottom fade (chat text smoothly melts behind the card) */
+.fc-composer-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -36px;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--fc-bg-canvas) 62%, transparent) 38%,
+    color-mix(in srgb, var(--fc-bg-canvas) 90%, transparent) 68%,
+    var(--fc-bg-canvas) 100%
+  );
+}
+
 [data-ime-open="1"] .fc-term-extra-keys {
   padding-bottom: 2px !important;
 }
@@ -757,7 +775,7 @@ button:not(:disabled):active,
 }
 
 .fc-google-shell-btn-busy {
-  animation: fcGoogleShellRing 2.4s linear infinite;
+  box-shadow: none;
 }
 
 .fc-google-shell-busy {

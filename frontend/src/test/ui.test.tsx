@@ -439,6 +439,9 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     const slashSrc = fs.readFileSync(path.resolve(__dirname, "../components/SlashCommandSheet.tsx"), "utf8");
     expect(screen.queryByRole("button", { name: "Inspect token and context usage" })).not.toBeInTheDocument();
     expect(appSrc).toContain('aria-label="Inspect token and context usage"');
+    expect(appSrc).toContain('aria-label="System instructions"');
+    expect(appSrc).not.toContain('activeSession?.title || "FREE-CODE"');
+    expect(appSrc).toContain("connectionConnected={sseConnected}");
     expect(appSrc).not.toContain('aria-label="Open capabilities hub"');
     expect(appSrc).not.toContain('aria-label="Open command palette"');
     expect(appSrc).not.toContain('aria-label="Toggle files and diffs panel"');
@@ -1139,7 +1142,8 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
     expect(screen.getByText("Connect GitHub")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Security & Rules" }));
-    expect(screen.getByText("System instructions")).toBeTruthy();
+    // System instructions moved to top-right main header (no duplicate row in Security & Rules)
+    expect(screen.queryByText("System instructions")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect(onOpenTerminal).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -2454,15 +2458,19 @@ describe("FREE-CODE custom UI & DOM audit", () => {
   it("fixes v1.0.36: ErrorBoundary, Marketplace safe guards, transparent composer, NaraRouter 401 fallback, InterruptedIOException & Terminal actions menu", async () => {
     const root = path.resolve(process.cwd(), "..");
 
-    // 1. Composer is a true floating 100%-transparent overlay above the scroll container
+    // 1. Composer floats above the scroll container with a smooth ChatGPT-style bottom fade & frosted card
     const chatSrc = fs.readFileSync(path.join(root, "frontend/src/components/ChatThread.tsx"), "utf8");
     const metaSrc = fs.readFileSync(path.join(root, "frontend/src/components/composer/ComposerMetaBar.tsx"), "utf8");
+    const tokensSrc = fs.readFileSync(path.join(root, "frontend/src/styles/tokens.css"), "utf8");
     expect(chatSrc).toContain("fc-composer-shell bg-transparent absolute inset-x-0 bottom-0 z-20");
+    expect(chatSrc).toContain("fc-composer-fade");
     expect(chatSrc).toContain("pointer-events-none");
     expect(chatSrc).toContain("pointer-events-auto");
     expect(chatSrc).toContain("composerShellRef");
-    expect(chatSrc).toContain("rounded-[var(--fc-radius-lg)] bg-transparent border border-[var(--fc-border)]");
-    expect(metaSrc).toContain("bg-transparent");
+    expect(chatSrc).toContain("bg-[var(--fc-bg-surface)]/95 backdrop-blur-md");
+    expect(tokensSrc).toContain(".fc-composer-fade");
+    expect(tokensSrc).toContain("linear-gradient(");
+    expect(metaSrc).toContain("bg-[var(--fc-bg-surface)]/95 backdrop-blur-md");
     expect(metaSrc).not.toContain("bg-[#FBF4EC]");
     expect(metaSrc).not.toContain("bg-[#EFF6FF]");
 
@@ -3763,23 +3771,56 @@ describe("FREE-CODE custom UI & DOM audit", () => {
         running={true}
         activeShellCount={0}
         onClickRadial={vi.fn()}
+        connectionConnected={true}
+        connectionLabel="Connected"
       />,
     );
+
+    // Live connection status pill inside ComposerMetaBar (connected state)
+    const connStatus = screen.getByRole("status", { name: "Connection status: Connected" });
+    expect(connStatus).toHaveTextContent("Connected");
+    expect(connStatus.querySelector("span.rounded-full")).toHaveClass("bg-[var(--fc-accent)]");
+    expect(connStatus.querySelector("span.rounded-full")).not.toHaveClass("animate-pulse");
 
     // Open permission dropdown and verify honest role subtitles
     fireEvent.click(screen.getByRole("button", { name: /Permission mode/i }));
     expect(screen.getByText("Auto-approve all tools")).toBeInTheDocument();
     expect(screen.getByText("Confirm shell, edits & tools")).toBeInTheDocument();
     expect(screen.getByText("Inspect only (blocks edits & shell)")).toBeInTheDocument();
-    // Google 4-color animated terminal logo button present (from ai_studio_code (1) (3).html)
+    // Google 4-color animated terminal logo button present with NO clipped outer circle/ring/aura
     const radialBtn = screen.getByRole("button", { name: "View active running tasks" });
-    expect(radialBtn).toHaveClass("fc-google-shell-btn-busy");
+    expect(radialBtn).toHaveClass("bg-transparent");
+    expect(radialBtn).not.toHaveClass("rounded-full");
+    expect(radialBtn).not.toHaveClass("fc-google-shell-btn-busy");
     expect(radialBtn.querySelector(".fc-term-logo")).toBeTruthy();
     expect(radialBtn.querySelector(".fc-term-frame-trace")).toBeTruthy();
     expect(radialBtn.querySelector(".fc-term-chevron")).toBeTruthy();
     expect(radialBtn.querySelector(".fc-term-cursor")).toBeTruthy();
-    expect(radialBtn.querySelector(".fc-term-logo-aura")).toBeTruthy();
+    expect(radialBtn.querySelector(".fc-term-logo-aura")).toBeNull();
     assertZeroNativeStockChrome(rendered.baseElement);
+
+    // Re-render disconnected state (caution pulsing dot + updated label)
+    rendered.rerender(
+      <ComposerMetaBar
+        environmentLabel="Offline"
+        permissionMode="ask"
+        onChangePermissionMode={vi.fn()}
+        gitBranch="main"
+        gitBranches={["main"]}
+        gitIsRepo={true}
+        gitDirty={false}
+        onCheckoutBranch={vi.fn()}
+        onRefreshBranches={vi.fn()}
+        running={false}
+        activeShellCount={0}
+        onClickRadial={vi.fn()}
+        connectionConnected={false}
+        connectionLabel="Reconnecting..."
+      />,
+    );
+    const disStatus = screen.getByRole("status", { name: "Connection status: Reconnecting..." });
+    expect(disStatus).toHaveTextContent("Reconnecting...");
+    expect(disStatus.querySelector("span.rounded-full")).toHaveClass("bg-[var(--fc-caution)]", "animate-pulse");
     rendered.unmount();
   });
 

@@ -4,6 +4,7 @@ import {
   Menu,
   PanelLeftOpen,
   RefreshCw,
+  ScrollText,
   Settings as SettingsIcon,
 } from "lucide-react";
 import {
@@ -3048,73 +3049,82 @@ export const App: React.FC = () => {
                 </button>
               </Tooltip>
             )}
-            <div className="min-w-0 px-1">
-              <div className="text-[15px] font-semibold text-[var(--fc-text-primary)] truncate">
-                {activeTab === "settings" ? "Settings" : activeSession?.title || "FREE-CODE"}
+            {activeTab === "settings" ? (
+              <div className="min-w-0 px-1 text-[15px] font-semibold text-[var(--fc-text-primary)] truncate">
+                Settings
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-[var(--fc-text-muted)]">
-                <span
-                  className={`inline-block w-1.5 h-1.5 rounded-full ${
-                    sseConnected ? "bg-[var(--fc-accent)]" : "bg-[var(--fc-caution)]"
-                  }`}
-                />
-                <span>{sseConnected ? "Connected" : serviceStatus.label}</span>
-              </div>
-            </div>
+            ) : (
+              (() => {
+                const headerPct =
+                  contextLimit > 0 ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0;
+                return (
+                  <Tooltip label="Token & context usage (/usage)">
+                    <button
+                      type="button"
+                      aria-label="Inspect token and context usage"
+                      onClick={() => {
+                        if (activeSessionId) {
+                          void opencodeClient
+                            .getSessionContextUsage(activeSessionId)
+                            .then((u) => {
+                              if (u) setContextUsage(u);
+                            })
+                            .catch(() => {});
+                        }
+                        setContextModalOpen(true);
+                      }}
+                      className="fc-focus-ring inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[11px] shrink-0 fc-mono"
+                    >
+                      <Gauge
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          headerPct >= 85
+                            ? "text-[var(--fc-danger)]"
+                            : headerPct >= 65
+                              ? "text-[var(--fc-caution)]"
+                              : "text-[var(--fc-accent)]"
+                        }`}
+                      />
+                      <span className="text-[var(--fc-text-primary)]">
+                        {formatTokenCount(
+                          contextUsed + (isActiveRunning ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0),
+                        )}
+                        /{formatTokenCount(contextLimit)}
+                      </span>
+                      <span className="text-[var(--fc-text-muted)]">{headerPct}%</span>
+                      {isActiveRunning && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
+                        <span className="text-[var(--fc-accent)] hidden sm:inline">
+                          {liveStreamStats!.tokensPerSec} tok/s
+                        </span>
+                      )}
+                      {sessionCost > 0 && (
+                        <span className="text-[var(--fc-accent)] hidden sm:inline">
+                          ${sessionCost.toFixed(3)}
+                        </span>
+                      )}
+                    </button>
+                  </Tooltip>
+                );
+              })()
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {(() => {
-              const headerPct =
-                contextLimit > 0 ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0;
-              return (
-                <Tooltip label="Token & context usage (/usage)">
-                  <button
-                    type="button"
-                    aria-label="Inspect token and context usage"
-                    onClick={() => {
-                      if (activeSessionId) {
-                        void opencodeClient
-                          .getSessionContextUsage(activeSessionId)
-                          .then((u) => {
-                            if (u) setContextUsage(u);
-                          })
-                          .catch(() => {});
-                      }
-                      setContextModalOpen(true);
-                    }}
-                    className="fc-focus-ring inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] hover:border-[var(--fc-accent)]/50 text-[11px] shrink-0 fc-mono"
-                  >
-                    <Gauge
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        headerPct >= 85
-                          ? "text-[var(--fc-danger)]"
-                          : headerPct >= 65
-                            ? "text-[var(--fc-caution)]"
-                            : "text-[var(--fc-accent)]"
-                      }`}
-                    />
-                    <span className="text-[var(--fc-text-primary)]">
-                      {formatTokenCount(
-                        contextUsed + (isActiveRunning ? liveStreamStats?.estimatedOutputTokens ?? 0 : 0),
-                      )}
-                      /{formatTokenCount(contextLimit)}
-                    </span>
-                    <span className="text-[var(--fc-text-muted)]">{headerPct}%</span>
-                    {isActiveRunning && (liveStreamStats?.tokensPerSec ?? 0) > 0 && (
-                      <span className="text-[var(--fc-accent)] hidden sm:inline">
-                        {liveStreamStats!.tokensPerSec} tok/s
-                      </span>
-                    )}
-                    {sessionCost > 0 && (
-                      <span className="text-[var(--fc-accent)] hidden sm:inline">
-                        ${sessionCost.toFixed(3)}
-                      </span>
-                    )}
-                  </button>
-                </Tooltip>
-              );
-            })()}
+          <div className="flex items-center gap-1 shrink-0">
+            <Tooltip label={activeInstruction?.title ? `System instructions (${activeInstruction.title})` : "System instructions"}>
+              <button
+                type="button"
+                aria-label="System instructions"
+                onClick={() => setInstructionsOpen(true)}
+                className="relative fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-accent)] hover:bg-[var(--fc-bg-hover)]"
+              >
+                <ScrollText className="w-[18px] h-[18px]" />
+                {activeInstruction && (
+                  <span
+                    aria-label="Custom instructions active"
+                    className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[var(--fc-accent)] ring-2 ring-[var(--fc-bg-surface)]"
+                  />
+                )}
+              </button>
+            </Tooltip>
 
             <Tooltip label="Settings">
               <button
@@ -3305,6 +3315,8 @@ export const App: React.FC = () => {
                 onDismissTrayToast={(id) => setTrayToasts((prev) => prev.filter((t) => t.id !== id))}
                 permissionMode={permissionMode}
                 environmentLabel={serviceStatus.status === "running" || serviceStatus.status === "idle" ? "Local" : "Offline"}
+                connectionConnected={sseConnected}
+                connectionLabel={sseConnected ? "Connected" : serviceStatus.label}
                 presentedFiles={presentedFiles}
                 onPreviewPresentedFile={handlePreviewPresentedFile}
                 onRemovePresentedFile={handleRemovePresentedFile}
