@@ -67,13 +67,6 @@ interface MarketplaceViewProps {
   onToast: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
-const FILTER_TABS: Array<{ id: "all" | "mcp" | "skill" | "plugin"; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "mcp", label: "Connectors (MCP)" },
-  { id: "skill", label: "Skills" },
-  { id: "plugin", label: "Plugins" },
-];
-
 type McpFilterMode = "all" | "remote" | "local" | "android" | "official";
 const MCP_FILTER_CHIPS: Array<{ id: McpFilterMode; label: string }> = [
   { id: "all", label: "All MCPs" },
@@ -207,7 +200,6 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   onRefreshHub,
   onToast,
 }) => {
-  const [kind, setKind] = useState<"all" | "mcp" | "skill" | "plugin">("all");
   const [mcpFilter, setMcpFilter] = useState<McpFilterMode>("all");
   const [query, setQuery] = useState("");
   const [nativeOnly, setNativeOnly] = useState(false);
@@ -302,10 +294,10 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
   useEffect(() => {
     const t = window.setTimeout(() => {
-      void loadCatalog(kind, query, mcpFilter);
+      void loadCatalog("mcp", query, mcpFilter);
     }, query ? 260 : 0);
     return () => window.clearTimeout(t);
-  }, [kind, query, mcpFilter, loadCatalog]);
+  }, [query, mcpFilter, loadCatalog]);
 
   const safeMcpServers = useMemo(
     () => (Array.isArray(mcpServers) ? mcpServers.filter((m) => m && typeof m === "object") : []),
@@ -337,11 +329,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   );
 
   const filteredItems = useMemo(() => {
-    return items.filter((it) => (nativeOnly ? it.compatibility === "native" : true));
+    return items.filter(
+      (it) => it.kind === "mcp" && (nativeOnly ? it.compatibility === "native" : true),
+    );
   }, [items, nativeOnly]);
 
   const filteredDirs = useMemo(() => {
-    return directories.filter((d) => (nativeOnly ? d.compatibility === "native" : true));
+    return directories.filter(
+      (d) => d.kind === "mcp" && (nativeOnly ? d.compatibility === "native" : true),
+    );
   }, [directories, nativeOnly]);
 
   const [reviewSecretInputs, setReviewSecretInputs] = useState<Record<string, string>>({});
@@ -530,41 +526,42 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search live MCP registry, skills, plugins..."
-              aria-label="Search marketplace"
+              placeholder="Search live MCP registry, GitHub, awesome-mcp, npm..."
+              aria-label="Search MCP Library"
               className="fc-focus-ring w-full min-h-[42px] pl-9 pr-3 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
             />
           </div>
           <button
             type="button"
-            aria-label="Refresh marketplace"
-            onClick={() => void loadCatalog(kind, query, mcpFilter, { refresh: true })}
+            aria-label="Refresh MCP Library"
+            onClick={() => void loadCatalog("mcp", query, mcpFilter, { refresh: true })}
             className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] px-3 text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto fc-scroll-x py-0.5">
-          {FILTER_TABS.map((ft) => (
+        <div className="flex items-center gap-1.5 overflow-x-auto fc-scroll-x py-0.5" role="group" aria-label="MCP transport filters">
+          {MCP_FILTER_CHIPS.map((chip) => (
             <button
-              key={ft.id}
+              key={chip.id}
               type="button"
-              onClick={() => setKind(ft.id)}
-              className={`fc-focus-ring shrink-0 px-3 py-1.5 rounded-[var(--fc-radius-pill)] text-[12px] font-medium border transition-colors ${
-                kind === ft.id
-                  ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/40"
-                  : "bg-[var(--fc-bg-surface)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
+              aria-pressed={mcpFilter === chip.id}
+              onClick={() => setMcpFilter(chip.id)}
+              className={`fc-focus-ring shrink-0 px-2.5 py-1 rounded-[var(--fc-radius-pill)] text-[11px] font-medium border transition-colors ${
+                mcpFilter === chip.id
+                  ? "bg-[var(--fc-text-primary)] text-[var(--fc-text-inverse)] border-[var(--fc-text-primary)]"
+                  : "bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
               }`}
             >
-              {ft.label}
+              {chip.label}
             </button>
           ))}
           <button
             type="button"
             aria-pressed={nativeOnly}
             onClick={() => setNativeOnly((v) => !v)}
-            className={`fc-focus-ring shrink-0 px-3 py-1.5 rounded-[var(--fc-radius-pill)] text-[12px] font-medium border transition-colors ${
+            className={`fc-focus-ring shrink-0 px-2.5 py-1 rounded-[var(--fc-radius-pill)] text-[11px] font-medium border transition-colors ${
               nativeOnly
                 ? "bg-[#39845B]/15 text-[#39845B] border-[#39845B]/40"
                 : "bg-[var(--fc-bg-surface)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
@@ -573,26 +570,6 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             Native Only
           </button>
         </div>
-
-        {(kind === "all" || kind === "mcp") && (
-          <div className="flex items-center gap-1.5 overflow-x-auto fc-scroll-x py-0.5" role="group" aria-label="MCP transport filters">
-            {MCP_FILTER_CHIPS.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                aria-pressed={mcpFilter === chip.id}
-                onClick={() => setMcpFilter(chip.id)}
-                className={`fc-focus-ring shrink-0 px-2.5 py-1 rounded-[var(--fc-radius-pill)] text-[11px] font-medium border transition-colors ${
-                  mcpFilter === chip.id
-                    ? "bg-[var(--fc-text-primary)] text-[var(--fc-text-inverse)] border-[var(--fc-text-primary)]"
-                    : "bg-[var(--fc-bg-tool)] text-[var(--fc-text-secondary)] border-[var(--fc-border)]"
-                }`}
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-        )}
 
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--fc-text-muted)] px-0.5">
           {[
@@ -616,7 +593,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       </div>
 
       {/* Needs attention */}
-      {needsAttention.length > 0 && (kind === "all" || kind === "mcp") && (() => {
+      {needsAttention.length > 0 && (() => {
         const repairableCount = needsAttention.filter(
           (srv) => diagnoseMcpUiError(readMcpStatus(srv).error).isEnvShebangError,
         ).length;
@@ -701,7 +678,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       })()}
 
       {/* Active */}
-      {activeMcps.length > 0 && (kind === "all" || kind === "mcp") && (
+      {activeMcps.length > 0 && (
         <section className="space-y-2">
           <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#39845B] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -932,7 +909,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               disabled={loadingMore}
               onClick={() =>
                 void loadCatalog(
-                  kind,
+                  "mcp",
                   query,
                   mcpFilter,
                   nextCursor ? { cursor: nextCursor } : { registryCursor: nextRegistryCursor },
@@ -949,7 +926,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       {/* Curated Official & Community Directories */}
       <section className="space-y-2 pt-1">
         <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--fc-text-secondary)]">
-          Ecosystem Directories ({filteredDirs.length})
+          MCP Directories ({filteredDirs.length})
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {filteredDirs.map((dir) => {

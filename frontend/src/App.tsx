@@ -1603,6 +1603,8 @@ export const App: React.FC = () => {
         evType === "freecode.runtime.updated" ||
         evType === "freecode.terminal.style.updated" ||
         evType === "freecode.mcp.updated" ||
+        evType === "freecode.skills.updated" ||
+        evType === "freecode.plugins.updated" ||
         evType === "freecode.permission.mode.updated" ||
         evType === "freecode.haptics.updated" ||
         evType === "freecode.github.updated"
@@ -1711,6 +1713,12 @@ export const App: React.FC = () => {
           }
         } else if (evType === "freecode.mcp.updated") {
           void loadComposerMeta();
+        } else if (evType === "freecode.skills.updated") {
+          void loadCapabilities();
+          window.dispatchEvent(new CustomEvent("freecode:skills-updated", { detail: ev.data }));
+        } else if (evType === "freecode.plugins.updated") {
+          void loadCapabilities();
+          window.dispatchEvent(new CustomEvent("freecode:plugins-updated", { detail: ev.data }));
         } else if (evType === "freecode.permission.mode.updated") {
           const pm = (ev.data || {}) as { mode?: ComposerPermissionMode };
           if (pm.mode === "full" || pm.mode === "ask" || pm.mode === "readonly") {

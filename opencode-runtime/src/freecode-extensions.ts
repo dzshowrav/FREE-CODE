@@ -10,6 +10,19 @@ import {
   queryMarketplaceCatalog,
 } from "./freecode-marketplace"
 import {
+  inspectSkillUpstream,
+  installSkillDirect,
+  querySkillsCatalog,
+  uninstallSkill,
+} from "./freecode-skills-catalog"
+import {
+  inspectPluginUpstream,
+  installPluginEntry,
+  listInstalledPluginSpecs,
+  queryPluginsCatalog,
+  uninstallPluginEntry,
+} from "./freecode-plugins-catalog"
+import {
   CORE_MCP_PATH,
   CORE_MCP_PROTOCOL_VERSION,
   CORE_MCP_SERVER_NAME,
@@ -216,6 +229,15 @@ const MARKETPLACE_CATALOG_RE = /^\/api\/experimental\/marketplace\/catalog\/?$/
 const MARKETPLACE_INSPECT_RE = /^\/api\/experimental\/marketplace\/inspect\/?$/
 const MARKETPLACE_INSTALL_RE = /^\/api\/experimental\/marketplace\/install\/?$/
 const MARKETPLACE_UNINSTALL_RE = /^\/api\/experimental\/marketplace\/uninstall\/?$/
+const SKILLS_LIB_CATALOG_RE = /^\/api\/experimental\/skills-library\/catalog\/?$/
+const SKILLS_LIB_INSPECT_RE = /^\/api\/experimental\/skills-library\/inspect\/?$/
+const SKILLS_LIB_INSTALL_RE = /^\/api\/experimental\/skills-library\/install\/?$/
+const SKILLS_LIB_UNINSTALL_RE = /^\/api\/experimental\/skills-library\/uninstall\/?$/
+const PLUGINS_LIB_CATALOG_RE = /^\/api\/experimental\/plugins-library\/catalog\/?$/
+const PLUGINS_LIB_INSPECT_RE = /^\/api\/experimental\/plugins-library\/inspect\/?$/
+const PLUGINS_LIB_INSTALL_RE = /^\/api\/experimental\/plugins-library\/install\/?$/
+const PLUGINS_LIB_UNINSTALL_RE = /^\/api\/experimental\/plugins-library\/uninstall\/?$/
+const PLUGINS_LIB_UPDATE_RE = /^\/api\/experimental\/plugins-library\/update\/?$/
 const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
 const PERMISSION_MODE_RE = /^\/api\/experimental\/permission-mode\/?$/
 const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
@@ -3326,6 +3348,217 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 404, { error: "Installed MCP entry not found" })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Uninstall failed" })
+      }
+    }
+
+    // 15b. Dedicated Skills Library routes (next22.md Phase 2 — zero mixing with MCP/Plugins)
+    if (method === "GET" && SKILLS_LIB_CATALOG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const q = parsedUrl.searchParams.get("q") || ""
+        const filter = parsedUrl.searchParams.get("filter") || "all"
+        const limit = Number(parsedUrl.searchParams.get("limit") || "30")
+        const cursor = parsedUrl.searchParams.get("cursor") || undefined
+        const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
+        const catalog = await querySkillsCatalog({ q, filter, limit, cursor, forceRefresh })
+        return sendJson(res, 200, { data: catalog })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Skills catalog fetch failed" })
+      }
+    }
+
+    if (method === "POST" && SKILLS_LIB_INSPECT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const targetUrl = typeof body.url === "string" ? body.url.trim() : ""
+        const skillPath = typeof body.skillPath === "string" ? body.skillPath.trim() : undefined
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          return sendJson(res, 400, { error: "Valid http(s) url required" })
+        }
+        const info = await inspectSkillUpstream(targetUrl, skillPath)
+        return sendJson(res, 200, { data: info })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Skill inspect failed" })
+      }
+    }
+
+    if (method === "POST" && SKILLS_LIB_INSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const format = body.format === "single" || body.format === "pack" ? body.format : undefined
+        const result = await installSkillDirect({
+          id: typeof body.id === "string" ? body.id : undefined,
+          name: typeof body.name === "string" ? body.name : undefined,
+          url: typeof body.url === "string" ? body.url : undefined,
+          repoSlug: typeof body.repoSlug === "string" ? body.repoSlug : undefined,
+          skillPath: typeof body.skillPath === "string" ? body.skillPath : undefined,
+          branch: typeof body.branch === "string" ? body.branch : undefined,
+          format,
+          cwd: resolveRequestRootDir(req),
+          patchShebangs: patchNodeShebangsIfNeeded,
+        })
+        if (!result.ok) {
+          return sendJson(res, result.status || 500, result)
+        }
+        await triggerUpstreamReload(opts).catch(() => {})
+        emitCustomSseEvent("freecode.skills.updated", {
+          action: "installed",
+          id: result.id,
+          path: result.path,
+          mode: result.mode,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Skill install failed" })
+      }
+    }
+
+    if (method === "POST" && SKILLS_LIB_UNINSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const skillId = typeof body.id === "string" ? body.id : ""
+        const result = uninstallSkill(skillId)
+        if (!result.ok) {
+          return sendJson(res, result.status || 400, result)
+        }
+        await triggerUpstreamReload(opts).catch(() => {})
+        emitCustomSseEvent("freecode.skills.updated", {
+          action: "removed",
+          id: result.removed,
+          path: result.path,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Skill uninstall failed" })
+      }
+    }
+
+    // 15c. Dedicated Plugins Library routes (next22.md Phase 4 — zero mixing with MCP/Skills)
+    if (method === "GET" && PLUGINS_LIB_CATALOG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const q = parsedUrl.searchParams.get("q") || ""
+        const filter = parsedUrl.searchParams.get("filter") || "all"
+        const limit = Number(parsedUrl.searchParams.get("limit") || "30")
+        const cursor = parsedUrl.searchParams.get("cursor") || undefined
+        const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
+        const { data } = readGlobalConfig()
+        const installedSpecs = listInstalledPluginSpecs(data)
+        const catalog = await queryPluginsCatalog({
+          q,
+          filter,
+          limit,
+          cursor,
+          forceRefresh,
+          installedSpecs,
+        })
+        return sendJson(res, 200, { data: catalog })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Plugins catalog fetch failed" })
+      }
+    }
+
+    if (method === "POST" && PLUGINS_LIB_INSPECT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const targetUrl = typeof body.url === "string" ? body.url.trim() : ""
+        const packageName = typeof body.packageName === "string" ? body.packageName.trim() : undefined
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          return sendJson(res, 400, { error: "Valid http(s) url required" })
+        }
+        const info = await inspectPluginUpstream(targetUrl, packageName)
+        return sendJson(res, 200, { data: info })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Plugin inspect failed" })
+      }
+    }
+
+    if (method === "POST" && PLUGINS_LIB_INSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const pkgSpec =
+          typeof body.packageName === "string" && body.packageName.trim()
+            ? body.packageName.trim()
+            : typeof body.installSpec === "string" && body.installSpec.trim()
+              ? body.installSpec.trim()
+              : typeof body.package === "string"
+                ? body.package.trim()
+                : ""
+        const result = installPluginEntry(pkgSpec, readGlobalConfig, writeGlobalConfig)
+        if (!result.ok) {
+          return sendJson(res, result.status || 400, result)
+        }
+        await triggerUpstreamReload(opts).catch(() => {})
+        emitCustomSseEvent("freecode.plugins.updated", {
+          action: "installed",
+          package: result.package,
+          restartRequired: true,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Plugin install failed" })
+      }
+    }
+
+    if (method === "POST" && PLUGINS_LIB_UNINSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const pkgSpec =
+          typeof body.package === "string" && body.package.trim()
+            ? body.package.trim()
+            : typeof body.packageName === "string"
+              ? body.packageName.trim()
+              : ""
+        const result = uninstallPluginEntry(pkgSpec, readGlobalConfig, writeGlobalConfig)
+        if (!result.ok) {
+          return sendJson(res, result.status || 400, result)
+        }
+        await triggerUpstreamReload(opts).catch(() => {})
+        emitCustomSseEvent("freecode.plugins.updated", {
+          action: "removed",
+          package: result.removed,
+          restartRequired: true,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Plugin uninstall failed" })
+      }
+    }
+
+    if (method === "POST" && PLUGINS_LIB_UPDATE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const targets = Array.isArray(body.targets)
+          ? body.targets.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+          : []
+        const upstreamRes = await fetch(`http://${opts.hostname}:${opts.internalPort}/api/plugin/update`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Basic ${Buffer.from(`opencode:${opts.password}`).toString("base64")}`,
+          },
+          body: JSON.stringify({ targets }),
+        })
+        if (!upstreamRes.ok) {
+          return sendJson(res, upstreamRes.status, { ok: false, error: `Plugin update failed (${upstreamRes.status})` })
+        }
+        emitCustomSseEvent("freecode.plugins.updated", {
+          action: "updated",
+          targets,
+          restartRequired: true,
+        })
+        return sendJson(res, 200, { ok: true, updated: targets, restartRequired: true })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Plugin update failed" })
       }
     }
 

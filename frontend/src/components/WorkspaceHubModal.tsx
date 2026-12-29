@@ -38,6 +38,12 @@ import { opencodeClient } from "../api/opencodeClient";
 const MarketplaceView = React.lazy(() =>
   import("./MarketplaceView").then((m) => ({ default: m.MarketplaceView })),
 );
+const SkillsLibraryView = React.lazy(() =>
+  import("./SkillsLibraryView").then((m) => ({ default: m.SkillsLibraryView })),
+);
+const PluginsLibraryView = React.lazy(() =>
+  import("./PluginsLibraryView").then((m) => ({ default: m.PluginsLibraryView })),
+);
 import { McpSecretsModal } from "./McpSecretsModal";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { diagnoseMcpUiError } from "../utils/mcpDiagnostics";
@@ -296,13 +302,8 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   const [mcpMode, setMcpMode] = useState<"local" | "remote">("local");
   const [mcpTarget, setMcpTarget] = useState("");
 
-  // Skill preview
-  const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [toolFilter, setToolFilter] = useState("");
   const [expandedToolName, setExpandedToolName] = useState<string | null>(null);
-
-  // Add Plugin form
-  const [pluginSpec, setPluginSpec] = useState("");
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 900);
@@ -361,23 +362,6 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
     }
   };
 
-  const handleAddPlugin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const spec = pluginSpec.trim();
-    if (!spec) return;
-    setBusy(true);
-    try {
-      await onAddPluginPackage(spec);
-      setPluginSpec("");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const outdatedPlugins = plugins.filter(
-    (p) => p.source.type === "package" && p.source.outdated,
-  );
-
   const headerActions = (
     <>
       {tab === "mcp" && onSyncMcpJson && (
@@ -419,7 +403,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
           { value: "skills" as const, label: "Skills", count: skills.length, Icon: BookOpen },
           { value: "plugins" as const, label: "Plugins", count: plugins.length, Icon: Plug },
           { value: "agents" as const, label: "Agents", count: agents.length, Icon: Bot },
-          { value: "marketplace" as const, label: "Library", count: undefined, Icon: Store },
+          { value: "marketplace" as const, label: "MCP Library", count: undefined, Icon: Store },
         ].map(({ value, label, count, Icon }) => {
           const active = tab === value;
           return (
@@ -984,195 +968,55 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
         </div>
       )}
 
-      {/* SKILLS TAB */}
+      {/* SKILLS TAB (Dedicated Lazy Skills Library — next22.md Phase 3) */}
       {tab === "skills" && (
-        <div className="space-y-2">
-          {skills.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-[var(--fc-text-muted)] space-y-1">
-              <div>No skills found in workspace or ~/.config skills directory.</div>
-              <div className="text-[12px]">
-                Add any SKILL.md folder to discover and activate skills here.
+        <ErrorBoundary
+          fallbackTitle="Skills Library could not render"
+          onBack={() => setTab("tools")}
+          onReset={() => void onRefresh()}
+        >
+          <React.Suspense
+            fallback={
+              <div className="py-10 text-center text-[13px] text-[var(--fc-text-muted)]">
+                Loading Skills Library...
               </div>
-            </div>
-          ) : (
-            skills.map((sk) => {
-              const openSk = expandedSkillId === sk.id;
-              return (
-                <div
-                  key={sk.id}
-                  className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
-                >
-                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedSkillId(openSk ? null : sk.id)}
-                      className="fc-focus-ring flex-1 min-w-0 flex items-center gap-2 text-left"
-                    >
-                      <ChevronRight
-                        className={`w-4 h-4 text-[var(--fc-text-muted)] shrink-0 transition-transform ${
-                          openSk ? "rotate-90" : ""
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-[var(--fc-text-primary)] truncate">
-                          {sk.name}
-                        </div>
-                        {sk.description && (
-                          <div className="text-[12px] text-[var(--fc-text-secondary)] truncate">
-                            {sk.description}
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await onRunSkill(sk);
-                        onClose();
-                      }}
-                      className="fc-tap-target fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold shrink-0"
-                    >
-                      Activate
-                    </button>
-                  </div>
-                  {openSk && (
-                    <div className="border-t border-[var(--fc-border-subtle)] px-3.5 py-2.5 bg-[var(--fc-bg-tool)]">
-                      <div className="text-[11px] fc-mono text-[var(--fc-text-muted)] mb-1.5 truncate">
-                        {sk.path}
-                      </div>
-                      <pre className="fc-selectable fc-mono text-[12px] max-h-56 overflow-auto whitespace-pre-wrap break-words text-[var(--fc-text-secondary)]">
-                        {sk.content || "(Body loads dynamically when invoked)"}
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
+            }
+          >
+            <SkillsLibraryView
+              skills={skills}
+              onRunSkill={onRunSkill}
+              onCloseHub={onClose}
+              onRefreshHub={onRefresh}
+              onToast={onToast || (() => {})}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
-      {/* PLUGINS TAB */}
+      {/* PLUGINS TAB (Dedicated Lazy Plugins Library — next22.md Phase 5) */}
       {tab === "plugins" && (
-        <div className="space-y-4">
-          <form noValidate onSubmit={handleAddPlugin} className="flex gap-2">
-            <input
-              type="text"
-              value={pluginSpec}
-              onChange={(e) => setPluginSpec(e.target.value)}
-              placeholder="npm package or plugin path..."
-              className="fc-focus-ring flex-1 min-h-[44px] px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
-            />
-            <button
-              type="submit"
-              disabled={busy || !pluginSpec.trim()}
-              className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold disabled:opacity-50"
-            >
-              <Plus className="w-4 h-4" />
-              Install
-            </button>
-          </form>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] text-[var(--fc-text-secondary)]">
-              Loaded server & tool plugins
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await onCheckPluginUpdates();
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="fc-focus-ring px-2.5 py-1 rounded bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] text-[var(--fc-text-primary)]"
-              >
-                Check updates
-              </button>
-              {outdatedPlugins.length > 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    const targets = outdatedPlugins
-                      .map((p) => (p.source.type === "package" ? p.source.target : ""))
-                      .filter(Boolean);
-                    setBusy(true);
-                    try {
-                      await onUpdatePlugins(targets);
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Update ({outdatedPlugins.length})
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            {plugins.length === 0 ? (
-              <div className="py-6 text-center text-[13px] text-[var(--fc-text-muted)]">
-                No plugins reported yet.
+        <ErrorBoundary
+          fallbackTitle="Plugins Library could not render"
+          onBack={() => setTab("tools")}
+          onReset={() => void onRefresh()}
+        >
+          <React.Suspense
+            fallback={
+              <div className="py-10 text-center text-[13px] text-[var(--fc-text-muted)]">
+                Loading Plugins Library...
               </div>
-            ) : (
-              plugins.map((pl, idx) => {
-                const title =
-                  pl.id ||
-                  (pl.source.type === "package"
-                    ? pl.source.target
-                    : pl.source.type === "local"
-                      ? pl.source.path
-                      : pl.source.type);
-                return (
-                  <div
-                    key={`${title}-${idx}`}
-                    className="rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] px-3.5 py-2.5 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Cpu className="w-3.5 h-3.5 text-[var(--fc-text-secondary)] shrink-0" />
-                        <span className="fc-mono text-[13px] font-medium text-[var(--fc-text-primary)] truncate">
-                          {title}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[var(--fc-text-muted)] mt-0.5 truncate">
-                        {pl.source.type}
-                        {pl.source.type === "package" && pl.source.version
-                          ? ` · v${pl.source.version}`
-                          : ""}
-                        {pl.source.type === "package" && pl.source.outdated
-                          ? " · update available"
-                          : ""}
-                      </div>
-                      {pl.state.status === "failed" && (
-                        <div className="text-[11px] text-[var(--fc-danger)] truncate mt-0.5">
-                          {pl.state.error}
-                        </div>
-                      )}
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10.5px] font-medium shrink-0 ${
-                        pl.state.status === "active"
-                          ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                          : "bg-[var(--fc-danger-soft)] text-[var(--fc-danger)]"
-                      }`}
-                    >
-                      {pl.state.status}
-                    </span>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+            }
+          >
+            <PluginsLibraryView
+              plugins={plugins}
+              onCheckPluginUpdates={onCheckPluginUpdates}
+              onUpdatePlugins={onUpdatePlugins}
+              onAddPluginPackage={onAddPluginPackage}
+              onRefreshHub={onRefresh}
+              onToast={onToast || (() => {})}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {/* AGENTS & SUBAGENTS TAB */}

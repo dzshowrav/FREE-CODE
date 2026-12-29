@@ -40,13 +40,17 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
     "Verify the upstream source repository and scripts before trusting any third-party package.",
   );
   const [reviewEnvHints, setReviewEnvHints] = useState<string[]>([]);
+  const [reviewBins, setReviewBins] = useState<string[]>([]);
   const [reviewReadme, setReviewReadme] = useState<string | undefined>();
+  const [reviewMetaLabel, setReviewMetaLabel] = useState<string | undefined>();
+  const [reviewReusableOnly, setReviewReusableOnly] = useState(false);
   const [resolvedInstallCommand, setResolvedInstallCommand] = useState<string | undefined>(
     suggestion.installCommand,
   );
   const [resolvedMcpConfig, setResolvedMcpConfig] = useState<Record<string, unknown> | undefined>(
     suggestion.mcpConfig,
   );
+  const [resolvedSkillMode, setResolvedSkillMode] = useState<"single" | "pack" | undefined>();
   const [installing, setInstalling] = useState(false);
 
   const { label, Icon } = kindMeta(suggestion.kind);
@@ -56,8 +60,57 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
     setReviewLoading(true);
     setReviewReadme(undefined);
     setReviewEnvHints([]);
+    setReviewBins([]);
+    setReviewMetaLabel(undefined);
+    setReviewReusableOnly(false);
+    setResolvedSkillMode(undefined);
     setResolvedInstallCommand(suggestion.installCommand);
     setResolvedMcpConfig(suggestion.mcpConfig);
+
+    // Smart routing across the 3 separate live libraries (next22.md Phase 6)
+    if (suggestion.kind === "skill") {
+      void opencodeClient
+        .inspectSkillItem(suggestion.url)
+        .then((res) => {
+          if (res.warning) setReviewWarning(res.warning);
+          if (Array.isArray(res.envHints)) setReviewEnvHints(res.envHints);
+          if (Array.isArray(res.requiredBins)) setReviewBins(res.requiredBins);
+          if (res.preview) setReviewReadme(res.preview);
+          setResolvedSkillMode(res.installMode === "direct" ? "single" : "pack");
+          setReviewMetaLabel(
+            res.installMode === "direct"
+              ? "Direct Download (SKILL.md)"
+              : "Skill Pack (npx skills add)",
+          );
+          if (res.installCommand) setResolvedInstallCommand(res.installCommand);
+        })
+        .catch(() => {})
+        .finally(() => setReviewLoading(false));
+      return;
+    }
+
+    if (suggestion.kind === "plugin") {
+      void opencodeClient
+        .inspectPluginItem(suggestion.url, suggestion.installCommand)
+        .then((res) => {
+          if (res.warning) setReviewWarning(res.warning);
+          if (Array.isArray(res.envHints)) setReviewEnvHints(res.envHints);
+          if (res.readmePreview) setReviewReadme(res.readmePreview);
+          setReviewReusableOnly(res.compatibility === "reusable-only");
+          setReviewMetaLabel(
+            res.compatibility === "reusable-only"
+              ? "Reusable Only (Wrapper Incompatible)"
+              : res.version
+                ? `Native Plugin · v${res.version}`
+                : "Native OpenCode Plugin",
+          );
+          if (res.installSpec) setResolvedInstallCommand(res.installSpec);
+        })
+        .catch(() => {})
+        .finally(() => setReviewLoading(false));
+      return;
+    }
+
     void opencodeClient
       .inspectMarketplaceItem(suggestion.url)
       .then((res) => {
@@ -76,17 +129,37 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
   };
 
   const confirmInstall = async () => {
+    if (suggestion.kind === "plugin" && reviewReusableOnly) {
+      onToast?.("Reusable-only plugin wrappers cannot be installed directly.", "caution");
+      return;
+    }
     setInstalling(true);
     try {
-      await opencodeClient.installMarketplaceItem({
-        id: suggestion.id,
-        kind: suggestion.kind,
-        url: suggestion.url,
-        installCommand: resolvedInstallCommand ?? suggestion.installCommand,
-        mcpConfig: resolvedMcpConfig ?? suggestion.mcpConfig,
-      });
+      if (suggestion.kind === "skill") {
+        const res = await opencodeClient.installSkillItem({
+          id: suggestion.id,
+          name: suggestion.name,
+          url: suggestion.url,
+          format: resolvedSkillMode,
+        });
+        if (!res.ok) throw new Error(res.error || "Skill install failed");
+        onToast?.(res.note || `Installed skill ${suggestion.name}`, "success");
+      } else if (suggestion.kind === "plugin") {
+        const spec = resolvedInstallCommand || suggestion.installCommand || "";
+        const res = await opencodeClient.installPluginItem({ installSpec: spec });
+        if (!res.ok) throw new Error(res.error || "Plugin install failed");
+        onToast?.(`Added plugin ${res.package || suggestion.name}. Restart engine to apply.`, "success");
+      } else {
+        await opencodeClient.installMarketplaceItem({
+          id: suggestion.id,
+          kind: "mcp",
+          url: suggestion.url,
+          installCommand: resolvedInstallCommand ?? suggestion.installCommand,
+          mcpConfig: resolvedMcpConfig ?? suggestion.mcpConfig,
+        });
+        onToast?.(`Installed ${suggestion.name}`, "success");
+      }
       setReviewOpen(false);
-      onToast?.(`Installed ${suggestion.name}`, "success");
       onInstalled?.();
       onDismiss(suggestion.id);
     } catch (err) {
@@ -159,6 +232,20 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
             <span>{reviewWarning}</span>
           </div>
 
+          {reviewMetaLabel && (
+            <div className="flex flex-wrap gap-1.5">
+              <span
+                className={`px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10.5px] font-semibold border ${
+                  reviewReusableOnly
+                    ? "bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] border-[var(--fc-caution)]/40"
+                    : "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] border-[var(--fc-accent)]/35"
+                }`}
+              >
+                {reviewMetaLabel}
+              </span>
+            </div>
+          )}
+
           <div className="space-y-1 text-[12px]">
             <div className="font-semibold text-[var(--fc-text-secondary)]">Source URL</div>
             <div className="fc-selectable fc-mono text-[11px] break-all p-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[var(--fc-text-primary)]">
@@ -171,6 +258,22 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
               <div className="font-semibold text-[var(--fc-text-secondary)]">Command</div>
               <div className="fc-selectable fc-mono text-[11px] break-all p-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border-subtle)] text-[var(--fc-text-primary)]">
                 {suggestion.installCommand}
+              </div>
+            </div>
+          )}
+
+          {reviewBins.length > 0 && (
+            <div className="space-y-1 text-[12px]">
+              <div className="font-semibold text-[var(--fc-text-secondary)]">Referenced Binaries</div>
+              <div className="flex flex-wrap gap-1.5">
+                {reviewBins.map((bin) => (
+                  <span
+                    key={bin}
+                    className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[10.5px] fc-mono text-[var(--fc-text-primary)]"
+                  >
+                    {bin}
+                  </span>
+                ))}
               </div>
             </div>
           )}
@@ -210,14 +313,16 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
             >
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={installing}
-              onClick={() => void confirmInstall()}
-              className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
-            >
-              {installing ? "Installing..." : "Install & Trust"}
-            </button>
+            {!(suggestion.kind === "plugin" && reviewReusableOnly) && (
+              <button
+                type="button"
+                disabled={installing}
+                onClick={() => void confirmInstall()}
+                className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-60"
+              >
+                {installing ? "Installing..." : "Install & Trust"}
+              </button>
+            )}
           </div>
         </div>
       </Modal>

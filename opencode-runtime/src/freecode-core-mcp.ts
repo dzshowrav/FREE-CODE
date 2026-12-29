@@ -53,6 +53,8 @@ export const CORE_SSE_EVENTS = [
   "freecode.runtime.updated",
   "freecode.terminal.style.updated",
   "freecode.mcp.updated",
+  "freecode.skills.updated",
+  "freecode.plugins.updated",
   "freecode.permission.mode.updated",
   "freecode.haptics.updated",
   "freecode.github.updated",

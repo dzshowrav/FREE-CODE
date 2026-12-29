@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
-import { getActiveCredentialForGit } from "./freecode-github-auth"
+import {
+  AWESOME_CACHE_TTL_MS,
+  CATALOG_CACHE_TTL_MS,
+  buildGithubHeaders,
+  extractEnvHints,
+  fetchWithTimeout,
+  normalizeGithubRepoKey,
+  readCatalogCache,
+  writeCatalogCache,
+} from "./freecode-catalog-shared"
+
+export { normalizeGithubRepoKey }
 
 export type MarketplaceKind = "mcp" | "skill" | "plugin"
 export type MarketplaceCompat = "native" | "reusable-only" | "directory-only"
@@ -216,62 +224,21 @@ const SEED_ENTRIES: MarketplaceEntry[] = [
   },
 ]
 
-const CACHE_TTL_MS = 30 * 60 * 1000
-const AWESOME_CACHE_TTL_MS = 6 * 60 * 60 * 1000
-const memoryCache = new Map<string, { ts: number; items: MarketplaceEntry[]; total?: number; nextCursor?: string }>()
-
-function getCacheFile(key: string): string {
-  const dir = join(homedir(), ".cache", "freecode", "marketplace")
-  mkdirSync(dir, { recursive: true })
-  const safe = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80)
-  return join(dir, `${safe}.json`)
-}
+const CACHE_TTL_MS = CATALOG_CACHE_TTL_MS
 
 function readCache(
   key: string,
   ttlMs = CACHE_TTL_MS,
 ): { items: MarketplaceEntry[]; total?: number; nextCursor?: string } | null {
-  const mem = memoryCache.get(key)
-  if (mem && Date.now() - mem.ts < ttlMs) {
-    return { items: mem.items, total: mem.total, nextCursor: mem.nextCursor }
-  }
-  try {
-    const file = getCacheFile(key)
-    if (!existsSync(file)) return null
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as {
-      ts: number
-      items: MarketplaceEntry[]
-      total?: number
-      nextCursor?: string
-    }
-    if (Date.now() - parsed.ts < ttlMs && Array.isArray(parsed.items)) {
-      memoryCache.set(key, parsed)
-      return { items: parsed.items, total: parsed.total, nextCursor: parsed.nextCursor }
-    }
-  } catch {
-    // Ignore stale cache errors
-  }
-  return null
+  return readCatalogCache<{ items: MarketplaceEntry[]; total?: number; nextCursor?: string }>(
+    "marketplace",
+    key,
+    ttlMs,
+  )
 }
 
 function writeCache(key: string, items: MarketplaceEntry[], total?: number, nextCursor?: string) {
-  const payload = { ts: Date.now(), items, total, nextCursor }
-  memoryCache.set(key, payload)
-  try {
-    writeFileSync(getCacheFile(key), JSON.stringify(payload), "utf8")
-  } catch {
-    // Cache persistence is best-effort
-  }
-}
-
-export function normalizeGithubRepoKey(rawUrl?: string): string | null {
-  if (!rawUrl) return null
-  const m = rawUrl.match(/github\.com\/([^/\s#?]+)\/([^/\s#?]+)/i)
-  if (!m) return null
-  const owner = m[1].toLowerCase()
-  const repo = m[2].replace(/\.git$/i, "").toLowerCase()
-  if (!owner || !repo || repo === "tree" || repo === "blob") return null
-  return `${owner}/${repo}`
+  writeCatalogCache("marketplace", key, { items, total, nextCursor })
 }
 
 function classifyRegistryEntry(
@@ -621,22 +588,11 @@ export async function fetchGithubMcpSearch(
       order: "desc",
       per_page: String(perPage),
     })
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "FREE-CODE-Android-App",
-    }
-    const cred = getActiveCredentialForGit()
-    if (cred?.token) {
-      headers.Authorization = `Bearer ${cred.token}`
-    }
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 6000)
-    const res = await fetch(`https://api.github.com/search/repositories?${params.toString()}`, {
-      signal: ctrl.signal,
-      headers,
-    })
-    clearTimeout(timer)
+    const res = await fetchWithTimeout(
+      `https://api.github.com/search/repositories?${params.toString()}`,
+      { headers: buildGithubHeaders() },
+      6000,
+    )
     if (!res.ok) return { items: [], live: false }
     const json = (await res.json()) as {
       total_count?: number
@@ -1195,11 +1151,7 @@ function extractEntryFromJsonConfig(raw: unknown): ExtractedMcpInstall | null {
  */
 export function extractMcpInstallSuggestion(readme: string): ExtractedMcpInstall {
   const text = String(readme || "")
-  const envHints: string[] = []
-  const envMatches = text.match(/\b[A-Z][A-Z0-9_]{2,}(?:_API_KEY|_TOKEN|_SECRET|_PASSWORD)\b/g) || []
-  for (const m of envMatches) {
-    if (!envHints.includes(m)) envHints.push(m)
-  }
+  const envHints = extractEnvHints(text)
 
   // 1. Prefer explicit JSON MCP config snippets inside fenced code blocks
   const jsonBlocks = Array.from(text.matchAll(/```(?:jsonc?|json5)?\s*([\s\S]*?)```/gi))

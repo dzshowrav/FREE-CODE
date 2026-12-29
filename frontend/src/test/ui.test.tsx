@@ -23,6 +23,9 @@ import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
 import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
+import { SkillsLibraryView } from "../components/SkillsLibraryView";
+import { PluginsLibraryView } from "../components/PluginsLibraryView";
+import { SuggestedInstallCard } from "../components/SuggestedInstallCard";
 import { QueueTray, loadPersistedTrayToasts, STORAGE_TRAY_TOASTS } from "../components/composer/QueueTray";
 import { ComposerActionDock } from "../components/composer/ComposerActionDock";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
@@ -4482,7 +4485,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     );
 
     // Refresh button forces fresh live fetch
-    fireEvent.click(screen.getByRole("button", { name: "Refresh marketplace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh MCP Library" }));
     await waitFor(() =>
       expect(catSpy).toHaveBeenCalledWith(expect.objectContaining({ refresh: true })),
     );
@@ -4720,5 +4723,380 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     const buildSrc = fs.readFileSync(path.join(root, "opencode-runtime/build-server.mjs"), "utf8");
     expect(buildSrc).toContain('Effect.timeout("3 seconds")');
     expect(buildSrc).toContain("models.dev refresh skipped (using bundled snapshot)");
+  });
+
+  it("renders dedicated SkillsLibraryView with Installed + 4-source Discover + Security Review modal + AI tools (next22.md Phase 3)", async () => {
+    const root = path.resolve(__dirname, "../../..");
+    const extrasSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extras.ts"), "utf8");
+    expect(extrasSrc).toContain('name: "skills_search"');
+    expect(extrasSrc).toContain('name: "skills_inspect"');
+    expect(extrasSrc).toContain('name: "skills_suggest_install"');
+
+    const catSpy = vi.spyOn(opencodeClient, "getSkillsCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "skill-official-react",
+          name: "react-best-practices",
+          description: "React & Next.js optimization rules",
+          source: "vercel-labs/agent-skills",
+          sources: ["Official", "awesome-skills"],
+          url: "https://github.com/vercel-labs/agent-skills/tree/main/skills/react-best-practices",
+          repoSlug: "vercel-labs/agent-skills",
+          skillPath: "skills/react-best-practices",
+          format: "single",
+          category: "Web & React",
+          verified: true,
+          androidReady: true,
+        },
+        {
+          id: "skill-official-installed",
+          name: "deploy-laravel",
+          description: "Laravel cache & deploy checks",
+          source: "acme/laravel-skills",
+          sources: ["Official"],
+          url: "https://github.com/acme/laravel-skills",
+          repoSlug: "acme/laravel-skills",
+          format: "single",
+          verified: true,
+          androidReady: true,
+        },
+      ],
+      directories: [
+        {
+          id: "dir-skills-anthropic",
+          name: "anthropics/skills",
+          url: "https://github.com/anthropics/skills",
+          notes: "Official SKILL.md collection",
+          official: true,
+        },
+      ],
+      officialLive: true,
+      githubLive: true,
+      awesomeLive: true,
+      npmLive: true,
+      installedSlugs: ["deploy-laravel"],
+      totalItems: 2,
+      sourceCounts: { official: 1, github: 0, awesome: 1, npm: 0, seed: 0 },
+    });
+
+    const inspectSpy = vi.spyOn(opencodeClient, "inspectSkillItem").mockResolvedValue({
+      url: "https://github.com/vercel-labs/agent-skills/tree/main/skills/react-best-practices",
+      repoSlug: "vercel-labs/agent-skills",
+      skillPath: "skills/react-best-practices",
+      branch: "main",
+      format: "single",
+      fileType: "SKILL.md",
+      frontmatter: {
+        name: "react-best-practices",
+        description: "Fast React patterns",
+        license: "MIT",
+        allowedTools: ["Read", "Edit"],
+        bodyPreview: "# React Best Practices",
+        requiredBins: ["node"],
+        envHints: [],
+      },
+      summary: "Fast React patterns",
+      preview: "---\nname: react-best-practices\n---\n# React Best Practices",
+      envHints: [],
+      requiredBins: ["node"],
+      installMode: "direct",
+      rawDownloadUrl: "https://raw.githubusercontent.com/vercel-labs/agent-skills/main/skills/react-best-practices/SKILL.md",
+      warning: "Review before installing.",
+    });
+
+    const installSpy = vi.spyOn(opencodeClient, "installSkillItem").mockResolvedValue({
+      ok: true,
+      mode: "direct",
+      id: "react-best-practices",
+      path: "/home/.config/opencode/skills/react-best-practices/SKILL.md",
+      note: "Downloaded SKILL.md directly.",
+    });
+
+    const view = render(
+      <SkillsLibraryView
+        skills={[
+          {
+            id: "sk-1",
+            name: "deploy-laravel",
+            description: "Laravel deploy checks",
+            path: "/home/.config/opencode/skills/deploy-laravel/SKILL.md",
+            content: "# Deploy Laravel",
+          },
+        ]}
+        onRunSkill={vi.fn()}
+        onCloseHub={vi.fn()}
+        onRefreshHub={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("react-best-practices")).toBeInTheDocument());
+    expect(screen.getByText("awesome-skills")).toBeInTheDocument();
+    expect(screen.getByText("Installed Skills (1)")).toBeInTheDocument();
+    expect(screen.getByText("anthropics/skills")).toBeInTheDocument();
+
+    // Opens mandatory Security Review modal with SKILL.md frontmatter
+    fireEvent.click(screen.getByRole("button", { name: "Review & Install" }));
+    await waitFor(() => expect(inspectSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("Direct Download (Fast)")).toBeInTheDocument());
+    expect(screen.getByText("MIT")).toBeInTheDocument();
+    expect(screen.getByText("node")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Install SKILL.md" }));
+    await waitFor(() => expect(installSpy).toHaveBeenCalled());
+
+    view.unmount();
+    catSpy.mockRestore();
+    inspectSpy.mockRestore();
+    installSpy.mockRestore();
+  });
+
+  it("renders dedicated PluginsLibraryView with native vs reusable-only guard, restart banner & AI tools (next22.md Phase 5)", async () => {
+    const root = path.resolve(__dirname, "../../..");
+    const extrasSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extras.ts"), "utf8");
+    expect(extrasSrc).toContain('name: "plugins_search"');
+    expect(extrasSrc).toContain('name: "plugins_inspect"');
+    expect(extrasSrc).toContain('name: "plugins_suggest_install"');
+
+    const catSpy = vi.spyOn(opencodeClient, "getPluginsCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "plugin-opencode-mem",
+          name: "Opencode Mem",
+          description: "Persistent memory plugin for OpenCode",
+          source: "awesome-opencode",
+          sources: ["awesome-opencode", "GitHub", "npm"],
+          url: "https://github.com/acme/opencode-mem",
+          packageName: "opencode-mem",
+          version: "3.3.0",
+          installSpec: "opencode-mem",
+          compatibility: "native",
+          stars: 1989,
+        },
+        {
+          id: "plugin-reusable-claude",
+          name: "Claude Plugins (Official)",
+          description: "Inspect and reuse skills/MCPs",
+          source: "anthropics/claude-plugins-official",
+          sources: ["Reusable Indexes"],
+          url: "https://github.com/anthropics/claude-plugins-official",
+          compatibility: "reusable-only",
+          compatNote: "Claude plugin wrappers do not load directly in OpenCode.",
+        },
+      ],
+      directories: [
+        {
+          id: "dir-plugins-awesome",
+          name: "awesome-opencode",
+          url: "https://github.com/awesome-opencode/awesome-opencode",
+          notes: "Community native plugin index",
+          compatibility: "native",
+        },
+      ],
+      awesomeLive: true,
+      githubLive: true,
+      npmLive: true,
+      reusableLive: true,
+      installedSpecs: [],
+      totalItems: 2,
+      sourceCounts: { awesome: 1, github: 0, npm: 1, reusable: 1 },
+    });
+
+    const inspectSpy = vi.spyOn(opencodeClient, "inspectPluginItem").mockResolvedValue({
+      url: "https://github.com/acme/opencode-mem",
+      packageName: "opencode-mem",
+      version: "3.3.0",
+      compatibility: "native",
+      packageJson: {
+        name: "opencode-mem",
+        version: "3.3.0",
+        description: "Persistent memory",
+        license: "MIT",
+        peerDependencies: { "@opencode-ai/plugin": "^1.0.0" },
+      },
+      readmePreview: "# Opencode Mem",
+      envHints: ["MEM_API_KEY"],
+      installSpec: "opencode-mem",
+      warning: "Review before installing.",
+    });
+
+    const installSpy = vi.spyOn(opencodeClient, "installPluginItem").mockResolvedValue({
+      ok: true,
+      package: "opencode-mem",
+      alreadyInstalled: false,
+      restartRequired: true,
+    });
+
+    const view = render(
+      <PluginsLibraryView
+        plugins={[]}
+        onCheckPluginUpdates={vi.fn()}
+        onUpdatePlugins={vi.fn()}
+        onAddPluginPackage={vi.fn()}
+        onRefreshHub={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("Opencode Mem")).toBeInTheDocument());
+    expect(screen.getByText("Claude Plugins (Official)")).toBeInTheDocument();
+    expect(screen.getAllByText("awesome-opencode").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", { name: "Inspect" })).toBeInTheDocument();
+
+    // Open Security Review Modal for native plugin
+    fireEvent.click(screen.getByRole("button", { name: "Review & Install" }));
+    await waitFor(() => expect(inspectSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("Native OpenCode Plugin")).toBeInTheDocument());
+    expect(screen.getByText("MIT")).toBeInTheDocument();
+    expect(screen.getByText("MEM_API_KEY")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Install Plugin" }));
+    await waitFor(() => expect(installSpy).toHaveBeenCalledWith({ installSpec: "opencode-mem" }));
+    await waitFor(() => expect(screen.getByText("Restart engine to apply plugin changes.")).toBeInTheDocument());
+
+    view.unmount();
+    catSpy.mockRestore();
+    inspectSpy.mockRestore();
+    installSpy.mockRestore();
+  });
+
+  it("keeps MarketplaceView strictly MCP-only and smart-routes SuggestedInstallCard across all 3 libraries (next22.md Phase 6)", async () => {
+    const catSpy = vi.spyOn(opencodeClient, "getMarketplaceCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "mcp-pg",
+          name: "Postgres MCP",
+          description: "PostgreSQL connector",
+          kind: "mcp",
+          source: "Official MCP Registry",
+          url: "https://github.com/acme/postgres-mcp",
+          compatibility: "native",
+          transport: "local",
+          runtime: "node",
+          androidReady: true,
+          mcpConfig: { type: "local", command: ["npx", "-y", "@acme/pg-mcp"], enabled: true },
+        },
+        {
+          id: "skill-should-not-leak",
+          name: "Leaked Skill",
+          description: "Should be filtered out of MCP Library",
+          kind: "skill",
+          source: "awesome",
+          url: "https://github.com/acme/leaked-skill",
+          compatibility: "native",
+        },
+      ],
+      directories: [
+        { id: "d-mcp", name: "Official MCP Registry", kind: "mcp", url: "https://registry.modelcontextprotocol.io", notes: "API", compatibility: "native" },
+        { id: "d-sk", name: "Leaked Skill Dir", kind: "skill", url: "https://skills.sh", notes: "Skill", compatibility: "native" },
+      ],
+      liveRegistryConnected: true,
+      githubLiveConnected: true,
+      awesomeLiveConnected: true,
+      npmLiveConnected: true,
+      totalItems: 2,
+      sourceCounts: { registry: 1, github: 0, awesome: 0, npm: 0, seed: 0 },
+    });
+
+    const mcpView = render(
+      <MarketplaceView mcpServers={[]} onRefreshHub={vi.fn()} onToast={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByText("Postgres MCP")).toBeInTheDocument());
+    expect(screen.queryByText("Leaked Skill")).toBeNull();
+    expect(screen.queryByText("Leaked Skill Dir")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connectors (MCP)" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Plugins" })).toBeNull();
+    expect(screen.getByText("MCP Directories (1)")).toBeInTheDocument();
+    mcpView.unmount();
+    catSpy.mockRestore();
+
+    // WorkspaceHubModal labels the tab "MCP Library"
+    const hubView = render(
+      <WorkspaceHubModal
+        open={true}
+        initialTab="mcp"
+        onClose={vi.fn()}
+        mcpServers={[]}
+        mcpResources={{ resources: [], templates: [] } as never}
+        skills={[]}
+        plugins={[]}
+        agents={[]}
+        activeAgentId=""
+        onRefresh={vi.fn()}
+        onAddMcp={vi.fn()}
+        onToggleMcp={vi.fn()}
+        onRemoveMcp={vi.fn()}
+        onRunSkill={vi.fn()}
+        onCheckPluginUpdates={vi.fn()}
+        onUpdatePlugins={vi.fn()}
+        onAddPluginPackage={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onMentionAgent={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("MCP Library")).toBeInTheDocument();
+    hubView.unmount();
+
+    // SuggestedInstallCard smart-routes skill -> inspectSkillItem and plugin reusable-only hides install button
+    const skillInspectSpy = vi.spyOn(opencodeClient, "inspectSkillItem").mockResolvedValue({
+      url: "https://github.com/vercel-labs/agent-skills/tree/main/skills/react-perf",
+      format: "single",
+      fileType: "SKILL.md",
+      summary: "Fast React",
+      preview: "# React Perf",
+      envHints: [],
+      requiredBins: ["node"],
+      installMode: "direct",
+      warning: "Review SKILL.md",
+    });
+    const skillCard = render(
+      <SuggestedInstallCard
+        suggestion={{
+          id: "sug-sk-1",
+          sessionID: "ses-1",
+          kind: "skill",
+          name: "react-perf",
+          url: "https://github.com/vercel-labs/agent-skills/tree/main/skills/react-perf",
+          reason: "Helps optimize React",
+          createdAt: Date.now(),
+        }}
+        onDismiss={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review & Install/i }));
+    await waitFor(() => expect(skillInspectSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("Direct Download (SKILL.md)")).toBeInTheDocument());
+    expect(screen.getByText("node")).toBeInTheDocument();
+    skillCard.unmount();
+    skillInspectSpy.mockRestore();
+
+    const pluginInspectSpy = vi.spyOn(opencodeClient, "inspectPluginItem").mockResolvedValue({
+      url: "https://github.com/anthropics/claude-plugins-official",
+      compatibility: "reusable-only",
+      readmePreview: "# Claude Plugins",
+      envHints: [],
+      warning: "Reusable only",
+    });
+    const pluginCard = render(
+      <SuggestedInstallCard
+        suggestion={{
+          id: "sug-pl-1",
+          sessionID: "ses-1",
+          kind: "plugin",
+          name: "claude-plugins-official",
+          url: "https://github.com/anthropics/claude-plugins-official",
+          reason: "Check reusable skills",
+          createdAt: Date.now(),
+        }}
+        onDismiss={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review & Install/i }));
+    await waitFor(() => expect(pluginInspectSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("Reusable Only (Wrapper Incompatible)")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Install & Trust" })).toBeNull();
+    pluginCard.unmount();
+    pluginInspectSpy.mockRestore();
   });
 });

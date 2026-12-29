@@ -2502,6 +2502,272 @@ export class OpencodeApiClient {
     );
   }
 
+  // Dedicated Skills Library (next22.md Phase 3 — separate from MCP & Plugins)
+  async getSkillsCatalog(
+    params: {
+      q?: string;
+      filter?: "all" | "official" | "single" | "pack" | "workflow" | "installed";
+      limit?: number;
+      cursor?: string;
+      refresh?: boolean;
+    } = {},
+  ) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.filter && params.filter !== "all") qs.set("filter", params.filter);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    if (params.refresh) qs.set("refresh", "1");
+    const res = await this.request<{
+      data: {
+        items: Array<{
+          id: string;
+          name: string;
+          description: string;
+          source: string;
+          sources: string[];
+          url: string;
+          repoSlug: string;
+          skillPath?: string;
+          format: "single" | "pack";
+          category?: string;
+          stars?: number;
+          verified?: boolean;
+          androidReady: boolean;
+          requiredBins?: string[];
+          envHints?: string[];
+          updatedAt?: string;
+          installCommand?: string;
+        }>;
+        directories: Array<{
+          id: string;
+          name: string;
+          url: string;
+          notes: string;
+          official?: boolean;
+        }>;
+        officialLive: boolean;
+        githubLive: boolean;
+        awesomeLive: boolean;
+        npmLive: boolean;
+        installedSlugs: string[];
+        totalItems: number;
+        sourceCounts: {
+          official: number;
+          github: number;
+          awesome: number;
+          npm: number;
+          seed: number;
+        };
+        nextCursor?: string;
+      };
+    }>(`/api/experimental/skills-library/catalog?${qs.toString()}`, {}, true);
+    return res.data;
+  }
+
+  async inspectSkillItem(url: string, skillPath?: string) {
+    const res = await this.request<{
+      data: {
+        url: string;
+        repoSlug?: string;
+        skillPath?: string;
+        branch?: string;
+        format: "single" | "pack";
+        fileType: "SKILL.md" | "README.md" | "none";
+        frontmatter?: {
+          name?: string;
+          description?: string;
+          license?: string;
+          triggers?: string[];
+          allowedTools?: string[];
+          bodyPreview: string;
+          requiredBins: string[];
+          envHints: string[];
+          rawFrontmatter?: string;
+        };
+        summary: string;
+        preview: string;
+        envHints: string[];
+        requiredBins: string[];
+        installMode: "direct" | "pack";
+        installCommand?: string;
+        rawDownloadUrl?: string;
+        warning: string;
+      };
+    }>(
+      "/api/experimental/skills-library/inspect",
+      { method: "POST", body: JSON.stringify({ url, ...(skillPath ? { skillPath } : {}) }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async installSkillItem(payload: {
+    id?: string;
+    name?: string;
+    url?: string;
+    repoSlug?: string;
+    skillPath?: string;
+    branch?: string;
+    format?: "single" | "pack";
+  }) {
+    return this.request<{
+      ok: boolean;
+      mode: "direct" | "pack";
+      id?: string;
+      path?: string;
+      installCommand?: string;
+      note?: string;
+      error?: string;
+    }>(
+      "/api/experimental/skills-library/install",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async uninstallSkillItem(id: string) {
+    return this.request<{ ok: boolean; removed?: string; path?: string; error?: string }>(
+      "/api/experimental/skills-library/uninstall",
+      { method: "POST", body: JSON.stringify({ id }) },
+      true,
+    );
+  }
+
+  // Dedicated Plugins Library (next22.md Phase 5 — separate from MCP & Skills)
+  async getPluginsCatalog(
+    params: {
+      q?: string;
+      filter?: "all" | "native" | "official" | "reusable" | "installed";
+      limit?: number;
+      cursor?: string;
+      refresh?: boolean;
+    } = {},
+  ) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.filter && params.filter !== "all") qs.set("filter", params.filter);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    if (params.refresh) qs.set("refresh", "1");
+    const res = await this.request<{
+      data: {
+        items: Array<{
+          id: string;
+          name: string;
+          description: string;
+          source: string;
+          sources: string[];
+          url: string;
+          packageName?: string;
+          version?: string;
+          compatibility: "native" | "reusable-only";
+          compatNote?: string;
+          category?: string;
+          stars?: number;
+          verified?: boolean;
+          envHints?: string[];
+          updatedAt?: string;
+          installSpec?: string;
+        }>;
+        directories: Array<{
+          id: string;
+          name: string;
+          url: string;
+          notes: string;
+          compatibility: "native" | "reusable-only";
+          official?: boolean;
+        }>;
+        awesomeLive: boolean;
+        githubLive: boolean;
+        npmLive: boolean;
+        reusableLive: boolean;
+        installedSpecs: string[];
+        totalItems: number;
+        sourceCounts: {
+          awesome: number;
+          github: number;
+          npm: number;
+          reusable: number;
+        };
+        nextCursor?: string;
+      };
+    }>(`/api/experimental/plugins-library/catalog?${qs.toString()}`, {}, true);
+    return res.data;
+  }
+
+  async inspectPluginItem(url: string, packageName?: string) {
+    const res = await this.request<{
+      data: {
+        url: string;
+        packageName?: string;
+        version?: string;
+        compatibility: "native" | "reusable-only";
+        compatNote?: string;
+        packageJson?: {
+          name?: string;
+          version?: string;
+          description?: string;
+          main?: string;
+          exports?: unknown;
+          peerDependencies?: Record<string, string>;
+          dependencies?: Record<string, string>;
+          keywords?: string[];
+          license?: string;
+        };
+        readmePreview: string;
+        envHints: string[];
+        installSpec?: string;
+        warning: string;
+      };
+    }>(
+      "/api/experimental/plugins-library/inspect",
+      { method: "POST", body: JSON.stringify({ url, ...(packageName ? { packageName } : {}) }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async installPluginItem(payload: { packageName?: string; installSpec?: string; package?: string }) {
+    return this.request<{
+      ok: boolean;
+      package?: string;
+      alreadyInstalled?: boolean;
+      restartRequired?: boolean;
+      error?: string;
+    }>(
+      "/api/experimental/plugins-library/install",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async uninstallPluginItem(pkg: string) {
+    return this.request<{
+      ok: boolean;
+      removed?: string;
+      restartRequired?: boolean;
+      error?: string;
+    }>(
+      "/api/experimental/plugins-library/uninstall",
+      { method: "POST", body: JSON.stringify({ package: pkg }) },
+      true,
+    );
+  }
+
+  async updatePluginItems(targets: string[]) {
+    return this.request<{
+      ok: boolean;
+      updated?: string[];
+      restartRequired?: boolean;
+      error?: string;
+    }>(
+      "/api/experimental/plugins-library/update",
+      { method: "POST", body: JSON.stringify({ targets }) },
+      true,
+    );
+  }
+
   // Token-efficiency defaults & lean global AGENTS.md (Phase 7)
   async getEfficiencyConfig() {
     const res = await this.request<{

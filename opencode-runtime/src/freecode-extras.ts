@@ -12,6 +12,8 @@
 import { existsSync } from "node:fs"
 import { registerCoreMcpTool } from "./freecode-core-mcp"
 import { queryMarketplaceCatalog } from "./freecode-marketplace"
+import { inspectSkillUpstream, querySkillsCatalog } from "./freecode-skills-catalog"
+import { inspectPluginUpstream, queryPluginsCatalog } from "./freecode-plugins-catalog"
 
 export type UiGuideTopic = "mermaid" | "freecode-ui" | "all"
 
@@ -276,6 +278,291 @@ export function registerExtrasMcpTools(deps: {
             suggestion.reason,
             suggestion.installCommand || "",
             suggestion.mcpConfig ? JSON.stringify(suggestion.mcpConfig) : "",
+            suggestion.createdAt,
+          )
+        } finally {
+          db.close()
+        }
+      }
+      ctx.emitEvent("freecode.marketplace.suggested", { action: "add", suggestion })
+      return { suggested: suggestion }
+    },
+  )
+
+  // Dedicated Skills Library AI Tools (next22.md Phase 3)
+  registerCoreMcpTool(
+    {
+      name: "skills_search",
+      description:
+        "Search the dedicated FREE-CODE Skills Library across Official repos (anthropics, vercel-labs, openai, obra/superpowers), GitHub, VoltAgent/awesome-agent-skills, and npm.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string", description: "Search keywords" },
+          filter: {
+            type: "string",
+            enum: ["all", "official", "single", "pack", "workflow", "installed"],
+          },
+          limit: { type: "number", minimum: 1, maximum: 20 },
+        },
+        additionalProperties: false,
+      },
+    },
+    async (args) => {
+      const q = typeof args.q === "string" ? args.q : ""
+      const filter = typeof args.filter === "string" ? args.filter : "all"
+      const limit = Math.min(20, Math.max(1, Number(args.limit || 8)))
+      const res = await querySkillsCatalog({ q, filter, limit })
+      return {
+        totalItems: res.totalItems,
+        officialLive: res.officialLive,
+        githubLive: res.githubLive,
+        awesomeLive: res.awesomeLive,
+        npmLive: res.npmLive,
+        installedSlugs: res.installedSlugs,
+        sourceCounts: res.sourceCounts,
+        items: res.items.slice(0, limit).map((it) => ({
+          id: it.id,
+          name: it.name,
+          description: it.description,
+          url: it.url,
+          repoSlug: it.repoSlug,
+          skillPath: it.skillPath,
+          format: it.format,
+          category: it.category,
+          stars: it.stars,
+          verified: it.verified,
+          sources: it.sources,
+          androidReady: it.androidReady,
+          installCommand: it.installCommand,
+        })),
+      }
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "skills_inspect",
+      description:
+        "Inspect a real upstream SKILL.md (frontmatter, triggers, allowed-tools, required bins, env hints) or pack README.md before recommending installation.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "GitHub URL for the skill or skill pack" },
+          skillPath: { type: "string", description: "Optional subdirectory path inside repo" },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+    },
+    async (args) => {
+      const url = typeof args.url === "string" ? args.url.trim() : ""
+      if (!/^https?:\/\//i.test(url)) {
+        throw new Error("Valid http(s) url required")
+      }
+      const skillPath = typeof args.skillPath === "string" ? args.skillPath.trim() : undefined
+      return inspectSkillUpstream(url, skillPath)
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "skills_suggest_install",
+      description:
+        "Show an inline 'Review & Install' card recommending a SKILL.md skill or skill pack. Always requires user Security Review before install.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          name: { type: "string" },
+          url: { type: "string" },
+          reason: { type: "string" },
+          format: { type: "string", enum: ["single", "pack"] },
+          skillPath: { type: "string" },
+          repoSlug: { type: "string" },
+          installCommand: { type: "string" },
+        },
+        required: ["id", "name", "url", "reason"],
+        additionalProperties: false,
+      },
+    },
+    async (args, ctx) => {
+      const suggestion = validateSuggestionInput(
+        {
+          ...args,
+          kind: "skill",
+          installCommand:
+            typeof args.installCommand === "string" && args.installCommand.trim()
+              ? args.installCommand
+              : typeof args.repoSlug === "string" && args.repoSlug.trim()
+                ? `npx skills add ${args.repoSlug.trim()}`
+                : undefined,
+        },
+        ctx.sessionID || "default",
+      )
+      if (existsSync(ctx.dbPath)) {
+        const db = await deps.openDb(ctx.dbPath)
+        try {
+          db.prepare(
+            `INSERT INTO freecode_suggestions
+               (id, session_id, kind, name, url, reason, install_command, mcp_config_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               session_id = excluded.session_id,
+               kind = excluded.kind,
+               name = excluded.name,
+               url = excluded.url,
+               reason = excluded.reason,
+               install_command = excluded.install_command,
+               mcp_config_json = excluded.mcp_config_json,
+               created_at = excluded.created_at`,
+          ).run(
+            suggestion.id,
+            suggestion.sessionID,
+            suggestion.kind,
+            suggestion.name,
+            suggestion.url,
+            suggestion.reason,
+            suggestion.installCommand || "",
+            "",
+            suggestion.createdAt,
+          )
+        } finally {
+          db.close()
+        }
+      }
+      ctx.emitEvent("freecode.marketplace.suggested", { action: "add", suggestion })
+      return { suggested: suggestion }
+    },
+  )
+
+  // Dedicated Plugins Library AI Tools (next22.md Phase 5)
+  registerCoreMcpTool(
+    {
+      name: "plugins_search",
+      description:
+        "Search the dedicated FREE-CODE Plugins Library across awesome-opencode, GitHub (topic:opencode-plugin), npm, and reusable-only indexes.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string", description: "Search keywords" },
+          filter: {
+            type: "string",
+            enum: ["all", "native", "official", "reusable", "installed"],
+          },
+          limit: { type: "number", minimum: 1, maximum: 20 },
+        },
+        additionalProperties: false,
+      },
+    },
+    async (args) => {
+      const q = typeof args.q === "string" ? args.q : ""
+      const filter = typeof args.filter === "string" ? args.filter : "all"
+      const limit = Math.min(20, Math.max(1, Number(args.limit || 8)))
+      const res = await queryPluginsCatalog({ q, filter, limit })
+      return {
+        totalItems: res.totalItems,
+        awesomeLive: res.awesomeLive,
+        githubLive: res.githubLive,
+        npmLive: res.npmLive,
+        reusableLive: res.reusableLive,
+        sourceCounts: res.sourceCounts,
+        items: res.items.slice(0, limit).map((it) => ({
+          id: it.id,
+          name: it.name,
+          description: it.description,
+          url: it.url,
+          packageName: it.packageName,
+          version: it.version,
+          compatibility: it.compatibility,
+          compatNote: it.compatNote,
+          stars: it.stars,
+          verified: it.verified,
+          sources: it.sources,
+          installSpec: it.installSpec,
+        })),
+      }
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "plugins_inspect",
+      description:
+        "Inspect a real upstream OpenCode plugin package.json (version, peerDependencies, license) and README.md before recommending installation.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "GitHub or npm URL for the plugin" },
+          packageName: { type: "string", description: "Optional npm package name" },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+    },
+    async (args) => {
+      const url = typeof args.url === "string" ? args.url.trim() : ""
+      if (!/^https?:\/\//i.test(url)) {
+        throw new Error("Valid http(s) url required")
+      }
+      const packageName = typeof args.packageName === "string" ? args.packageName.trim() : undefined
+      return inspectPluginUpstream(url, packageName)
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "plugins_suggest_install",
+      description:
+        "Show an inline 'Review & Install' card recommending a native OpenCode plugin. Always requires user Security Review before install.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          name: { type: "string" },
+          url: { type: "string" },
+          packageName: { type: "string" },
+          reason: { type: "string" },
+        },
+        required: ["id", "name", "url", "reason"],
+        additionalProperties: false,
+      },
+    },
+    async (args, ctx) => {
+      const pkg = typeof args.packageName === "string" ? args.packageName.trim() : ""
+      const suggestion = validateSuggestionInput(
+        {
+          ...args,
+          kind: "plugin",
+          installCommand: pkg || undefined,
+        },
+        ctx.sessionID || "default",
+      )
+      if (existsSync(ctx.dbPath)) {
+        const db = await deps.openDb(ctx.dbPath)
+        try {
+          db.prepare(
+            `INSERT INTO freecode_suggestions
+               (id, session_id, kind, name, url, reason, install_command, mcp_config_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               session_id = excluded.session_id,
+               kind = excluded.kind,
+               name = excluded.name,
+               url = excluded.url,
+               reason = excluded.reason,
+               install_command = excluded.install_command,
+               mcp_config_json = excluded.mcp_config_json,
+               created_at = excluded.created_at`,
+          ).run(
+            suggestion.id,
+            suggestion.sessionID,
+            suggestion.kind,
+            suggestion.name,
+            suggestion.url,
+            suggestion.reason,
+            suggestion.installCommand || "",
+            "",
             suggestion.createdAt,
           )
         } finally {
