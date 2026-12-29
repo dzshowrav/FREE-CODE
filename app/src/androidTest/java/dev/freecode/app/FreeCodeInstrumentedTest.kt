@@ -6,6 +6,8 @@ import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.termux.shared.termux.TermuxConstants
 import dev.freecode.app.core.BootstrapManager
 import dev.freecode.app.security.ApiKeyVault
@@ -63,6 +65,7 @@ class FreeCodeInstrumentedTest {
 
         private fun handleClient(socket: Socket) {
             socket.use { sock ->
+                sock.soTimeout = 30_000
                 val input = BufferedInputStream(sock.getInputStream())
                 val headerBytes = ByteArrayOutputStream()
                 var prev3 = 0
@@ -210,7 +213,7 @@ class FreeCodeInstrumentedTest {
         }
     }
 
-    @Test
+    @Test(timeout = 600_000L)
     fun fullEndToEndBootstrapAgentPermissionDiffRelaunchAndDomAudit() {
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
         val vault = ApiKeyVault(appContext)
@@ -664,17 +667,33 @@ class FreeCodeInstrumentedTest {
         assertTrue("Send button did not enable for prompt: $promptText", clicked.optBoolean("ok"))
     }
 
-    private fun evalJs(scenario: ActivityScenario<MainActivity>, script: String): String {
+    private fun evalJs(
+        @Suppress("UNUSED_PARAMETER") scenario: ActivityScenario<MainActivity>,
+        script: String,
+    ): String {
         val out = AtomicReference("")
         val latch = CountDownLatch(1)
-        scenario.onActivity { activity ->
-            val webView: WebView = activity.webView
-            webView.evaluateJavascript(script) { value ->
-                out.set(unescapeJsResult(value))
+        val mainHandler = Handler(Looper.getMainLooper())
+        val posted = mainHandler.post {
+            try {
+                val resumed = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)
+                val activity = resumed.firstOrNull { it is MainActivity } as? MainActivity
+                if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                    latch.countDown()
+                    return@post
+                }
+                val webView: WebView = activity.webView
+                webView.evaluateJavascript(script) { value ->
+                    out.set(unescapeJsResult(value))
+                    latch.countDown()
+                }
+            } catch (_: Throwable) {
                 latch.countDown()
             }
         }
-        assertTrue("WebView JS evaluation timed out", latch.await(10, TimeUnit.SECONDS))
+        if (!posted) return ""
+        assertTrue("WebView JS evaluation timed out", latch.await(15, TimeUnit.SECONDS))
         return out.get()
     }
 

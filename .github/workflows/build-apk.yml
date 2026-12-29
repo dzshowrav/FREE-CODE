@@ -255,6 +255,10 @@ jobs:
     name: Emulator Verification (${{ matrix.device }})
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: emulator-${{ github.ref }}-${{ matrix.device }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -316,5 +320,5 @@ jobs:
           arch: x86_64
           profile: ${{ matrix.profile }}
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          disable-animations: false
+          disable-animations: true
           script: ./gradlew :app:connectedDebugAndroidTest --no-daemon || (adb logcat -d -t 250 || true; exit 1)
