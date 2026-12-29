@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gzipSync } from "node:zlib"
 import {
   dedupeAndMergeSkillEntries,
+  extractSkillFilesFromTarGz,
   installSkillDirect,
   listInstalledSkillSlugs,
   parseAwesomeSkillsMarkdown,
@@ -261,5 +263,94 @@ license: MIT
     expect(removed.ok).toBe(true)
     expect(removed.removed).toBe("my-skill")
     expect(existsSync(goodDir)).toBe(false)
+  })
+
+  it("extracts SKILL.md files from .tar.gz packs safely while ignoring symlinks & traversal", async () => {
+    const makeTarEntry = (name: string, content: string, typeFlag = "0"): Buffer => {
+      const header = Buffer.alloc(512, 0)
+      header.write(name, 0, Math.min(name.length, 100), "utf8")
+      const data = Buffer.from(content, "utf8")
+      header.write(data.length.toString(8).padStart(11, "0"), 124, 12, "utf8")
+      header.write(typeFlag, 156, 1, "utf8")
+      const paddedLen = Math.ceil(data.length / 512) * 512
+      const payload = Buffer.alloc(paddedLen, 0)
+      data.copy(payload)
+      return Buffer.concat([header, payload])
+    }
+
+    const tarBuf = Buffer.concat([
+      makeTarEntry("superpowers-main/skills/tdd/SKILL.md", "---\nname: tdd\ndescription: TDD workflow\n---\n# TDD"),
+      makeTarEntry("superpowers-main/skills/evil/../escape/SKILL.md", "should skip"),
+      makeTarEntry("superpowers-main/skills/sym/SKILL.md", "symlink target", "2"),
+      makeTarEntry("superpowers-main/skills/plan/README.md", "not a skill"),
+      Buffer.alloc(1024, 0),
+    ])
+    const gz = gzipSync(tarBuf)
+
+    const extracted = extractSkillFilesFromTarGz(gz, "superpowers")
+    expect(extracted.length).toBe(1)
+    expect(extracted[0].slug).toBe("tdd")
+    expect(extracted[0].content).toContain("# TDD")
+
+    const dir = makeTempDir()
+    const mockFetch = (async () => new Response(gz, { status: 200 })) as unknown as typeof fetch
+    const res = await installSkillDirect({
+      name: "obra/superpowers",
+      url: "https://github.com/obra/superpowers",
+      format: "pack",
+      skillsDirOverride: dir,
+      fetchImpl: mockFetch,
+    })
+    expect(res.ok).toBe(true)
+    expect(res.mode).toBe("pack")
+    expect(res.installedCount).toBe(1)
+    expect(res.installedSkills).toEqual(["tdd"])
+    expect(existsSync(join(dir, "tdd", "SKILL.md"))).toBe(true)
+
+    // Verify HEAD tarball URL is used for ANY default branch + GNU LongName ('L') extraction
+    const longPath = "repo-dev/plugins/community/very-deep/skills/super-custom-workflow-skill/SKILL.md"
+    const longEntry = makeTarEntry("././@LongLink", `${longPath}\0`, "L")
+    const shortHeader = makeTarEntry("repo-dev/plugins/truncated", "# Long Skill\n", "0")
+    const longGz = gzipSync(Buffer.concat([longEntry, shortHeader, Buffer.alloc(1024, 0)]))
+    let requestedUrl = ""
+    const headFetch = (async (input: string | URL | Request) => {
+      requestedUrl = String(input)
+      return new Response(longGz, { status: 200 })
+    }) as unknown as typeof fetch
+    const headDir = makeTempDir()
+    const headRes = await installSkillDirect({
+      name: "custom/dev-repo",
+      url: "https://github.com/custom/dev-repo",
+      format: "pack",
+      skillsDirOverride: headDir,
+      fetchImpl: headFetch,
+    })
+    expect(requestedUrl).toBe("https://codeload.github.com/custom/dev-repo/tar.gz/HEAD")
+    expect(headRes.ok).toBe(true)
+    expect(headRes.installedSkills).toEqual(["super-custom-workflow-skill"])
+
+    // Verify npm-only skill pack extraction via registry dist.tarball
+    const npmGz = gzipSync(Buffer.concat([
+      makeTarEntry("package/skills/npm-helper/SKILL.md", "---\nname: npm-helper\n---\n# NPM Helper"),
+      Buffer.alloc(1024, 0),
+    ]))
+    const npmFetch = (async (input: string | URL | Request) => {
+      const u = String(input)
+      if (u.endsWith("/latest")) {
+        return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/acme-skill/-/acme-skill-1.0.0.tgz" } }), { status: 200 })
+      }
+      return new Response(npmGz, { status: 200 })
+    }) as unknown as typeof fetch
+    const npmDir = makeTempDir()
+    const npmRes = await installSkillDirect({
+      repoSlug: "npm/acme-skill",
+      url: "https://www.npmjs.com/package/acme-skill",
+      format: "pack",
+      skillsDirOverride: npmDir,
+      fetchImpl: npmFetch,
+    })
+    expect(npmRes.ok).toBe(true)
+    expect(npmRes.installedSkills).toEqual(["npm-helper"])
+    expect(existsSync(join(npmDir, "npm-helper", "SKILL.md"))).toBe(true)
   })
 })

@@ -702,7 +702,7 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
                     <span className="px-2 py-0.5 rounded-full font-semibold bg-[var(--fc-accent)]/15 text-[var(--fc-accent)] border border-[var(--fc-accent)]/35">
                       {inspectData.installMode === "direct"
                         ? "Direct Download (Fast)"
-                        : "Pack Install (npx skills add)"}
+                        : "Direct Pack Download (Fast)"}
                     </span>
                     <span className="px-2 py-0.5 rounded-full border border-[var(--fc-border)] bg-[var(--fc-bg-secondary)] text-[var(--fc-text-secondary)] fc-mono">
                       {inspectData.fileType}

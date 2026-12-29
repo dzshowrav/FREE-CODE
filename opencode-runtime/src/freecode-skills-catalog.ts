@@ -11,10 +11,10 @@
  *  3. VoltAgent/awesome-agent-skills README.md (6h cache, zero API rate limit)
  *  4. npm Registry Search (agent skills / claude skill)
  */
-import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve, sep } from "node:path"
+import { gunzipSync } from "node:zlib"
 import {
   AWESOME_CACHE_TTL_MS,
   CATALOG_CACHE_TTL_MS,
@@ -109,6 +109,301 @@ export interface SkillCatalogResponse {
 
 const CACHE_NS = "skills-catalog"
 const MAX_SKILL_BYTES = 512 * 1024
+const MAX_PACK_TARBALL_BYTES = 50 * 1024 * 1024
+const MAX_PACK_UNZIPPED_BYTES = 160 * 1024 * 1024
+const MAX_PACK_SKILLS = 200
+
+export interface ExtractedPackSkill {
+  slug: string
+  relPath: string
+  content: string
+}
+
+/**
+ * Pure Node.js `.tar.gz` extractor that pulls ONLY regular `SKILL.md` files in memory.
+ * Zero `tar`, `git`, `npx`, `/usr/bin/env`, or GitHub REST API rate-limit dependency.
+ * Ignores symlinks/hardlinks/device nodes completely (zero Zip-Slip risk).
+ */
+async function readResponseBytesWithLimit(
+  url: string,
+  maxBytes: number,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<{ ok: boolean; status: number; bytes?: Buffer; error?: string }> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetchImpl(url, {
+      signal: ctrl.signal,
+      headers: { "User-Agent": "FREE-CODE-Android-App" },
+    })
+    if (!res.ok) {
+      res.body?.cancel().catch(() => {})
+      return { ok: false, status: res.status, error: `Archive returned HTTP ${res.status}` }
+    }
+    const lenHeader = Number(res.headers.get("content-length") || "0")
+    if (lenHeader > maxBytes) {
+      res.body?.cancel().catch(() => {})
+      return {
+        ok: false,
+        status: 413,
+        error: `Archive too large (${Math.round(lenHeader / (1024 * 1024))} MB > ${Math.round(maxBytes / (1024 * 1024))} MB limit)`,
+      }
+    }
+    if (!res.body) {
+      const ab = await res.arrayBuffer()
+      if (ab.byteLength > maxBytes) {
+        return { ok: false, status: 413, error: `Archive exceeded ${Math.round(maxBytes / (1024 * 1024))} MB limit` }
+      }
+      return { ok: true, status: res.status, bytes: Buffer.from(ab) }
+    }
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        return {
+          ok: false,
+          status: 413,
+          error: `Archive exceeded ${Math.round(maxBytes / (1024 * 1024))} MB safety limit`,
+        }
+      }
+      chunks.push(value)
+    }
+    return { ok: true, status: res.status, bytes: Buffer.concat(chunks) }
+  } catch (err) {
+    const msg = (err as Error)?.name === "AbortError"
+      ? `Download timed out after ${Math.round(timeoutMs / 1000)}s`
+      : (err as Error)?.message || "Download failed"
+    return { ok: false, status: 502, error: msg }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function extractSkillFilesFromTarGz(
+  gzBuffer: Buffer,
+  fallbackRepoName: string,
+  maxSkills = MAX_PACK_SKILLS,
+): ExtractedPackSkill[] {
+  const tar = gunzipSync(gzBuffer, { maxOutputLength: MAX_PACK_UNZIPPED_BYTES })
+  const out: ExtractedPackSkill[] = []
+  const seenSlugs = new Set<string>()
+  let offset = 0
+  let pendingLongName = ""
+
+  while (offset + 512 <= tar.length && out.length < maxSkills) {
+    const header = tar.subarray(offset, offset + 512)
+    // All-zero block marks end of archive
+    let allZero = true
+    for (let i = 0; i < 512; i++) {
+      if (header[i] !== 0) {
+        allZero = false
+        break
+      }
+    }
+    if (allZero) break
+
+    const readStr = (start: number, len: number): string => {
+      const slice = header.subarray(start, start + len)
+      const nul = slice.indexOf(0)
+      return slice.subarray(0, nul >= 0 ? nul : slice.length).toString("utf8").trim()
+    }
+
+    const name = readStr(0, 100)
+    const sizeOctal = readStr(124, 12).replace(/\0/g, "").trim()
+    const fileSize = sizeOctal ? parseInt(sizeOctal, 8) : 0
+    const typeFlag = header[156]
+    const prefix = readStr(345, 155)
+
+    const dataStart = offset + 512
+    const safeSize = Number.isFinite(fileSize) && fileSize >= 0 ? fileSize : 0
+    const paddedBlocks = Math.ceil(safeSize / 512) * 512
+    offset = dataStart + paddedBlocks
+
+    // GNU LongLink name ('L' = 76) for deeply nested community skill paths
+    if (typeFlag === 76 && safeSize > 0 && safeSize <= 4096 && dataStart + safeSize <= tar.length) {
+      pendingLongName = tar
+        .subarray(dataStart, dataStart + safeSize)
+        .toString("utf8")
+        .replace(/\0+$/, "")
+        .trim()
+      continue
+    }
+
+    const fullPath = pendingLongName || (prefix ? `${prefix}/${name}` : name)
+    pendingLongName = ""
+
+    // Regular files only ('0' = 48 or '\0' = 0)
+    if (typeFlag !== 0 && typeFlag !== 48) continue
+    if (safeSize === 0 || safeSize > MAX_SKILL_BYTES || dataStart + safeSize > tar.length) continue
+    if (!fullPath || fullPath.includes("..") || fullPath.includes("\\")) continue
+
+    // Strip GitHub/npm single top-level wrapper dir (e.g. `skills-main/skills/pdf/SKILL.md` or `package/skills/pdf/SKILL.md`)
+    const slashIdx = fullPath.indexOf("/")
+    const relPath = slashIdx >= 0 ? fullPath.slice(slashIdx + 1) : fullPath
+    if (!/(^|\/)SKILL\.md$/i.test(relPath)) continue
+
+    // Derive slug from parent directory name (or repo/package name if root SKILL.md)
+    const segments = relPath.split("/").filter(Boolean)
+    const rawSlug = segments.length >= 2 ? segments[segments.length - 2] : fallbackRepoName
+    const slug = sanitizeSkillSlug(rawSlug)
+    if (!slug || seenSlugs.has(slug)) continue
+
+    const content = tar.subarray(dataStart, dataStart + safeSize).toString("utf8")
+    if (!content.trim()) continue
+
+    seenSlugs.add(slug)
+    out.push({ slug, relPath, content })
+  }
+
+  return out
+}
+
+function writeExtractedSkills(
+  extracted: ExtractedPackSkill[],
+  skillsDir: string,
+): string[] {
+  const installedSkills: string[] = []
+  for (const sk of extracted) {
+    const targetDir = resolve(skillsDir, sk.slug)
+    if (targetDir === skillsDir || !targetDir.startsWith(skillsDir + sep)) continue
+    mkdirSync(targetDir, { recursive: true })
+    writeFileSync(join(targetDir, "SKILL.md"), sk.content, "utf8")
+    installedSkills.push(sk.slug)
+  }
+  return installedSkills
+}
+
+async function installSkillPackFromTarball(opts: {
+  repoSlug: string
+  branch?: string
+  skillsDir: string
+  fetchImpl?: typeof fetch
+}): Promise<{
+  ok: boolean
+  installedSkills: string[]
+  installedCount: number
+  branch?: string
+  error?: string
+}> {
+  const doFetch = opts.fetchImpl || fetch
+  const fallbackRepoName = opts.repoSlug.split("/").pop() || "skill"
+  // Try HEAD FIRST so ANY default branch (main, master, dev, trunk, canary...) works with zero api.github.com call!
+  const refs = Array.from(new Set([opts.branch, "HEAD", "main", "master"].filter(Boolean) as string[]))
+  let lastError = ""
+
+  for (const ref of refs) {
+    const url = ref === "HEAD"
+      ? `https://codeload.github.com/${opts.repoSlug}/tar.gz/HEAD`
+      : `https://codeload.github.com/${opts.repoSlug}/tar.gz/refs/heads/${encodeURIComponent(ref)}`
+    const dl = await readResponseBytesWithLimit(url, MAX_PACK_TARBALL_BYTES, 35_000, doFetch)
+    if (!dl.ok || !dl.bytes) {
+      lastError = `${dl.error || `HTTP ${dl.status}`} (${ref})`
+      // Only try alternate branch names on 404; never waste 2x-3x wait on timeout (502) or oversized repo (413)
+      if (dl.status !== 404) break
+      continue
+    }
+    try {
+      const extracted = extractSkillFilesFromTarGz(dl.bytes, fallbackRepoName)
+      if (extracted.length === 0) {
+        return {
+          ok: false,
+          installedSkills: [],
+          installedCount: 0,
+          error: `No SKILL.md files found inside ${opts.repoSlug}. This repository may not be an Agent Skills pack.`,
+        }
+      }
+      const installedSkills = writeExtractedSkills(extracted, opts.skillsDir)
+      return {
+        ok: installedSkills.length > 0,
+        installedSkills,
+        installedCount: installedSkills.length,
+        branch: ref,
+      }
+    } catch (err) {
+      lastError = (err as Error)?.message || `Failed to extract archive for ${opts.repoSlug}`
+    }
+  }
+
+  return {
+    ok: false,
+    installedSkills: [],
+    installedCount: 0,
+    error: lastError || `Could not install skill pack ${opts.repoSlug}`,
+  }
+}
+
+function parseNpmSkillPackageName(opts: { repoSlug?: string; url?: string; name?: string }): string | null {
+  if (opts.repoSlug && opts.repoSlug.startsWith("npm/")) {
+    const pkg = opts.repoSlug.slice(4).trim()
+    return /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(pkg) ? pkg : null
+  }
+  const urlMatch = String(opts.url || "").match(/^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[^/\s?#]+\/)?[^/\s?#]+)/i)
+  if (urlMatch) {
+    const pkg = decodeURIComponent(urlMatch[1]).trim()
+    return /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(pkg) ? pkg : null
+  }
+  return null
+}
+
+async function installSkillPackFromNpm(opts: {
+  packageName: string
+  skillsDir: string
+  fetchImpl?: typeof fetch
+}): Promise<{
+  ok: boolean
+  installedSkills: string[]
+  installedCount: number
+  error?: string
+}> {
+  const doFetch = opts.fetchImpl || fetch
+  try {
+    const metaCtrl = new AbortController()
+    const metaTimer = setTimeout(() => metaCtrl.abort(), 10_000)
+    const metaRes = await doFetch(
+      `https://registry.npmjs.org/${encodeURIComponent(opts.packageName)}/latest`,
+      { signal: metaCtrl.signal, headers: { "User-Agent": "FREE-CODE-Android-App" } },
+    )
+    clearTimeout(metaTimer)
+    if (!metaRes.ok) {
+      return { ok: false, installedSkills: [], installedCount: 0, error: `npm registry returned HTTP ${metaRes.status} for ${opts.packageName}` }
+    }
+    const meta = (await metaRes.json()) as { dist?: { tarball?: string } }
+    const tarballUrl = String(meta?.dist?.tarball || "").trim()
+    // Strict SSRF guard: only allow official npm registry tarball URLs
+    if (!tarballUrl.startsWith("https://registry.npmjs.org/")) {
+      return { ok: false, installedSkills: [], installedCount: 0, error: `Refused untrusted tarball URL for ${opts.packageName}` }
+    }
+    const dl = await readResponseBytesWithLimit(tarballUrl, MAX_PACK_TARBALL_BYTES, 30_000, doFetch)
+    if (!dl.ok || !dl.bytes) {
+      return { ok: false, installedSkills: [], installedCount: 0, error: dl.error || `Failed to download ${opts.packageName}` }
+    }
+    const fallbackName = opts.packageName.split("/").pop() || "skill"
+    const extracted = extractSkillFilesFromTarGz(dl.bytes, fallbackName)
+    if (extracted.length === 0) {
+      return {
+        ok: false,
+        installedSkills: [],
+        installedCount: 0,
+        error: `No SKILL.md files found inside npm package ${opts.packageName}.`,
+      }
+    }
+    const installedSkills = writeExtractedSkills(extracted, opts.skillsDir)
+    return {
+      ok: installedSkills.length > 0,
+      installedSkills,
+      installedCount: installedSkills.length,
+    }
+  } catch (err) {
+    return { ok: false, installedSkills: [], installedCount: 0, error: (err as Error)?.message || `Failed to install npm skill pack ${opts.packageName}` }
+  }
+}
 
 export const SKILL_DIRECTORIES: SkillDirectorySource[] = [
   { id: "dir-skills-anthropic", name: "anthropics/skills", url: "https://github.com/anthropics/skills", notes: "Official SKILL.md collection", official: true },
@@ -998,6 +1293,8 @@ export async function installSkillDirect(opts: {
   mode: "direct" | "pack"
   id?: string
   path?: string
+  installedCount?: number
+  installedSkills?: string[]
   installCommand?: string
   stdout?: string
   stderr?: string
@@ -1005,6 +1302,30 @@ export async function installSkillDirect(opts: {
   error?: string
   status?: number
 }> {
+  const skillsDir = resolve(opts.skillsDirOverride || getSkillsInstallDir())
+
+  // Global npm-only skill pack support (zero npx / /usr/bin/env!)
+  const npmPkg = parseNpmSkillPackageName({ repoSlug: opts.repoSlug, url: opts.url, name: opts.name })
+  if (npmPkg && (!opts.repoSlug || opts.repoSlug.startsWith("npm/"))) {
+    const npmRes = await installSkillPackFromNpm({
+      packageName: npmPkg,
+      skillsDir,
+      fetchImpl: opts.fetchImpl,
+    })
+    if (!npmRes.ok) {
+      return { ok: false, mode: "pack", status: 502, error: npmRes.error }
+    }
+    return {
+      ok: true,
+      mode: "pack",
+      id: sanitizeSkillSlug(npmPkg) || "npm-skill",
+      path: skillsDir,
+      installedCount: npmRes.installedCount,
+      installedSkills: npmRes.installedSkills,
+      note: `Installed ${npmRes.installedCount} skill(s) from npm package ${npmPkg} directly into skills directory.`,
+    }
+  }
+
   const parsedFromUrl = opts.url ? parseGithubSkillUrl(opts.url) : null
   const repoSlug = (opts.repoSlug || parsedFromUrl?.repoSlug || "").trim().replace(/\.git$/i, "")
   if (!isSafeGithubSlug(repoSlug)) {
@@ -1012,7 +1333,7 @@ export async function installSkillDirect(opts: {
       ok: false,
       mode: opts.format === "single" ? "direct" : "pack",
       status: 400,
-      error: "Valid GitHub owner/repo slug required for skill install",
+      error: "Valid GitHub owner/repo slug or npm skill package required for skill install",
     }
   }
 
@@ -1034,10 +1355,8 @@ export async function installSkillDirect(opts: {
     }
   }
 
-  const skillsDir = resolve(opts.skillsDirOverride || getSkillsInstallDir())
-
   if (shouldTryDirect) {
-    const branches = Array.from(new Set([opts.branch, parsedFromUrl?.branch, "main", "master"].filter(Boolean) as string[]))
+    const branches = Array.from(new Set([opts.branch, parsedFromUrl?.branch, "HEAD", "main", "master"].filter(Boolean) as string[]))
     const candidates: Array<{ branch: string; path: string }> = []
     for (const br of branches) {
       if (cleanSub) {
@@ -1098,44 +1417,29 @@ export async function installSkillDirect(opts: {
     }
   }
 
-  // Pack path: strict owner/repo slug already verified by isSafeGithubSlug above
-  const prefix = process.env.PREFIX || ""
-  const npxBin = prefix && existsSync(join(prefix, "bin", "npx")) ? join(prefix, "bin", "npx") : "npx"
-  const execRes = await new Promise<{ ok: boolean; stdout: string; stderr: string }>((resPromise) => {
-    execFile(
-      npxBin,
-      ["-y", "skills", "add", repoSlug],
-      { cwd: opts.cwd || homedir(), timeout: 45_000, env: process.env },
-      (err, stdout, stderr) => {
-        resPromise({
-          ok: !err,
-          stdout: String(stdout || "").trim().slice(-600),
-          stderr: String(stderr || err?.message || "").trim().slice(-600),
-        })
-      },
-    )
+  // Global Pack Path: zero-rate-limit, zero-npx, zero-TTY tarball extraction for ANY GitHub repo (any default branch!)
+  const packRes = await installSkillPackFromTarball({
+    repoSlug,
+    branch: opts.branch || parsedFromUrl?.branch,
+    skillsDir,
+    fetchImpl: opts.fetchImpl,
   })
-  if (prefix && opts.patchShebangs) {
-    opts.patchShebangs(join(prefix, "bin"))
-  }
-  if (!execRes.ok) {
+  if (!packRes.ok) {
     return {
       ok: false,
       mode: "pack",
       status: 502,
-      installCommand: `npx skills add ${repoSlug}`,
-      stdout: execRes.stdout,
-      stderr: execRes.stderr,
-      error: execRes.stderr || `Failed to run npx skills add ${repoSlug}`,
+      error: packRes.error || `Failed to install skill pack ${repoSlug}`,
     }
   }
   return {
     ok: true,
     mode: "pack",
     id: safeSlug,
-    installCommand: `npx skills add ${repoSlug}`,
-    stdout: execRes.stdout,
-    note: `Installed skill pack ${repoSlug} and reloaded FREE-CODE.`,
+    path: skillsDir,
+    installedCount: packRes.installedCount,
+    installedSkills: packRes.installedSkills,
+    note: `Installed ${packRes.installedCount} skill(s) from ${repoSlug} directly into skills directory.`,
   }
 }
 

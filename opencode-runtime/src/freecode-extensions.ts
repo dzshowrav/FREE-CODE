@@ -3277,44 +3277,28 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
               note: "Registered in FREE-CODE plugin config.",
             })
           }
-          // Skill install: validate strict owner/repo slug before invoking npx skills add
-          const slugMatch = target.match(/skills\s+add\s+([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)/)
-            || target.match(/github\.com\/([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)/)
-          const repoSlug = slugMatch ? slugMatch[1].replace(/\.git$/, "") : ""
-          if (!repoSlug || !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repoSlug)) {
-            return sendJson(res, 400, { error: "Valid GitHub owner/repo required for skill install" })
-          }
-          const prefix = process.env.PREFIX || ""
-          const npxBin = prefix && existsSync(join(prefix, "bin", "npx")) ? join(prefix, "bin", "npx") : "npx"
-          const execRes = await new Promise<{ ok: boolean; stdout: string; stderr: string }>((resolve) => {
-            execFile(
-              npxBin,
-              ["-y", "skills", "add", repoSlug],
-              { cwd: resolveRequestRootDir(req), timeout: 45_000, env: process.env },
-              (err, stdout, stderr) => {
-                resolve({
-                  ok: !err,
-                  stdout: String(stdout || "").trim().slice(-600),
-                  stderr: String(stderr || err?.message || "").trim().slice(-600),
-                })
-              },
-            )
+          // Global skill install: zero-npx, zero-rate-limit direct tarball / raw SKILL.md installer
+          const skillRes = await installSkillDirect({
+            id: rawId,
+            name: typeof body.name === "string" ? body.name : undefined,
+            url: typeof body.url === "string" ? body.url : target,
+            cwd: resolveRequestRootDir(req),
+            format: "pack",
           })
-          if (prefix) patchNodeShebangsIfNeeded(join(prefix, "bin"))
-          if (!execRes.ok) {
-            return sendJson(res, 502, {
-              ok: false,
-              error: execRes.stderr || `Failed to run npx skills add ${repoSlug}`,
-              installCommand: `npx skills add ${repoSlug}`,
-            })
+          if (!skillRes.ok) {
+            return sendJson(res, skillRes.status || 502, skillRes)
           }
           await triggerUpstreamReload(opts).catch(() => {})
+          emitCustomSseEvent("freecode.skills.updated", {
+            action: "installed",
+            id: skillRes.id,
+            path: skillRes.path,
+            mode: skillRes.mode,
+            installedCount: skillRes.installedCount,
+          })
           return sendJson(res, 200, {
-            ok: true,
+            ...skillRes,
             kind,
-            id: key,
-            installCommand: `npx skills add ${repoSlug}`,
-            note: `Installed skill pack ${repoSlug} and reloaded FREE-CODE.`,
           })
         }
 
