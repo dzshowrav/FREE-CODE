@@ -24,6 +24,7 @@ import { opencodeClient } from "../api/opencodeClient";
 import type { McpServerInfo } from "../types/opencode";
 import { Modal } from "./ui/Modal";
 import { diagnoseMcpUiError } from "../utils/mcpDiagnostics";
+import type { InstallByAiEntry } from "../utils/installByAiPrompt";
 
 interface MarketplaceItem {
   id: string;
@@ -65,6 +66,7 @@ interface MarketplaceViewProps {
   mcpServers: McpServerInfo[];
   onRefreshHub: () => Promise<void> | void;
   onToast: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
+  onInstallByAi?: (entry: InstallByAiEntry) => void;
 }
 
 type McpFilterMode = "all" | "remote" | "local" | "android" | "official";
@@ -199,6 +201,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   mcpServers,
   onRefreshHub,
   onToast,
+  onInstallByAi,
 }) => {
   const [mcpFilter, setMcpFilter] = useState<McpFilterMode>("all");
   const [query, setQuery] = useState("");
@@ -220,9 +223,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     seed: number;
   } | null>(null);
   const [totalRegistry, setTotalRegistry] = useState<number | undefined>();
+  const [awesomeFeedCount, setAwesomeFeedCount] = useState<number>(4);
   const [totalItems, setTotalItems] = useState<number>(0);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [nextRegistryCursor, setNextRegistryCursor] = useState<string | undefined>();
+  const [nextGithubPage, setNextGithubPage] = useState<number | undefined>();
   const [loadingMore, setLoadingMore] = useState(false);
 
   // Mandatory security review modal state
@@ -245,9 +250,9 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       targetKind: string,
       search: string,
       filterMode: McpFilterMode,
-      opts?: { cursor?: string; registryCursor?: string; refresh?: boolean },
+      opts?: { cursor?: string; registryCursor?: string; githubPage?: number; refresh?: boolean },
     ) => {
-      const appending = Boolean(opts?.cursor || opts?.registryCursor);
+      const appending = Boolean(opts?.cursor || opts?.registryCursor || (opts?.githubPage && opts.githubPage > 1));
       if (appending) setLoadingMore(true);
       else setLoading(true);
       try {
@@ -258,6 +263,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           filter: targetKind === "all" || targetKind === "mcp" ? filterMode : "all",
           cursor: opts?.cursor,
           registryCursor: opts?.registryCursor,
+          githubPage: opts?.githubPage,
           refresh: opts?.refresh,
         });
         const safeItems = Array.isArray(data?.items) ? data.items : [];
@@ -278,10 +284,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           npm: Boolean(data?.npmLiveConnected),
         });
         setSourceCounts(data?.sourceCounts ?? null);
+        if (typeof data?.awesomeFeedCount === "number" && data.awesomeFeedCount > 0) {
+          setAwesomeFeedCount(data.awesomeFeedCount);
+        }
         setTotalRegistry(data?.totalMcpRegistry);
         setTotalItems(data?.totalItems ?? safeItems.length);
         setNextCursor(data?.nextCursor);
         setNextRegistryCursor(data?.nextRegistryCursor);
+        setNextGithubPage(data?.nextGithubPage);
       } catch (err) {
         onToast(`Marketplace unavailable: ${(err as Error).message}`, "caution");
       } finally {
@@ -575,7 +585,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           {[
             { label: "Registry", ok: sourceStatus.registry, count: totalRegistry ?? sourceCounts?.registry },
             { label: "GitHub", ok: sourceStatus.github, count: sourceCounts?.github },
-            { label: "awesome-mcp", ok: sourceStatus.awesome, count: sourceCounts?.awesome },
+            { label: `${awesomeFeedCount}x Awesome`, ok: sourceStatus.awesome, count: sourceCounts?.awesome },
             { label: "npm", ok: sourceStatus.npm, count: sourceCounts?.npm },
           ].map((s) => (
             <span
@@ -884,17 +894,42 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                         </button>
                       </>
                     ) : (
-                      installable &&
-                      item.compatibility === "native" && (
-                        <button
-                          type="button"
-                          onClick={() => void openSecurityReview(item)}
-                          className="fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
-                        >
-                          <Download className="w-3 h-3" />
-                          Review &amp; Install
-                        </button>
-                      )
+                      <>
+                        {installable && item.compatibility === "native" && (
+                          <button
+                            type="button"
+                            onClick={() => void openSecurityReview(item)}
+                            className="fc-focus-ring inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold hover:bg-[var(--fc-accent-hover)]"
+                          >
+                            <Download className="w-3 h-3" />
+                            Review &amp; Install
+                          </button>
+                        )}
+                        {onInstallByAi && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onInstallByAi({
+                                kind: "mcp",
+                                id: item.id,
+                                name: item.name,
+                                url: item.url,
+                                source: item.source,
+                                packageName: item.packageName,
+                                installCommand: item.installCommand,
+                                mcpConfig: item.mcpConfig,
+                                envHints: item.envHints,
+                                compatibility: item.compatibility,
+                                compatNote: item.compatNote,
+                              })
+                            }
+                            className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/45 text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)] text-[11.5px] font-semibold whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                            INSTALL BY AI
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -902,7 +937,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             })}
           </div>
         )}
-        {(nextCursor || nextRegistryCursor) && !loading && (
+        {(nextCursor || nextRegistryCursor || nextGithubPage) && !loading && (
           <div className="flex justify-center pt-1">
             <button
               type="button"
@@ -912,7 +947,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                   "mcp",
                   query,
                   mcpFilter,
-                  nextCursor ? { cursor: nextCursor } : { registryCursor: nextRegistryCursor },
+                  nextCursor
+                    ? { cursor: nextCursor }
+                    : nextRegistryCursor
+                      ? { registryCursor: nextRegistryCursor }
+                      : { githubPage: nextGithubPage },
                 )
               }
               className="fc-tap-target fc-focus-ring px-4 py-2 rounded-[var(--fc-radius-pill)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[12px] font-semibold text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-60"

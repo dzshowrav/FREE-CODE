@@ -2390,6 +2390,7 @@ export class OpencodeApiClient {
       cursor?: string;
       filter?: string;
       registryCursor?: string;
+      githubPage?: number;
       refresh?: boolean;
     } = {},
   ) {
@@ -2400,6 +2401,7 @@ export class OpencodeApiClient {
     if (params.cursor) qs.set("cursor", params.cursor);
     if (params.filter && params.filter !== "all") qs.set("filter", params.filter);
     if (params.registryCursor) qs.set("registryCursor", params.registryCursor);
+    if (params.githubPage && params.githubPage > 1) qs.set("githubPage", String(params.githubPage));
     if (params.refresh) qs.set("refresh", "1");
     const res = await this.request<{
       data: {
@@ -2441,11 +2443,13 @@ export class OpencodeApiClient {
         githubLiveConnected?: boolean;
         awesomeLiveConnected?: boolean;
         npmLiveConnected?: boolean;
+        awesomeFeedCount?: number;
         totalMcpRegistry?: number;
         totalItems?: number;
         sourceCounts?: { registry: number; github: number; awesome: number; npm: number; seed: number };
         nextCursor?: string;
         nextRegistryCursor?: string;
+        nextGithubPage?: number;
       };
     }>(`/api/experimental/marketplace/catalog?${qs.toString()}`, {}, true);
     return res.data;
@@ -2694,6 +2698,203 @@ export class OpencodeApiClient {
       };
     }>(`/api/experimental/plugins-library/catalog?${qs.toString()}`, {}, true);
     return res.data;
+  }
+
+  async getLibraryIndexStatus() {
+    const res = await this.request<{
+      data: {
+        ecosystems: Record<
+          "mcp" | "skills" | "plugins" | "agents" | "tools",
+          {
+            ecosystem: "mcp" | "skills" | "plugins" | "agents" | "tools";
+            count: number;
+            lastFullSyncAt: number;
+            lastIncrementalSyncAt: number;
+            lastSyncAt: number;
+            lastPushedCursor?: string;
+            syncing: boolean;
+            sourceCounts: Record<string, number>;
+            lastError?: string;
+          }
+        >;
+        totalCount: number;
+        anySyncing: boolean;
+        lastSyncAt: number;
+      };
+    }>("/api/experimental/library/index-status", {}, true);
+    return res.data;
+  }
+
+  async triggerLibrarySync(ecosystem: "all" | "mcp" | "skills" | "plugins" | "agents" | "tools" = "all") {
+    const res = await this.request<{
+      ok: boolean;
+      data: {
+        ecosystems: Record<
+          "mcp" | "skills" | "plugins" | "agents" | "tools",
+          {
+            ecosystem: "mcp" | "skills" | "plugins" | "agents" | "tools";
+            count: number;
+            lastFullSyncAt: number;
+            lastIncrementalSyncAt: number;
+            lastSyncAt: number;
+            lastPushedCursor?: string;
+            syncing: boolean;
+            sourceCounts: Record<string, number>;
+            lastError?: string;
+          }
+        >;
+        totalCount: number;
+        anySyncing: boolean;
+        lastSyncAt: number;
+      };
+    }>(
+      "/api/experimental/library/sync",
+      { method: "POST", body: JSON.stringify({ ecosystem, force: true }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async getAgentsCatalog(
+    params: { q?: string; filter?: string; limit?: number; cursor?: string; refresh?: boolean } = {},
+  ) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.filter && params.filter !== "all") qs.set("filter", params.filter);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    if (params.refresh) qs.set("refresh", "1");
+    const res = await this.request<{
+      data: {
+        items: Array<{
+          id: string;
+          name: string;
+          description: string;
+          source: string;
+          sources: string[];
+          url: string;
+          repoSlug: string;
+          filePath?: string;
+          format: "agents-md" | "subagent" | "persona";
+          category?: string;
+          stars?: number;
+          verified?: boolean;
+          estTokens?: number;
+          modelHint?: string;
+          toolsHint?: string[];
+          updatedAt?: string;
+        }>;
+        directories: Array<{ id: string; name: string; url: string; notes: string; official?: boolean }>;
+        awesomeLive: boolean;
+        githubLive: boolean;
+        officialLive: boolean;
+        installedSlugs: string[];
+        totalItems: number;
+        sourceCounts: { official: number; awesome: number; github: number };
+        nextCursor?: string;
+      };
+    }>(`/api/experimental/agents-library/catalog?${qs.toString()}`, {}, true);
+    return res.data;
+  }
+
+  async inspectAgentItem(url: string, filePath?: string) {
+    const res = await this.request<{
+      data: {
+        url: string;
+        repoSlug?: string;
+        filePath?: string;
+        branch?: string;
+        fileType: "AGENTS.md" | "agent.md" | "README.md" | "preset" | "none";
+        role?: string;
+        modelHint?: string;
+        toolsHint: string[];
+        estTokens: number;
+        preview: string;
+        warning: string;
+      };
+    }>(
+      "/api/experimental/agents-library/inspect",
+      { method: "POST", body: JSON.stringify({ url, ...(filePath ? { filePath } : {}) }) },
+      true,
+    );
+    return res.data;
+  }
+
+  async installAgentItem(payload: {
+    id?: string;
+    name?: string;
+    url?: string;
+    repoSlug?: string;
+    filePath?: string;
+    branch?: string;
+  }) {
+    return this.request<{
+      ok: boolean;
+      id?: string;
+      path?: string;
+      estTokens?: number;
+      error?: string;
+    }>(
+      "/api/experimental/agents-library/install",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async uninstallAgentItem(id: string) {
+    return this.request<{ ok: boolean; removed?: string; error?: string }>(
+      "/api/experimental/agents-library/uninstall",
+      { method: "POST", body: JSON.stringify({ id }) },
+      true,
+    );
+  }
+
+  async getToolsLibraryCatalog(
+    params: { q?: string; filter?: string; refresh?: boolean } = {},
+  ) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.filter && params.filter !== "all") qs.set("filter", params.filter);
+    if (params.refresh) qs.set("refresh", "1");
+    const res = await this.request<{
+      data: {
+        items: Array<{
+          id: string;
+          name: string;
+          description: string;
+          kind: "cli" | "builtin" | "deferred";
+          source: string;
+          sources: string[];
+          url?: string;
+          binary?: string;
+          pkgName?: string;
+          replaces?: string;
+          category?: string;
+          installed: boolean;
+          installable: boolean;
+          estTokens?: number;
+        }>;
+        awesomeLive: boolean;
+        totalItems: number;
+        sourceCounts: { cli: number; builtin: number; deferred: number; installed: number };
+      };
+    }>(`/api/experimental/tools-library/catalog?${qs.toString()}`, {}, true);
+    return res.data;
+  }
+
+  async installAllowlistedTool(pkg: string) {
+    return this.request<{
+      ok: boolean;
+      pkg?: string;
+      binary?: string;
+      installed?: boolean;
+      output?: string;
+      error?: string;
+    }>(
+      "/api/experimental/tools-library/install",
+      { method: "POST", body: JSON.stringify({ pkg }) },
+      true,
+    );
   }
 
   async inspectPluginItem(url: string, packageName?: string) {

@@ -26,6 +26,12 @@ import {
   readCatalogCache,
   writeCatalogCache,
 } from "./freecode-catalog-shared"
+import {
+  registerLibrarySyncRunner,
+  scheduleBackgroundSync,
+  searchLocalIndex,
+  upsertIndexItems,
+} from "./freecode-library-index"
 
 export type SkillFormat = "single" | "pack"
 export type SkillFilter = "all" | "official" | "single" | "pack" | "workflow" | "installed"
@@ -411,6 +417,7 @@ export const SKILL_DIRECTORIES: SkillDirectorySource[] = [
   { id: "dir-skills-vercel", name: "vercel-labs/agent-skills", url: "https://github.com/vercel-labs/agent-skills", notes: "React, Next.js & web design skills", official: true },
   { id: "dir-skills-superpowers", name: "obra/superpowers", url: "https://github.com/obra/superpowers", notes: "TDD, planning & debugging workflows", official: true },
   { id: "dir-skills-voltagent", name: "VoltAgent/awesome-agent-skills", url: "https://github.com/VoltAgent/awesome-agent-skills", notes: "Community awesome skills index" },
+  { id: "dir-skills-composio", name: "ComposioHQ/awesome-claude-skills", url: "https://github.com/ComposioHQ/awesome-claude-skills", notes: "Curated Claude & Agent skills index" },
   { id: "dir-skills-sh", name: "skills.sh", url: "https://skills.sh", notes: "Install-ranked agent skills directory" },
   { id: "dir-skillsmp", name: "SkillsMP", url: "https://skillsmp.com", notes: "Independent skill search index" },
 ]
@@ -733,7 +740,31 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
   }
 }
 
-export function parseAwesomeSkillsMarkdown(markdown: string): SkillCatalogEntry[] {
+export const AWESOME_SKILL_FEEDS = [
+  {
+    id: "voltagent",
+    label: "VoltAgent/awesome-agent-skills",
+    sourceTag: "awesome-skills",
+    url: "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/HEAD/README.md",
+  },
+  {
+    id: "composio",
+    label: "ComposioHQ/awesome-claude-skills",
+    sourceTag: "awesome-claude-skills",
+    url: "https://raw.githubusercontent.com/ComposioHQ/awesome-claude-skills/HEAD/README.md",
+  },
+] as const
+
+export const GITHUB_SKILL_TOPICS = [
+  "topic:agent-skills",
+  "topic:claude-skills",
+] as const
+
+export function parseAwesomeSkillsMarkdown(
+  markdown: string,
+  sourceLabel = "VoltAgent/awesome-agent-skills",
+  sourceTag = "awesome-skills",
+): SkillCatalogEntry[] {
   const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n")
   const items: SkillCatalogEntry[] = []
   const seen = new Set<string>()
@@ -780,8 +811,8 @@ export function parseAwesomeSkillsMarkdown(markdown: string): SkillCatalogEntry[
       id: safeId,
       name: rawName,
       description: desc.slice(0, 280),
-      source: "VoltAgent/awesome-agent-skills",
-      sources: ["awesome-skills"],
+      source: sourceLabel,
+      sources: [sourceTag],
       url,
       repoSlug: parsed.repoSlug,
       ...(parsed.skillPath ? { skillPath: parsed.skillPath } : {}),
@@ -909,83 +940,126 @@ async function fetchOfficialSkillDir(
 
 async function fetchAwesomeSkillsIndex(
   forceRefresh = false,
-): Promise<{ items: SkillCatalogEntry[]; live: boolean }> {
-  const cacheKey = "awesome_voltagent_skills"
-  if (!forceRefresh) {
-    const cached = readCatalogCache<SkillCatalogEntry[]>(CACHE_NS, cacheKey, AWESOME_CACHE_TTL_MS)
-    if (cached) return { items: cached, live: true }
-  }
-  const branches = ["main", "master"]
-  for (const branch of branches) {
-    try {
-      const url = `https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/${branch}/README.md`
-      const res = await fetchWithTimeout(url, { headers: { "User-Agent": "FREE-CODE-Android-App" } }, 7000)
-      if (!res.ok) continue
-      const md = await res.text()
-      const items = parseAwesomeSkillsMarkdown(md)
-      if (items.length > 0) {
-        writeCatalogCache(CACHE_NS, cacheKey, items)
-        return { items, live: true }
+): Promise<{ items: SkillCatalogEntry[]; live: boolean; feedCount: number }> {
+  const results = await Promise.all(
+    AWESOME_SKILL_FEEDS.map(async (feed) => {
+      const cacheKey = `awesome_skills_${feed.id}`
+      if (!forceRefresh) {
+        const cached = readCatalogCache<SkillCatalogEntry[]>(CACHE_NS, cacheKey, AWESOME_CACHE_TTL_MS)
+        if (cached && cached.length > 0) return { items: cached, live: true }
       }
-    } catch {
-      // Try next branch
-    }
+      const urls = [
+        feed.url,
+        feed.url.replace("/HEAD/", "/main/"),
+        feed.url.replace("/HEAD/", "/master/"),
+      ]
+      for (const url of urls) {
+        try {
+          const res = await fetchWithTimeout(url, { headers: { "User-Agent": "FREE-CODE-Android-App" } }, 7500)
+          if (!res.ok) continue
+          const md = await res.text()
+          const items = parseAwesomeSkillsMarkdown(md, feed.label, feed.sourceTag)
+          if (items.length > 0) {
+            writeCatalogCache(CACHE_NS, cacheKey, items)
+            return { items, live: true }
+          }
+        } catch {
+          // Try next branch
+        }
+      }
+      return { items: [], live: false }
+    }),
+  )
+  const combined: SkillCatalogEntry[] = []
+  let feedCount = 0
+  for (const r of results) {
+    if (r.live) feedCount++
+    combined.push(...r.items)
   }
-  return { items: [], live: false }
+  return { items: dedupeAndMergeSkillEntries(combined), live: feedCount > 0, feedCount }
 }
 
 async function fetchGithubSkillsSearch(
   query: string,
   forceRefresh = false,
-): Promise<{ items: SkillCatalogEntry[]; live: boolean }> {
+  page = 1,
+  sincePushed?: string,
+): Promise<{ items: SkillCatalogEntry[]; live: boolean; nextGithubPage?: number }> {
   const qNorm = query.trim().toLowerCase()
-  const cacheKey = `gh_search_${qNorm || "default"}`
+  const safePage = Math.min(10, Math.max(1, Math.floor(page || 1)))
+  const perPage = 100
+  const pushedFilter = sincePushed && /^\d{4}-\d{2}-\d{2}$/.test(sincePushed) ? ` pushed:>${sincePushed}` : ""
+  const cacheKey = `gh_search_${qNorm || "multitopic"}_p${safePage}${pushedFilter ? `_${sincePushed}` : ""}`
   if (!forceRefresh) {
     const cached = readCatalogCache<SkillCatalogEntry[]>(CACHE_NS, cacheKey, CATALOG_CACHE_TTL_MS)
-    if (cached) return { items: cached, live: true }
+    if (cached) {
+      return {
+        items: cached,
+        live: true,
+        nextGithubPage: cached.length >= perPage && safePage < 10 ? safePage + 1 : undefined,
+      }
+    }
   }
-  const searchQuery = qNorm ? `${query.trim()} agent skill in:name,description,topics` : "topic:agent-skills"
-  try {
-    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=30`
-    const res = await fetchWithTimeout(url, { headers: buildGithubHeaders() }, 6000)
-    if (!res.ok) return { items: [], live: false }
-    const data = (await res.json()) as {
-      items?: Array<{
-        full_name?: string
-        name?: string
-        description?: string
-        html_url?: string
-        stargazers_count?: number
-        updated_at?: string
-        topics?: string[]
-      }>
-    }
-    const items: SkillCatalogEntry[] = []
-    for (const repo of data.items || []) {
-      const slug = repo.full_name?.trim() || ""
-      if (!slug || !isSafeGithubSlug(slug)) continue
-      const desc = (repo.description || "").trim() || `Agent skill repository ${slug}`
-      const isWorkflow = /\b(workflow|tdd|plan|debug|review)\b/i.test(`${repo.name} ${desc} ${(repo.topics || []).join(" ")}`)
-      items.push({
-        id: `skill-gh-${sanitizeSkillSlug(slug)}`,
-        name: repo.name || slug,
-        description: desc.slice(0, 280),
-        source: slug,
-        sources: ["GitHub"],
-        url: repo.html_url || `https://github.com/${slug}`,
-        repoSlug: slug,
-        format: "pack",
-        ...(isWorkflow ? { category: "Workflow" } : {}),
-        stars: typeof repo.stargazers_count === "number" ? repo.stargazers_count : undefined,
-        androidReady: true,
-        updatedAt: repo.updated_at,
-        installCommand: `npx skills add ${slug}`,
-      })
-    }
-    writeCatalogCache(CACHE_NS, cacheKey, items)
-    return { items, live: true }
-  } catch {
-    return { items: [], live: false }
+  const queries = qNorm
+    ? [`${query.trim()} agent skill in:name,description,topics${pushedFilter}`]
+    : GITHUB_SKILL_TOPICS.map((t) => `${t}${pushedFilter}`)
+  let anyOk = false
+  let anyFullPage = false
+  const collected: SkillCatalogEntry[] = []
+
+  await Promise.all(
+    queries.map(async (searchQuery) => {
+      try {
+        const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=${perPage}&page=${safePage}`
+        const res = await fetchWithTimeout(url, { headers: buildGithubHeaders() }, 7000)
+        if (!res.ok) return
+        anyOk = true
+        const data = (await res.json()) as {
+          items?: Array<{
+            full_name?: string
+            name?: string
+            description?: string
+            html_url?: string
+            stargazers_count?: number
+            updated_at?: string
+            topics?: string[]
+          }>
+        }
+        const rows = data.items || []
+        if (rows.length >= perPage) anyFullPage = true
+        for (const repo of rows) {
+          const slug = repo.full_name?.trim() || ""
+          if (!slug || !isSafeGithubSlug(slug)) continue
+          const desc = (repo.description || "").trim() || `Agent skill repository ${slug}`
+          const isWorkflow = /\b(workflow|tdd|plan|debug|review)\b/i.test(`${repo.name} ${desc} ${(repo.topics || []).join(" ")}`)
+          collected.push({
+            id: `skill-gh-${sanitizeSkillSlug(slug)}`,
+            name: repo.name || slug,
+            description: desc.slice(0, 280),
+            source: slug,
+            sources: ["GitHub"],
+            url: repo.html_url || `https://github.com/${slug}`,
+            repoSlug: slug,
+            format: "pack",
+            ...(isWorkflow ? { category: "Workflow" } : {}),
+            stars: typeof repo.stargazers_count === "number" ? repo.stargazers_count : undefined,
+            androidReady: true,
+            updatedAt: repo.updated_at,
+            installCommand: `npx skills add ${slug}`,
+          })
+        }
+      } catch {
+        // Ignore single topic failure when other topics succeed
+      }
+    }),
+  )
+  if (!anyOk) return { items: [], live: false }
+  const merged = dedupeAndMergeSkillEntries(collected)
+  writeCatalogCache(CACHE_NS, cacheKey, merged)
+  return {
+    items: merged,
+    live: true,
+    nextGithubPage: anyFullPage && safePage < 10 ? safePage + 1 : undefined,
   }
 }
 
@@ -1047,11 +1121,50 @@ async function fetchNpmSkillsSearch(
   }
 }
 
+function skillIndexKey(item: Record<string, unknown>): string {
+  const url = typeof item.url === "string" ? item.url : ""
+  const repoSlug = typeof item.repoSlug === "string" ? item.repoSlug : ""
+  const skillPath = typeof item.skillPath === "string" ? item.skillPath.trim().toLowerCase() : ""
+  const repo = normalizeGithubRepoKey(url) || repoSlug.toLowerCase()
+  return skillPath ? `${repo}::${skillPath}` : repo || String(item.id || "").toLowerCase()
+}
+
+let skillsIndexerRegistered = false
+export function initSkillsLibraryIndexer(): void {
+  if (skillsIndexerRegistered) return
+  skillsIndexerRegistered = true
+  registerLibrarySyncRunner("skills", async ({ mode, lastPushedCursor }) => {
+    const [officialResults, awesomeRes, ghRes, npmRes] = await Promise.all([
+      Promise.all(OFFICIAL_REPOS.map((r) => fetchOfficialSkillDir(r.repoSlug, r.subPath, r.category, mode === "full"))),
+      fetchAwesomeSkillsIndex(mode === "full"),
+      fetchGithubSkillsSearch("", mode === "full", 1, mode === "incremental" ? lastPushedCursor : undefined),
+      fetchNpmSkillsSearch("", mode === "full"),
+    ])
+    const officialItems = officialResults.flatMap((r) => r.items)
+    const merged = dedupeAndMergeSkillEntries([
+      ...OFFICIAL_SKILL_SEEDS,
+      ...officialItems,
+      ...awesomeRes.items,
+      ...ghRes.items,
+      ...npmRes.items,
+    ])
+    if (merged.length === 0) {
+      return { error: "All Skills upstream sources unavailable or rate-limited.", rateLimited: true }
+    }
+    return {
+      items: merged as unknown as Array<Record<string, unknown>>,
+      lastPushedCursor: new Date().toISOString().slice(0, 10),
+      getKey: skillIndexKey,
+    }
+  })
+}
+
 export async function querySkillsCatalog(opts: {
   q?: string
   filter?: string
   limit?: number
   cursor?: string
+  githubPage?: number
   forceRefresh?: boolean
 } = {}): Promise<SkillCatalogResponse> {
   const q = String(opts.q || "").trim()
@@ -1066,11 +1179,16 @@ export async function querySkillsCatalog(opts: {
       : "all"
   const limit = Math.min(Math.max(Number(opts.limit) || 30, 1), 100)
   const offset = Math.max(Number(opts.cursor) || 0, 0)
+  const githubPage = Math.max(1, Math.min(10, Math.floor(opts.githubPage || 1)))
   const forceRefresh = Boolean(opts.forceRefresh)
+
+  initSkillsLibraryIndexer()
+  const localIndexed = searchLocalIndex<SkillCatalogEntry & Record<string, unknown>>("skills", q).items
+  scheduleBackgroundSync("skills")
 
   const [officialResults, ghRes, awesomeRes, npmRes] = await Promise.all([
     Promise.all(OFFICIAL_REPOS.map((r) => fetchOfficialSkillDir(r.repoSlug, r.subPath, r.category, forceRefresh))),
-    fetchGithubSkillsSearch(q, forceRefresh),
+    fetchGithubSkillsSearch(q, forceRefresh, githubPage),
     fetchAwesomeSkillsIndex(forceRefresh),
     fetchNpmSkillsSearch(q, forceRefresh),
   ])
@@ -1078,12 +1196,28 @@ export async function querySkillsCatalog(opts: {
   const officialItems = officialResults.flatMap((r) => r.items)
   const officialLive = officialResults.some((r) => r.live)
 
-  const rawCombined: SkillCatalogEntry[] = [
+  const liveCombined = dedupeAndMergeSkillEntries([
     ...OFFICIAL_SKILL_SEEDS,
     ...officialItems,
     ...awesomeRes.items,
     ...ghRes.items,
     ...npmRes.items,
+  ])
+  if (liveCombined.length > 0) {
+    try {
+      upsertIndexItems(
+        "skills",
+        liveCombined as unknown as Array<Record<string, unknown>>,
+        { mode: "incremental", getKey: skillIndexKey, emit: false },
+      )
+    } catch {
+      // Never break live catalog response if disk cache fails
+    }
+  }
+
+  const rawCombined: SkillCatalogEntry[] = [
+    ...liveCombined,
+    ...localIndexed,
   ]
 
   const merged = dedupeAndMergeSkillEntries(rawCombined)

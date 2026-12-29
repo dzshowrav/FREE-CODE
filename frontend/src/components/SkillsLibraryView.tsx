@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import type { SkillInfo } from "../types/opencode";
+import type { InstallByAiEntry } from "../utils/installByAiPrompt";
 import { Modal } from "./ui/Modal";
 
 interface SkillCatalogItem {
@@ -84,11 +85,16 @@ const SKILL_FILTER_CHIPS: Array<{ id: SkillFilterMode; label: string }> = [
   { id: "installed", label: "Installed" },
 ];
 
+export type SkillsLibraryMode = "full" | "installed-only" | "discover-only";
+
 interface SkillsLibraryViewProps {
+  mode?: SkillsLibraryMode;
   skills: SkillInfo[];
   onRunSkill: (skill: SkillInfo) => Promise<void>;
   onCloseHub: () => void;
   onRefreshHub: () => Promise<void> | void;
+  onBrowseLibrary?: () => void;
+  onInstallByAi?: (entry: InstallByAiEntry) => void;
   onToast: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
@@ -107,12 +113,17 @@ function formatStars(count: number): string {
 }
 
 export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
+  mode = "full",
   skills,
   onRunSkill,
   onCloseHub,
   onRefreshHub,
+  onBrowseLibrary,
+  onInstallByAi,
   onToast,
 }) => {
+  const showInstalled = mode !== "discover-only";
+  const showDiscover = mode !== "installed-only";
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -188,17 +199,19 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
   );
 
   useEffect(() => {
+    if (!showDiscover) return;
     void loadCatalog();
-  }, [loadCatalog]);
+  }, [loadCatalog, showDiscover]);
 
   // Dynamic zero-reload sync on freecode.skills.updated SSE (App.tsx already refreshes capabilities)
   useEffect(() => {
+    if (!showDiscover) return;
     const handler = () => {
       void loadCatalog();
     };
     window.addEventListener("freecode:skills-updated", handler);
     return () => window.removeEventListener("freecode:skills-updated", handler);
-  }, [loadCatalog]);
+  }, [loadCatalog, showDiscover]);
 
   const installedLookup = useMemo(() => {
     const set = new Set<string>();
@@ -287,7 +300,9 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
       setReviewItem(null);
       setInspectData(null);
       await onRefreshHub();
-      await loadCatalog();
+      if (showDiscover) {
+        await loadCatalog();
+      }
     } catch (err) {
       onToast((err as Error)?.message || "Skill install failed", "danger");
     } finally {
@@ -308,7 +323,9 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
       setConfirmRemoveId(null);
       onToast(`Removed skill "${res.removed || cleanId}"`, "info");
       await onRefreshHub();
-      await loadCatalog();
+      if (showDiscover) {
+        await loadCatalog();
+      }
     } catch (err) {
       onToast((err as Error)?.message || "Could not remove skill", "danger");
     } finally {
@@ -319,7 +336,8 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
   return (
     <div className="space-y-5">
       {/* 1. Installed Skills Section */}
-      <section className="space-y-2">
+      {showInstalled && (
+        <section className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
             Installed Skills ({skills.length})
@@ -332,8 +350,22 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
         </div>
 
         {skills.length === 0 ? (
-          <div className="rounded-[var(--fc-radius-md)] border border-dashed border-[var(--fc-border)] px-4 py-5 text-center text-[12.5px] text-[var(--fc-text-muted)]">
-            No skills installed yet. Browse Discover Skills below to install a SKILL.md directly.
+          <div className="rounded-[var(--fc-radius-md)] border border-dashed border-[var(--fc-border)] px-4 py-5 text-center text-[12.5px] text-[var(--fc-text-muted)] space-y-2.5">
+            <div>
+              {showDiscover
+                ? "No skills installed yet. Browse Discover Skills below to install a SKILL.md directly."
+                : "No skills installed yet. Open Library → Skills to discover & install SKILL.md packs directly."}
+            </div>
+            {!showDiscover && onBrowseLibrary && (
+              <button
+                type="button"
+                onClick={onBrowseLibrary}
+                className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Browse Skills Library
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -417,9 +449,11 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* 2. Discover Skills Section */}
-      <section className="space-y-3 border-t border-[var(--fc-border-subtle)] pt-4">
+      {showDiscover && (
+      <section className={`space-y-3 ${showInstalled ? "border-t border-[var(--fc-border-subtle)] pt-4" : ""}`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
             <Sparkles className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
@@ -596,14 +630,40 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
                         )}
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenReview(item)}
-                        className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Review &amp; Install
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenReview(item)}
+                          className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Review &amp; Install
+                        </button>
+                        {onInstallByAi && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onInstallByAi({
+                                kind: "skill",
+                                id: item.id,
+                                name: item.name,
+                                url: item.url,
+                                source: item.source,
+                                repoSlug: item.repoSlug,
+                                skillPath: item.skillPath,
+                                format: item.format,
+                                requiredBins: item.requiredBins,
+                                envHints: item.envHints,
+                                installCommand: item.installCommand,
+                              })
+                            }
+                            className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/45 text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)] text-[11.5px] font-semibold whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            INSTALL BY AI
+                          </button>
+                        )}
+                      </>
                     )}
 
                     <a
@@ -633,9 +693,10 @@ export const SkillsLibraryView: React.FC<SkillsLibraryViewProps> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* 3. Skills-Only Directories */}
-      {directories.length > 0 && (
+      {showDiscover && directories.length > 0 && (
         <section className="space-y-2 border-t border-[var(--fc-border-subtle)] pt-4">
           <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
             <BookOpen className="w-3.5 h-3.5" />

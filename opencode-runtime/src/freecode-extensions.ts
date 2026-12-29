@@ -6,16 +6,31 @@ import net from "node:net"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import {
+  initMcpLibraryIndexer,
   inspectMarketplaceItem,
   queryMarketplaceCatalog,
 } from "./freecode-marketplace"
 import {
+  initToolsLibraryIndexer,
+  installAllowlistedTermuxTool,
+  queryToolsLibraryCatalog,
+} from "./freecode-tools-catalog"
+import {
+  initAgentsLibraryIndexer,
+  inspectAgentUpstream,
+  installAgentDirect,
+  queryAgentsCatalog,
+  uninstallAgent,
+} from "./freecode-agents-catalog"
+import {
+  initSkillsLibraryIndexer,
   inspectSkillUpstream,
   installSkillDirect,
   querySkillsCatalog,
   uninstallSkill,
 } from "./freecode-skills-catalog"
 import {
+  initPluginsLibraryIndexer,
   inspectPluginUpstream,
   installPluginEntry,
   listInstalledPluginSpecs,
@@ -42,6 +57,12 @@ import {
   searchDeferredTools,
   writeToolIndex,
 } from "./freecode-tool-search"
+import {
+  getLibraryIndexStatus,
+  isLibraryEcosystem,
+  runLibrarySync,
+  setLibraryIndexEventEmitter,
+} from "./freecode-library-index"
 import {
   appendMemoryFile,
   deleteMemoryFile,
@@ -203,6 +224,7 @@ import {
   updateIssue,
 } from "./freecode-github"
 import { registerGithubMcpTools } from "./freecode-github-mcp"
+import { registerLibraryMcpTools } from "./freecode-library-mcp"
 
 export interface ExtensionServerOptions {
   hostname: string
@@ -238,6 +260,14 @@ const PLUGINS_LIB_INSPECT_RE = /^\/api\/experimental\/plugins-library\/inspect\/
 const PLUGINS_LIB_INSTALL_RE = /^\/api\/experimental\/plugins-library\/install\/?$/
 const PLUGINS_LIB_UNINSTALL_RE = /^\/api\/experimental\/plugins-library\/uninstall\/?$/
 const PLUGINS_LIB_UPDATE_RE = /^\/api\/experimental\/plugins-library\/update\/?$/
+const LIBRARY_INDEX_STATUS_RE = /^\/api\/experimental\/library\/index-status\/?$/
+const LIBRARY_INDEX_SYNC_RE = /^\/api\/experimental\/library\/sync\/?$/
+const AGENTS_LIB_CATALOG_RE = /^\/api\/experimental\/agents-library\/catalog\/?$/
+const AGENTS_LIB_INSPECT_RE = /^\/api\/experimental\/agents-library\/inspect\/?$/
+const AGENTS_LIB_INSTALL_RE = /^\/api\/experimental\/agents-library\/install\/?$/
+const AGENTS_LIB_UNINSTALL_RE = /^\/api\/experimental\/agents-library\/uninstall\/?$/
+const TOOLS_LIB_CATALOG_RE = /^\/api\/experimental\/tools-library\/catalog\/?$/
+const TOOLS_LIB_INSTALL_RE = /^\/api\/experimental\/tools-library\/install\/?$/
 const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
 const PERMISSION_MODE_RE = /^\/api\/experimental\/permission-mode\/?$/
 const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
@@ -297,19 +327,24 @@ registerZeroTokenMemoryMcpTools()
 registerPresentFilesMcpTools({ openDb: openSqlite })
 registerPromptsMcpTools({ openDb: openSqlite })
 registerExtrasMcpTools({ openDb: openSqlite })
-registerGithubMcpTools({
-  getPermissionMode: () => {
-    try {
-      const { data } = readGlobalConfig()
-      const fc =
-        typeof data.freecode === "object" && data.freecode !== null
-          ? (data.freecode as Record<string, unknown>)
-          : {}
-      return fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
-    } catch {
-      return "ask"
-    }
-  },
+const getGlobalPermissionMode = (): "full" | "ask" | "readonly" => {
+  try {
+    const { data } = readGlobalConfig()
+    const fc =
+      typeof data.freecode === "object" && data.freecode !== null
+        ? (data.freecode as Record<string, unknown>)
+        : {}
+    return fc.permissionMode === "full" || fc.permissionMode === "readonly" ? fc.permissionMode : "ask"
+  } catch {
+    return "ask"
+  }
+}
+registerGithubMcpTools({ getPermissionMode: getGlobalPermissionMode })
+registerLibraryMcpTools({
+  getPermissionMode: getGlobalPermissionMode,
+  readConfig: readGlobalConfig,
+  writeConfig: writeGlobalConfig,
+  openDb: openSqlite,
 })
 
 const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
@@ -1085,6 +1120,12 @@ export function findFreePort(hostname: string): Promise<number> {
 }
 
 export function startExtensionGateway(opts: ExtensionServerOptions): http.Server {
+  setLibraryIndexEventEmitter(emitCustomSseEvent)
+  initMcpLibraryIndexer()
+  initSkillsLibraryIndexer()
+  initPluginsLibraryIndexer()
+  initAgentsLibraryIndexer()
+  initToolsLibraryIndexer()
   const server = http.createServer(async (req, res) => {
     const rawUrl = req.url || "/"
     const urlPath = rawUrl.split("?", 1)[0]
@@ -3174,6 +3215,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const cursor = parsedUrl.searchParams.get("cursor") || undefined
         const filter = parsedUrl.searchParams.get("filter") || "all"
         const registryCursor = parsedUrl.searchParams.get("registryCursor") || undefined
+        const githubPageRaw = Number.parseInt(parsedUrl.searchParams.get("githubPage") || "1", 10)
+        const githubPage = Number.isFinite(githubPageRaw) && githubPageRaw > 0 ? githubPageRaw : 1
         const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
         const catalog = await queryMarketplaceCatalog({
           kind,
@@ -3182,6 +3225,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           cursor,
           filter,
           registryCursor,
+          githubPage,
           forceRefresh,
         })
         return sendJson(res, 200, { data: catalog })
@@ -3344,8 +3388,10 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const filter = parsedUrl.searchParams.get("filter") || "all"
         const limit = Number(parsedUrl.searchParams.get("limit") || "30")
         const cursor = parsedUrl.searchParams.get("cursor") || undefined
+        const ghPageRaw = Number.parseInt(parsedUrl.searchParams.get("githubPage") || "1", 10)
+        const githubPage = Number.isFinite(ghPageRaw) && ghPageRaw > 0 ? ghPageRaw : 1
         const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
-        const catalog = await querySkillsCatalog({ q, filter, limit, cursor, forceRefresh })
+        const catalog = await querySkillsCatalog({ q, filter, limit, cursor, githubPage, forceRefresh })
         return sendJson(res, 200, { data: catalog })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Skills catalog fetch failed" })
@@ -3430,6 +3476,8 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const filter = parsedUrl.searchParams.get("filter") || "all"
         const limit = Number(parsedUrl.searchParams.get("limit") || "30")
         const cursor = parsedUrl.searchParams.get("cursor") || undefined
+        const ghPageRaw = Number.parseInt(parsedUrl.searchParams.get("githubPage") || "1", 10)
+        const githubPage = Number.isFinite(ghPageRaw) && ghPageRaw > 0 ? ghPageRaw : 1
         const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
         const { data } = readGlobalConfig()
         const installedSpecs = listInstalledPluginSpecs(data)
@@ -3438,6 +3486,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           filter,
           limit,
           cursor,
+          githubPage,
           forceRefresh,
           installedSpecs,
         })
@@ -3543,6 +3592,139 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 200, { ok: true, updated: targets, restartRequired: true })
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Plugin update failed" })
+      }
+    }
+
+    // 15c. Unified Library Auto-Indexer status & manual sync (next23.md Phase 2)
+    if (method === "GET" && LIBRARY_INDEX_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      return sendJson(res, 200, { data: getLibraryIndexStatus() })
+    }
+
+    if (method === "POST" && LIBRARY_INDEX_SYNC_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const rawEco = typeof body.ecosystem === "string" ? body.ecosystem.trim().toLowerCase() : "all"
+        if (rawEco !== "all" && !isLibraryEcosystem(rawEco)) {
+          return sendJson(res, 400, { error: `Invalid library ecosystem: ${rawEco}` })
+        }
+        const status = await runLibrarySync(rawEco === "all" ? "all" : rawEco, {
+          force: body.force !== false,
+          mode: body.mode === "full" ? "full" : undefined,
+        })
+        return sendJson(res, 200, { ok: true, data: status })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Library sync failed" })
+      }
+    }
+
+    // 15d. Dedicated Agents Library routes (next23.md Phase 5)
+    if (method === "GET" && AGENTS_LIB_CATALOG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const q = parsedUrl.searchParams.get("q") || ""
+        const filter = parsedUrl.searchParams.get("filter") || "all"
+        const limit = Number(parsedUrl.searchParams.get("limit") || "30")
+        const cursor = parsedUrl.searchParams.get("cursor") || undefined
+        const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
+        const catalog = await queryAgentsCatalog({ q, filter, limit, cursor, forceRefresh })
+        return sendJson(res, 200, { data: catalog })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Agents catalog fetch failed" })
+      }
+    }
+
+    if (method === "POST" && AGENTS_LIB_INSPECT_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const targetUrl = typeof body.url === "string" ? body.url.trim() : ""
+        const filePath = typeof body.filePath === "string" ? body.filePath.trim() : undefined
+        if (!targetUrl) return sendJson(res, 400, { error: "Agent url or preset id required" })
+        const info = await inspectAgentUpstream(targetUrl, filePath)
+        return sendJson(res, 200, { data: info })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Agent inspect failed" })
+      }
+    }
+
+    if (method === "POST" && AGENTS_LIB_INSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const result = await installAgentDirect({
+          id: typeof body.id === "string" ? body.id : undefined,
+          name: typeof body.name === "string" ? body.name : undefined,
+          url: typeof body.url === "string" ? body.url : undefined,
+          repoSlug: typeof body.repoSlug === "string" ? body.repoSlug : undefined,
+          filePath: typeof body.filePath === "string" ? body.filePath : undefined,
+          branch: typeof body.branch === "string" ? body.branch : undefined,
+        })
+        if (!result.ok) return sendJson(res, result.status || 500, result)
+        await triggerUpstreamReload(opts).catch(() => {})
+        emitCustomSseEvent("freecode.agents.updated", {
+          action: "installed",
+          id: result.id,
+          path: result.path,
+          estTokens: result.estTokens,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Agent install failed" })
+      }
+    }
+
+    if (method === "POST" && AGENTS_LIB_UNINSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const agentId = typeof body.id === "string" ? body.id : ""
+        const result = uninstallAgent(agentId)
+        if (!result.ok) return sendJson(res, result.status || 500, result)
+        await triggerUpstreamReload(opts).catch(() => {})
+        emitCustomSseEvent("freecode.agents.updated", {
+          action: "removed",
+          id: result.removed,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Agent uninstall failed" })
+      }
+    }
+
+    // 15e. Dedicated Tools Library routes (next23.md Phase 6)
+    if (method === "GET" && TOOLS_LIB_CATALOG_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const q = parsedUrl.searchParams.get("q") || ""
+        const filter = parsedUrl.searchParams.get("filter") || "all"
+        const forceRefresh = parsedUrl.searchParams.get("refresh") === "1"
+        const catalog = await queryToolsLibraryCatalog({ q, filter, forceRefresh })
+        return sendJson(res, 200, { data: catalog })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Tools catalog fetch failed" })
+      }
+    }
+
+    if (method === "POST" && TOOLS_LIB_INSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const pkg = typeof body.pkg === "string" ? body.pkg : typeof body.name === "string" ? body.name : ""
+        const result = await installAllowlistedTermuxTool(pkg)
+        if (!result.ok) return sendJson(res, result.status || 500, result)
+        emitCustomSseEvent("freecode.tools.updated", {
+          action: "installed",
+          pkg: result.pkg,
+          binary: result.binary,
+          installed: result.installed,
+        })
+        return sendJson(res, 200, result)
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Tool install failed" })
       }
     }
 

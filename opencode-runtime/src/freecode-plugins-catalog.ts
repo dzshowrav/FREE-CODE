@@ -22,6 +22,12 @@ import {
   readCatalogCache,
   writeCatalogCache,
 } from "./freecode-catalog-shared"
+import {
+  registerLibrarySyncRunner,
+  scheduleBackgroundSync,
+  searchLocalIndex,
+  upsertIndexItems,
+} from "./freecode-library-index"
 
 export type PluginCompatibility = "native" | "reusable-only"
 export type PluginFilter = "all" | "native" | "official" | "reusable" | "installed"
@@ -422,55 +428,95 @@ async function fetchAwesomeOpencodeIndex(
   return { items: [], live: false }
 }
 
+export const GITHUB_PLUGIN_TOPICS = [
+  "topic:opencode-plugin",
+  "topic:opencode-plugins",
+] as const
+
+export const NPM_PLUGIN_QUERIES = [
+  "opencode-plugin",
+  "@opencode-ai/",
+  "opencode-",
+] as const
+
 async function fetchGithubPluginsSearch(
   query: string,
   forceRefresh = false,
-): Promise<{ items: PluginCatalogEntry[]; live: boolean }> {
+  page = 1,
+  sincePushed?: string,
+): Promise<{ items: PluginCatalogEntry[]; live: boolean; nextGithubPage?: number }> {
   const qNorm = query.trim().toLowerCase()
-  const cacheKey = `gh_plugins_${qNorm || "default"}`
+  const safePage = Math.min(10, Math.max(1, Math.floor(page || 1)))
+  const perPage = 100
+  const pushedFilter = sincePushed && /^\d{4}-\d{2}-\d{2}$/.test(sincePushed) ? ` pushed:>${sincePushed}` : ""
+  const cacheKey = `gh_plugins_${qNorm || "multitopic"}_p${safePage}${pushedFilter ? `_${sincePushed}` : ""}`
   if (!forceRefresh) {
     const cached = readCatalogCache<PluginCatalogEntry[]>(CACHE_NS, cacheKey, CATALOG_CACHE_TTL_MS)
-    if (cached) return { items: cached, live: true }
+    if (cached) {
+      return {
+        items: cached,
+        live: true,
+        nextGithubPage: cached.length >= perPage && safePage < 10 ? safePage + 1 : undefined,
+      }
+    }
   }
-  const searchQuery = qNorm ? `${query.trim()} opencode plugin in:name,description,topics` : "topic:opencode-plugin"
-  try {
-    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=30`
-    const res = await fetchWithTimeout(url, { headers: buildGithubHeaders() }, 6000)
-    if (!res.ok) return { items: [], live: false }
-    const data = (await res.json()) as {
-      items?: Array<{
-        full_name?: string
-        name?: string
-        description?: string
-        html_url?: string
-        stargazers_count?: number
-        updated_at?: string
-      }>
-    }
-    const items: PluginCatalogEntry[] = []
-    for (const repo of data.items || []) {
-      const slug = repo.full_name?.trim() || ""
-      if (!slug || !isSafeGithubSlug(slug)) continue
-      const repoKey = slug.toLowerCase()
-      const reusable = REUSABLE_ONLY_REPOS.has(repoKey)
-      items.push({
-        id: `plugin-gh-${sanitizePluginId(slug)}`,
-        name: repo.name || slug,
-        description: (repo.description || `OpenCode plugin repository ${slug}`).trim().slice(0, 280),
-        source: slug,
-        sources: ["GitHub"],
-        url: repo.html_url || `https://github.com/${slug}`,
-        compatibility: reusable ? "reusable-only" : "native",
-        ...(reusable ? { compatNote: "Wrapper format differs; reuse skills/MCPs only." } : {}),
-        category: "Plugin",
-        stars: typeof repo.stargazers_count === "number" ? repo.stargazers_count : undefined,
-        updatedAt: repo.updated_at,
-      })
-    }
-    writeCatalogCache(CACHE_NS, cacheKey, items)
-    return { items, live: true }
-  } catch {
-    return { items: [], live: false }
+  const queries = qNorm
+    ? [`${query.trim()} opencode plugin in:name,description,topics${pushedFilter}`]
+    : GITHUB_PLUGIN_TOPICS.map((t) => `${t}${pushedFilter}`)
+  let anyOk = false
+  let anyFullPage = false
+  const collected: PluginCatalogEntry[] = []
+
+  await Promise.all(
+    queries.map(async (searchQuery) => {
+      try {
+        const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(searchQuery)}&sort=stars&order=desc&per_page=${perPage}&page=${safePage}`
+        const res = await fetchWithTimeout(url, { headers: buildGithubHeaders() }, 7000)
+        if (!res.ok) return
+        anyOk = true
+        const data = (await res.json()) as {
+          items?: Array<{
+            full_name?: string
+            name?: string
+            description?: string
+            html_url?: string
+            stargazers_count?: number
+            updated_at?: string
+          }>
+        }
+        const rows = data.items || []
+        if (rows.length >= perPage) anyFullPage = true
+        for (const repo of rows) {
+          const slug = repo.full_name?.trim() || ""
+          if (!slug || !isSafeGithubSlug(slug)) continue
+          const repoKey = slug.toLowerCase()
+          const reusable = REUSABLE_ONLY_REPOS.has(repoKey)
+          collected.push({
+            id: `plugin-gh-${sanitizePluginId(slug)}`,
+            name: repo.name || slug,
+            description: (repo.description || `OpenCode plugin repository ${slug}`).trim().slice(0, 280),
+            source: slug,
+            sources: ["GitHub"],
+            url: repo.html_url || `https://github.com/${slug}`,
+            compatibility: reusable ? "reusable-only" : "native",
+            ...(reusable ? { compatNote: "Wrapper format differs; reuse skills/MCPs only." } : {}),
+            category: "Plugin",
+            stars: typeof repo.stargazers_count === "number" ? repo.stargazers_count : undefined,
+            updatedAt: repo.updated_at,
+          })
+        }
+      } catch {
+        // Ignore single topic failure when other topics succeed
+      }
+    }),
+  )
+  if (!anyOk) return { items: [], live: false }
+  const merged = dedupeAndMergePluginEntries(collected)
+  writeCatalogCache(CACHE_NS, cacheKey, merged)
+  return {
+    items: merged,
+    live: true,
+    nextGithubPage: anyFullPage && safePage < 10 ? safePage + 1 : undefined,
   }
 }
 
@@ -479,63 +525,72 @@ async function fetchNpmPluginsSearch(
   forceRefresh = false,
 ): Promise<{ items: PluginCatalogEntry[]; live: boolean }> {
   const qNorm = query.trim().toLowerCase()
-  const cacheKey = `npm_plugins_${qNorm || "default"}`
+  const cacheKey = `npm_plugins_${qNorm || "expanded"}`
   if (!forceRefresh) {
     const cached = readCatalogCache<PluginCatalogEntry[]>(CACHE_NS, cacheKey, CATALOG_CACHE_TTL_MS)
     if (cached) return { items: cached, live: true }
   }
-  const text = qNorm ? `${query.trim()} opencode plugin` : "opencode-plugin"
-  try {
-    const url = `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(text)}&size=30`
-    const res = await fetchWithTimeout(url, { headers: { "User-Agent": "FREE-CODE-Android-App" } }, 5500)
-    if (!res.ok) return { items: [], live: false }
-    const data = (await res.json()) as {
-      objects?: Array<{
-        package?: {
-          name?: string
-          version?: string
-          description?: string
-          date?: string
-          links?: { repository?: string; npm?: string; homepage?: string }
-          keywords?: string[]
+  const texts = qNorm ? [`${query.trim()} opencode plugin`] : [...NPM_PLUGIN_QUERIES]
+  let anyOk = false
+  const collected: PluginCatalogEntry[] = []
+
+  await Promise.all(
+    texts.map(async (text) => {
+      try {
+        const url = `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(text)}&size=50`
+        const res = await fetchWithTimeout(url, { headers: { "User-Agent": "FREE-CODE-Android-App" } }, 6000)
+        if (!res.ok) return
+        anyOk = true
+        const data = (await res.json()) as {
+          objects?: Array<{
+            package?: {
+              name?: string
+              version?: string
+              description?: string
+              date?: string
+              links?: { repository?: string; npm?: string; homepage?: string }
+              keywords?: string[]
+            }
+          }>
         }
-      }>
-    }
-    const items: PluginCatalogEntry[] = []
-    for (const obj of data.objects || []) {
-      const pkg = obj.package
-      if (!pkg?.name || !isValidPluginSpec(pkg.name)) continue
-      const pkgName = pkg.name.trim()
-      const desc = (pkg.description || "").trim()
-      const kw = (pkg.keywords || []).join(" ").toLowerCase()
-      if (!/opencode/i.test(`${pkgName} ${desc} ${kw}`)) continue
-      const repoUrl =
-        pkg.links?.repository?.replace(/^git\+/, "").replace(/\.git$/, "") ||
-        pkg.links?.homepage ||
-        pkg.links?.npm ||
-        `https://www.npmjs.com/package/${pkgName}`
-      const isOfficial = /^@opencode-ai\//i.test(pkgName) || pkgName.startsWith("@anomalyco/")
-      items.push({
-        id: `plugin-npm-${sanitizePluginId(pkgName)}`,
-        name: pkgName,
-        description: desc.slice(0, 280) || `npm plugin package ${pkgName}`,
-        source: "npm",
-        sources: ["npm"],
-        url: repoUrl,
-        packageName: pkgName,
-        version: pkg.version,
-        installSpec: pkgName,
-        compatibility: "native",
-        category: "npm",
-        verified: isOfficial || undefined,
-        updatedAt: pkg.date,
-      })
-    }
-    writeCatalogCache(CACHE_NS, cacheKey, items)
-    return { items, live: true }
-  } catch {
-    return { items: [], live: false }
-  }
+        for (const obj of data.objects || []) {
+          const pkg = obj.package
+          if (!pkg?.name || !isValidPluginSpec(pkg.name)) continue
+          const pkgName = pkg.name.trim()
+          const desc = (pkg.description || "").trim()
+          const kw = (pkg.keywords || []).join(" ").toLowerCase()
+          if (!/opencode/i.test(`${pkgName} ${desc} ${kw}`)) continue
+          const repoUrl =
+            pkg.links?.repository?.replace(/^git\+/, "").replace(/\.git$/, "") ||
+            pkg.links?.homepage ||
+            pkg.links?.npm ||
+            `https://www.npmjs.com/package/${pkgName}`
+          const isOfficial = /^@opencode-ai\//i.test(pkgName) || pkgName.startsWith("@anomalyco/")
+          collected.push({
+            id: `plugin-npm-${sanitizePluginId(pkgName)}`,
+            name: pkgName,
+            description: desc.slice(0, 280) || `npm plugin package ${pkgName}`,
+            source: "npm",
+            sources: ["npm"],
+            url: repoUrl,
+            packageName: pkgName,
+            version: pkg.version,
+            installSpec: pkgName,
+            compatibility: "native",
+            category: "npm",
+            verified: isOfficial || undefined,
+            updatedAt: pkg.date,
+          })
+        }
+      } catch {
+        // Ignore single query failure when others succeed
+      }
+    }),
+  )
+  if (!anyOk) return { items: [], live: false }
+  const merged = dedupeAndMergePluginEntries(collected)
+  writeCatalogCache(CACHE_NS, cacheKey, merged)
+  return { items: merged, live: true }
 }
 
 export function listInstalledPluginSpecs(data: Record<string, unknown>): string[] {
@@ -552,11 +607,50 @@ export function listInstalledPluginSpecs(data: Record<string, unknown>): string[
   return Array.from(new Set(out))
 }
 
+function pluginIndexKey(item: Record<string, unknown>): string {
+  const url = typeof item.url === "string" ? item.url : ""
+  const repoKey = normalizeGithubRepoKey(url)
+  if (repoKey) return `gh:${repoKey}`
+  if (typeof item.packageName === "string" && item.packageName) {
+    return `npm:${extractPluginPackageBase(item.packageName)}`
+  }
+  return `id:${String(item.id || "").toLowerCase()}`
+}
+
+let pluginsIndexerRegistered = false
+export function initPluginsLibraryIndexer(): void {
+  if (pluginsIndexerRegistered) return
+  pluginsIndexerRegistered = true
+  registerLibrarySyncRunner("plugins", async ({ mode, lastPushedCursor }) => {
+    const [awesomeRes, ghRes, npmRes] = await Promise.all([
+      fetchAwesomeOpencodeIndex(mode === "full"),
+      fetchGithubPluginsSearch("", mode === "full", 1, mode === "incremental" ? lastPushedCursor : undefined),
+      fetchNpmPluginsSearch("", mode === "full"),
+    ])
+    const merged = dedupeAndMergePluginEntries([
+      ...OFFICIAL_PLUGIN_SEEDS,
+      ...awesomeRes.items,
+      ...ghRes.items,
+      ...npmRes.items,
+      ...REUSABLE_ONLY_SEEDS,
+    ])
+    if (merged.length === 0) {
+      return { error: "All Plugins upstream sources unavailable or rate-limited.", rateLimited: true }
+    }
+    return {
+      items: merged as unknown as Array<Record<string, unknown>>,
+      lastPushedCursor: new Date().toISOString().slice(0, 10),
+      getKey: pluginIndexKey,
+    }
+  })
+}
+
 export async function queryPluginsCatalog(opts: {
   q?: string
   filter?: string
   limit?: number
   cursor?: string
+  githubPage?: number
   forceRefresh?: boolean
   installedSpecs?: string[]
 } = {}): Promise<PluginCatalogResponse> {
@@ -571,21 +665,42 @@ export async function queryPluginsCatalog(opts: {
       : "all"
   const limit = Math.min(Math.max(Number(opts.limit) || 30, 1), 100)
   const offset = Math.max(Number(opts.cursor) || 0, 0)
+  const githubPage = Math.max(1, Math.min(10, Math.floor(opts.githubPage || 1)))
   const forceRefresh = Boolean(opts.forceRefresh)
   const installedSpecs = opts.installedSpecs || []
 
+  initPluginsLibraryIndexer()
+  const localIndexed = searchLocalIndex<PluginCatalogEntry & Record<string, unknown>>("plugins", q).items
+  scheduleBackgroundSync("plugins")
+
   const [awesomeRes, ghRes, npmRes] = await Promise.all([
     fetchAwesomeOpencodeIndex(forceRefresh),
-    fetchGithubPluginsSearch(q, forceRefresh),
+    fetchGithubPluginsSearch(q, forceRefresh, githubPage),
     fetchNpmPluginsSearch(q, forceRefresh),
   ])
 
-  const combined = dedupeAndMergePluginEntries([
+  const liveCombined = dedupeAndMergePluginEntries([
     ...OFFICIAL_PLUGIN_SEEDS,
     ...awesomeRes.items,
     ...ghRes.items,
     ...npmRes.items,
     ...REUSABLE_ONLY_SEEDS,
+  ])
+  if (liveCombined.length > 0) {
+    try {
+      upsertIndexItems(
+        "plugins",
+        liveCombined as unknown as Array<Record<string, unknown>>,
+        { mode: "incremental", getKey: pluginIndexKey, emit: false },
+      )
+    } catch {
+      // Never break live catalog response if disk cache fails
+    }
+  }
+
+  const combined = dedupeAndMergePluginEntries([
+    ...liveCombined,
+    ...localIndexed,
   ])
 
   const installedBases = new Set(installedSpecs.map((s) => extractPluginPackageBase(s)))

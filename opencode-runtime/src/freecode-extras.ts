@@ -20,7 +20,7 @@ export type UiGuideTopic = "mermaid" | "freecode-ui" | "all"
 export interface SuggestionRecord {
   id: string
   sessionID: string
-  kind: "mcp" | "skill" | "plugin"
+  kind: "mcp" | "skill" | "plugin" | "agent" | "tool"
   name: string
   url: string
   reason: string
@@ -107,8 +107,10 @@ export function mapSuggestionRow(row: Record<string, unknown>): SuggestionRecord
     }
   }
   const rawKind = String(row.kind || "mcp")
-  const kind: "mcp" | "skill" | "plugin" =
-    rawKind === "skill" || rawKind === "plugin" ? rawKind : "mcp"
+  const kind: "mcp" | "skill" | "plugin" | "agent" | "tool" =
+    rawKind === "skill" || rawKind === "plugin" || rawKind === "agent" || rawKind === "tool"
+      ? rawKind
+      : "mcp"
   return {
     id: String(row.id || ""),
     sessionID: String(row.session_id || ""),
@@ -130,8 +132,14 @@ export function validateSuggestionInput(args: Record<string, unknown>, sessionID
   const rawKind = String(args.kind ?? "").trim().toLowerCase()
   if (!id) throw new Error("Suggestion id is required")
   if (!name) throw new Error("Suggestion name is required")
-  if (rawKind !== "mcp" && rawKind !== "skill" && rawKind !== "plugin") {
-    throw new Error("Suggestion kind must be mcp, skill, or plugin")
+  if (
+    rawKind !== "mcp" &&
+    rawKind !== "skill" &&
+    rawKind !== "plugin" &&
+    rawKind !== "agent" &&
+    rawKind !== "tool"
+  ) {
+    throw new Error("Suggestion kind must be mcp, skill, plugin, agent, or tool")
   }
   if (!/^https?:\/\/\S+$/i.test(url)) {
     throw new Error("Suggestion url must start with http:// or https://")

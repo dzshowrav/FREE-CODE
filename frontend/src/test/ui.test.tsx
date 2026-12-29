@@ -25,6 +25,8 @@ import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
 import { SkillsLibraryView } from "../components/SkillsLibraryView";
 import { PluginsLibraryView } from "../components/PluginsLibraryView";
+import { LibraryHubView } from "../components/LibraryHubView";
+import { buildInstallByAiPrompt } from "../utils/installByAiPrompt";
 import { SuggestedInstallCard } from "../components/SuggestedInstallCard";
 import { QueueTray, loadPersistedTrayToasts, STORAGE_TRAY_TOASTS } from "../components/composer/QueueTray";
 import { ComposerActionDock } from "../components/composer/ComposerActionDock";
@@ -4442,7 +4444,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     // 4-source live status strip
     expect(screen.getByText("Registry")).toBeInTheDocument();
     expect(screen.getByText("GitHub")).toBeInTheDocument();
-    expect(screen.getByText("awesome-mcp")).toBeInTheDocument();
+    expect(screen.getByText("4x Awesome")).toBeInTheDocument();
     expect(screen.getAllByText("npm").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("5.1k")).toBeInTheDocument();
 
@@ -5011,7 +5013,7 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     mcpView.unmount();
     catSpy.mockRestore();
 
-    // WorkspaceHubModal labels the tab "MCP Library"
+    // WorkspaceHubModal labels the 6th tab "Library" (unified 5-ecosystem hub)
     const hubView = render(
       <WorkspaceHubModal
         open={true}
@@ -5035,7 +5037,8 @@ describe("FREE-CODE custom UI & DOM audit", () => {
         onMentionAgent={vi.fn()}
       />,
     );
-    expect(screen.getByText("MCP Library")).toBeInTheDocument();
+    expect(screen.getByText("Library")).toBeInTheDocument();
+    expect(screen.queryByText("MCP Library")).toBeNull();
     hubView.unmount();
 
     // SuggestedInstallCard smart-routes skill -> inspectSkillItem and plugin reusable-only hides install button
@@ -5098,5 +5101,339 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.queryByRole("button", { name: "Install & Trust" })).toBeNull();
     pluginCard.unmount();
     pluginInspectSpy.mockRestore();
+
+    // SuggestedInstallCard smart-routes agent & tool (next23.md Phase 8)
+    const agentInspectSpy = vi.spyOn(opencodeClient, "inspectAgentItem").mockResolvedValue({
+      url: "https://github.com/dzshowrav/FREE-CODE",
+      fileType: "preset",
+      toolsHint: ["read"],
+      estTokens: 155,
+      preview: "# Security Reviewer",
+      warning: "Review agent instructions",
+    });
+    const agentCard = render(
+      <SuggestedInstallCard
+        suggestion={{
+          id: "sug-ag-1",
+          sessionID: "ses-1",
+          kind: "agent",
+          name: "Security Reviewer",
+          url: "https://github.com/dzshowrav/FREE-CODE",
+          reason: "Audit PRs safely",
+          createdAt: Date.now(),
+        }}
+        onDismiss={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review & Install/i }));
+    await waitFor(() => expect(agentInspectSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText(/Direct \.md Install/)).toBeInTheDocument());
+    agentCard.unmount();
+    agentInspectSpy.mockRestore();
+
+    const toolCard = render(
+      <SuggestedInstallCard
+        suggestion={{
+          id: "sug-tl-1",
+          sessionID: "ses-1",
+          kind: "tool",
+          name: "ripgrep",
+          url: "https://github.com/BurntSushi/ripgrep",
+          installCommand: "ripgrep",
+          reason: "Fast search",
+          createdAt: Date.now(),
+        }}
+        onDismiss={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review & Install/i }));
+    await waitFor(() => expect(screen.getByText(/Allowlisted Termux pkg: ripgrep/)).toBeInTheDocument());
+    toolCard.unmount();
+  });
+
+  it("renders unified LibraryHubView with 5 separate sub-libraries and isolates installed-only vs discover-only (next23.md Phase 1)", async () => {
+    const skillsCatSpy = vi.spyOn(opencodeClient, "getSkillsCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "sk-discover-1",
+          name: "tdd-workflow",
+          description: "Test driven workflow",
+          source: "Official",
+          sources: ["Official"],
+          url: "https://github.com/obra/superpowers",
+          repoSlug: "obra/superpowers",
+          format: "pack",
+          androidReady: true,
+        },
+      ],
+      directories: [],
+      installedSlugs: [],
+      sourceCounts: { official: 1, github: 0, awesome: 0, npm: 0, seed: 0 },
+      officialLive: true,
+      githubLive: false,
+      awesomeLive: false,
+      npmLive: false,
+      totalItems: 1,
+    });
+    const pluginsCatSpy = vi.spyOn(opencodeClient, "getPluginsCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "pl-discover-1",
+          name: "opencode-auth-helper",
+          description: "Auth plugin",
+          source: "awesome-opencode",
+          sources: ["awesome-opencode"],
+          url: "https://github.com/acme/opencode-auth-helper",
+          packageName: "opencode-auth-helper",
+          compatibility: "native",
+        },
+      ],
+      directories: [],
+      installedSpecs: [],
+      sourceCounts: { awesome: 1, github: 0, npm: 0, reusable: 0 },
+      awesomeLive: true,
+      githubLive: false,
+      npmLive: false,
+      reusableLive: true,
+      totalItems: 1,
+    });
+    const mcpCatSpy = vi.spyOn(opencodeClient, "getMarketplaceCatalog").mockResolvedValue({
+      items: [],
+      directories: [],
+      liveRegistryConnected: true,
+      githubLiveConnected: false,
+      awesomeLiveConnected: false,
+      npmLiveConnected: false,
+      totalItems: 0,
+      sourceCounts: { registry: 0, github: 0, awesome: 0, npm: 0, seed: 0 },
+    });
+
+    // 1. installed-only Skills & Plugins must NOT fetch discover catalogs or show Discover UI
+    const onBrowseSkills = vi.fn();
+    const skInstalled = render(
+      <SkillsLibraryView
+        mode="installed-only"
+        skills={[]}
+        onRunSkill={vi.fn()}
+        onCloseHub={vi.fn()}
+        onRefreshHub={vi.fn()}
+        onBrowseLibrary={onBrowseSkills}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Installed Skills \(0\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Discover Skills/)).toBeNull();
+    expect(skillsCatSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Browse Skills Library/i }));
+    expect(onBrowseSkills).toHaveBeenCalledTimes(1);
+    skInstalled.unmount();
+
+    const onBrowsePlugins = vi.fn();
+    const plInstalled = render(
+      <PluginsLibraryView
+        mode="installed-only"
+        plugins={[]}
+        onCheckPluginUpdates={vi.fn()}
+        onUpdatePlugins={vi.fn()}
+        onAddPluginPackage={vi.fn()}
+        onRefreshHub={vi.fn()}
+        onBrowseLibrary={onBrowsePlugins}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Installed Plugins \(0\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Discover Plugins/)).toBeNull();
+    expect(pluginsCatSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Browse Plugins Library/i }));
+    expect(onBrowsePlugins).toHaveBeenCalledTimes(1);
+    plInstalled.unmount();
+
+    const indexStatusSpy = vi.spyOn(opencodeClient, "getLibraryIndexStatus").mockResolvedValue({
+      ecosystems: {
+        mcp: { ecosystem: "mcp", count: 4200, lastFullSyncAt: Date.now() - 120_000, lastIncrementalSyncAt: Date.now() - 120_000, lastSyncAt: Date.now() - 120_000, syncing: false, sourceCounts: {} },
+        skills: { ecosystem: "skills", count: 900, lastFullSyncAt: Date.now() - 120_000, lastIncrementalSyncAt: Date.now() - 120_000, lastSyncAt: Date.now() - 120_000, syncing: false, sourceCounts: {} },
+        plugins: { ecosystem: "plugins", count: 120, lastFullSyncAt: Date.now() - 120_000, lastIncrementalSyncAt: Date.now() - 120_000, lastSyncAt: Date.now() - 120_000, syncing: false, sourceCounts: {} },
+        agents: { ecosystem: "agents", count: 0, lastFullSyncAt: 0, lastIncrementalSyncAt: 0, lastSyncAt: 0, syncing: false, sourceCounts: {} },
+        tools: { ecosystem: "tools", count: 0, lastFullSyncAt: 0, lastIncrementalSyncAt: 0, lastSyncAt: 0, syncing: false, sourceCounts: {} },
+      },
+      totalCount: 5220,
+      anySyncing: false,
+      lastSyncAt: Date.now() - 120_000,
+    });
+    const indexSyncSpy = vi.spyOn(opencodeClient, "triggerLibrarySync").mockResolvedValue({
+      ecosystems: {
+        mcp: { ecosystem: "mcp", count: 4250, lastFullSyncAt: Date.now(), lastIncrementalSyncAt: Date.now(), lastSyncAt: Date.now(), syncing: false, sourceCounts: {} },
+        skills: { ecosystem: "skills", count: 900, lastFullSyncAt: Date.now(), lastIncrementalSyncAt: Date.now(), lastSyncAt: Date.now(), syncing: false, sourceCounts: {} },
+        plugins: { ecosystem: "plugins", count: 120, lastFullSyncAt: Date.now(), lastIncrementalSyncAt: Date.now(), lastSyncAt: Date.now(), syncing: false, sourceCounts: {} },
+        agents: { ecosystem: "agents", count: 0, lastFullSyncAt: 0, lastIncrementalSyncAt: 0, lastSyncAt: 0, syncing: false, sourceCounts: {} },
+        tools: { ecosystem: "tools", count: 0, lastFullSyncAt: 0, lastIncrementalSyncAt: 0, lastSyncAt: 0, syncing: false, sourceCounts: {} },
+      },
+      totalCount: 5270,
+      anySyncing: false,
+      lastSyncAt: Date.now(),
+    });
+
+    // 2. LibraryHubView exposes all 5 separate ecosystem tabs and loads discover-only panels
+    const onInstallByAi = vi.fn();
+    const libView = render(
+      <LibraryHubView
+        mcpServers={[]}
+        skills={[
+          {
+            id: "installed-sk-1",
+            name: "my-local-skill",
+            description: "Local skill",
+            path: "/tmp/my-local-skill/SKILL.md",
+          },
+        ]}
+        plugins={[
+          {
+            id: "my-local-plugin",
+            source: { type: "package", target: "my-local-plugin" },
+            state: { status: "active" },
+          },
+        ]}
+        onRunSkill={vi.fn()}
+        onCheckPluginUpdates={vi.fn()}
+        onUpdatePlugins={vi.fn()}
+        onAddPluginPackage={vi.fn()}
+        onCloseHub={vi.fn()}
+        onRefreshHub={vi.fn()}
+        onInstallByAi={onInstallByAi}
+        onToast={vi.fn()}
+      />,
+    );
+    const tablist = screen.getByRole("tablist", { name: "Library ecosystems" });
+    expect(tablist).toBeInTheDocument();
+    for (const label of ["MCP", "Skills", "Plugins", "Agents", "Tools"]) {
+      expect(screen.getByRole("tab", { name: label })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Sync library index" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Index: 5,220 items/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Sync library index" }));
+    await waitFor(() => expect(indexSyncSpy).toHaveBeenCalledWith("all"));
+    await waitFor(() => expect(screen.getByText(/Index: 5,270 items/)).toBeInTheDocument());
+
+    // Live SSE update refreshes Index Status Strip without manual reload
+    window.dispatchEvent(
+      new CustomEvent("freecode:library-index-updated", {
+        detail: {
+          status: {
+            ecosystems: {
+              mcp: { ecosystem: "mcp", count: 4300, lastSyncAt: Date.now(), syncing: false },
+              skills: { ecosystem: "skills", count: 900, lastSyncAt: Date.now(), syncing: false },
+              plugins: { ecosystem: "plugins", count: 120, lastSyncAt: Date.now(), syncing: false },
+              agents: { ecosystem: "agents", count: 0, lastSyncAt: 0, syncing: false },
+              tools: { ecosystem: "tools", count: 0, lastSyncAt: 0, syncing: false },
+            },
+            totalCount: 5320,
+            anySyncing: false,
+            lastSyncAt: Date.now(),
+          },
+        },
+      }),
+    );
+    await waitFor(() => expect(screen.getByText(/Index: 5,320 items/)).toBeInTheDocument());
+
+    // Switch to Skills inside Library -> discover-only (no duplicate Installed Skills section)
+    fireEvent.click(screen.getByRole("tab", { name: /^Skills/ }));
+    await waitFor(() => expect(screen.getByText("tdd-workflow")).toBeInTheDocument());
+    expect(screen.queryByText(/Installed Skills/)).toBeNull();
+    expect(screen.queryByText("my-local-skill")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "INSTALL BY AI" }));
+    expect(onInstallByAi).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "skill", name: "tdd-workflow", repoSlug: "obra/superpowers" }),
+    );
+
+    // Switch to Plugins inside Library -> discover-only (no duplicate Installed Plugins section)
+    fireEvent.click(screen.getByRole("tab", { name: /^Plugins/ }));
+    await waitFor(() =>
+      expect(screen.getAllByText("opencode-auth-helper").length).toBeGreaterThanOrEqual(1),
+    );
+    expect(screen.queryByText(/Installed Plugins/)).toBeNull();
+    expect(screen.queryByText("my-local-plugin")).toBeNull();
+
+    // Switch to Agents -> lazy AgentsLibraryView (next23.md Phase 5)
+    const agentsCatSpy = vi.spyOn(opencodeClient, "getAgentsCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "agent-preset-security-reviewer",
+          name: "Security Reviewer",
+          description: "Audits auth, SSRF, injection & traversal.",
+          source: "FREE-CODE Official",
+          sources: ["Official"],
+          url: "https://github.com/dzshowrav/FREE-CODE",
+          repoSlug: "dzshowrav/FREE-CODE",
+          format: "subagent",
+          category: "Security",
+          verified: true,
+          estTokens: 155,
+        },
+      ],
+      directories: [],
+      awesomeLive: true,
+      githubLive: true,
+      officialLive: true,
+      installedSlugs: [],
+      totalItems: 1,
+      sourceCounts: { official: 1, awesome: 0, github: 0 },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /^Agents/ }));
+    await waitFor(() => expect(screen.getByTestId("agents-library-view")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Security Reviewer")).toBeInTheDocument());
+    agentsCatSpy.mockRestore();
+
+    // Switch to Tools -> lazy ToolsLibraryView (next23.md Phase 6)
+    const toolsCatSpy = vi.spyOn(opencodeClient, "getToolsLibraryCatalog").mockResolvedValue({
+      items: [
+        {
+          id: "tool-cli-ripgrep",
+          name: "ripgrep",
+          description: "Ultra-fast recursive regex code search tool.",
+          kind: "cli",
+          source: "Termux Allowlist",
+          sources: ["Termux"],
+          url: "https://github.com/BurntSushi/ripgrep",
+          binary: "rg",
+          pkgName: "ripgrep",
+          replaces: "grep",
+          category: "Search",
+          installed: false,
+          installable: true,
+        },
+      ],
+      awesomeLive: true,
+      totalItems: 1,
+      sourceCounts: { cli: 1, builtin: 0, deferred: 0, installed: 0 },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /^Tools/ }));
+    await waitFor(() => expect(screen.getByTestId("tools-library-view")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("ripgrep")).toBeInTheDocument());
+    expect(screen.getByText("grep → rg")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "INSTALL BY AI" }));
+    expect(onInstallByAi).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "tool", name: "ripgrep", binary: "rg" }),
+    );
+    toolsCatSpy.mockRestore();
+
+    // Shared buildInstallByAiPrompt helper covers all 5 ecosystems consistently
+    for (const kind of ["mcp", "skill", "plugin", "agent", "tool"] as const) {
+      const prompt = buildInstallByAiPrompt({
+        kind,
+        id: `id-${kind}`,
+        name: `Sample ${kind}`,
+        url: `https://github.com/acme/${kind}`,
+        envHints: ["API_KEY"],
+      });
+      expect(prompt).toContain(`Sample ${kind}`);
+      expect(prompt).toContain("never hardcode secrets");
+    }
+
+    libView.unmount();
+    skillsCatSpy.mockRestore();
+    pluginsCatSpy.mockRestore();
+    mcpCatSpy.mockRestore();
+    indexStatusSpy.mockRestore();
+    indexSyncSpy.mockRestore();
   });
 });

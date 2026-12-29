@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import type { PluginInfo } from "../types/opencode";
+import type { InstallByAiEntry } from "../utils/installByAiPrompt";
 import { Modal } from "./ui/Modal";
 
 interface PluginCatalogItem {
@@ -79,12 +80,17 @@ const PLUGIN_FILTER_CHIPS: Array<{ id: PluginFilterMode; label: string }> = [
   { id: "installed", label: "Installed" },
 ];
 
+export type PluginsLibraryMode = "full" | "installed-only" | "discover-only";
+
 interface PluginsLibraryViewProps {
+  mode?: PluginsLibraryMode;
   plugins: PluginInfo[];
   onCheckPluginUpdates: () => Promise<void>;
   onUpdatePlugins: (targets: string[]) => Promise<void>;
   onAddPluginPackage: (pkg: string) => Promise<void>;
   onRefreshHub: () => Promise<void> | void;
+  onBrowseLibrary?: () => void;
+  onInstallByAi?: (entry: InstallByAiEntry) => void;
   onToast: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
@@ -107,13 +113,18 @@ function formatStars(count: number): string {
 }
 
 export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
+  mode = "full",
   plugins,
   onCheckPluginUpdates,
   onUpdatePlugins,
   onAddPluginPackage,
   onRefreshHub,
+  onBrowseLibrary,
+  onInstallByAi,
   onToast,
 }) => {
+  const showInstalled = mode !== "discover-only";
+  const showDiscover = mode !== "installed-only";
   const [pluginSpec, setPluginSpec] = useState("");
   const [busy, setBusy] = useState(false);
   const [restartNeeded, setRestartNeeded] = useState(false);
@@ -190,17 +201,19 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
   );
 
   useEffect(() => {
+    if (!showDiscover) return;
     void loadCatalog();
-  }, [loadCatalog]);
+  }, [loadCatalog, showDiscover]);
 
   // Dynamic zero-reload sync on freecode.plugins.updated SSE (App.tsx already refreshes capabilities)
   useEffect(() => {
+    if (!showDiscover) return;
     const handler = () => {
       void loadCatalog();
     };
     window.addEventListener("freecode:plugins-updated", handler);
     return () => window.removeEventListener("freecode:plugins-updated", handler);
-  }, [loadCatalog]);
+  }, [loadCatalog, showDiscover]);
 
   const outdatedPlugins = useMemo(
     () => plugins.filter((p) => p.source.type === "package" && p.source.outdated),
@@ -293,7 +306,9 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
       setReviewItem(null);
       setInspectData(null);
       await onRefreshHub();
-      await loadCatalog();
+      if (showDiscover) {
+        await loadCatalog();
+      }
     } catch (err) {
       onToast((err as Error)?.message || "Plugin install failed", "danger");
     } finally {
@@ -315,7 +330,9 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
       setConfirmRemoveSpec(null);
       onToast(`Removed plugin "${res.removed || clean}". Restart engine to apply.`, "info");
       await onRefreshHub();
-      await loadCatalog();
+      if (showDiscover) {
+        await loadCatalog();
+      }
     } catch (err) {
       onToast((err as Error)?.message || "Could not remove plugin", "danger");
     } finally {
@@ -331,34 +348,39 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Manual Add + Restart Notice */}
-      <section className="space-y-3">
-        <form noValidate onSubmit={handleManualAdd} className="flex gap-2">
-          <input
-            type="text"
-            value={pluginSpec}
-            onChange={(e) => setPluginSpec(e.target.value)}
-            placeholder="npm package or plugin path..."
-            className="fc-focus-ring flex-1 min-h-[44px] px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
-          />
-          <button
-            type="submit"
-            disabled={busy || !pluginSpec.trim()}
-            className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold disabled:opacity-50"
-          >
-            <Plus className="w-4 h-4" />
-            Install
-          </button>
-        </form>
+      {(showInstalled || restartNeeded) && (
+        <section className="space-y-3">
+          {showInstalled && (
+            <form noValidate onSubmit={handleManualAdd} className="flex gap-2">
+              <input
+                type="text"
+                value={pluginSpec}
+                onChange={(e) => setPluginSpec(e.target.value)}
+                placeholder="npm package or plugin path..."
+                className="fc-focus-ring flex-1 min-h-[44px] px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] placeholder:text-[var(--fc-text-muted)]"
+              />
+              <button
+                type="submit"
+                disabled={busy || !pluginSpec.trim()}
+                className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[13px] font-semibold disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                Install
+              </button>
+            </form>
+          )}
 
-        {restartNeeded && (
-          <div className="flex items-center gap-2 rounded-[var(--fc-radius-sm)] border border-[var(--fc-caution)]/40 bg-[var(--fc-caution-soft)] px-3 py-2 text-[12px] text-[var(--fc-caution)]">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Restart engine to apply plugin changes.</span>
-          </div>
-        )}
-      </section>
+          {restartNeeded && (
+            <div className="flex items-center gap-2 rounded-[var(--fc-radius-sm)] border border-[var(--fc-caution)]/40 bg-[var(--fc-caution-soft)] px-3 py-2 text-[12px] text-[var(--fc-caution)]">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Restart engine to apply plugin changes.</span>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 1. Installed Plugins Section */}
+      {showInstalled && (
       <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
@@ -407,8 +429,22 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
 
         <div className="space-y-2">
           {plugins.length === 0 ? (
-            <div className="rounded-[var(--fc-radius-md)] border border-dashed border-[var(--fc-border)] px-4 py-5 text-center text-[12.5px] text-[var(--fc-text-muted)]">
-              No plugins reported yet. Browse Discover Plugins below or add an npm package above.
+            <div className="rounded-[var(--fc-radius-md)] border border-dashed border-[var(--fc-border)] px-4 py-5 text-center text-[12.5px] text-[var(--fc-text-muted)] space-y-2.5">
+              <div>
+                {showDiscover
+                  ? "No plugins reported yet. Browse Discover Plugins below or add an npm package above."
+                  : "No plugins reported yet. Open Library → Plugins or add an npm package above."}
+              </div>
+              {!showDiscover && onBrowseLibrary && (
+                <button
+                  type="button"
+                  onClick={onBrowseLibrary}
+                  className="fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Browse Plugins Library
+                </button>
+              )}
             </div>
           ) : (
             plugins.map((pl, idx) => {
@@ -485,9 +521,11 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
           )}
         </div>
       </section>
+      )}
 
       {/* 2. Discover Plugins Section */}
-      <section className="space-y-3 border-t border-[var(--fc-border-subtle)] pt-4">
+      {showDiscover && (
+      <section className={`space-y-3 ${showInstalled ? "border-t border-[var(--fc-border-subtle)] pt-4" : ""}`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
             <Sparkles className="w-3.5 h-3.5 text-[var(--fc-accent)]" />
@@ -665,18 +703,43 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
                         </button>
                       )
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenReview(item)}
-                        className={`fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] font-semibold ${
-                          isReusable || !spec
-                            ? "border border-[var(--fc-border)] bg-[var(--fc-bg-secondary)] text-[var(--fc-text-primary)]"
-                            : "bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)]"
-                        }`}
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        {isReusable || !spec ? "Inspect" : "Review & Install"}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenReview(item)}
+                          className={`fc-tap-target fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] text-[12px] font-semibold ${
+                            isReusable || !spec
+                              ? "border border-[var(--fc-border)] bg-[var(--fc-bg-secondary)] text-[var(--fc-text-primary)]"
+                              : "bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)]"
+                          }`}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {isReusable || !spec ? "Inspect" : "Review & Install"}
+                        </button>
+                        {onInstallByAi && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onInstallByAi({
+                                kind: "plugin",
+                                id: item.id,
+                                name: item.name,
+                                url: item.url,
+                                source: item.source,
+                                packageName: item.packageName,
+                                installSpec: item.installSpec,
+                                envHints: item.envHints,
+                                compatibility: item.compatibility,
+                                compatNote: item.compatNote,
+                              })
+                            }
+                            className="fc-tap-target fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/45 text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)] text-[11.5px] font-semibold whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            INSTALL BY AI
+                          </button>
+                        )}
+                      </>
                     )}
 
                     <a
@@ -706,9 +769,10 @@ export const PluginsLibraryView: React.FC<PluginsLibraryViewProps> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* 3. Plugins-Only Directories */}
-      {directories.length > 0 && (
+      {showDiscover && directories.length > 0 && (
         <section className="space-y-2 border-t border-[var(--fc-border-subtle)] pt-4">
           <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
             <BookOpen className="w-3.5 h-3.5" />

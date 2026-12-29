@@ -1,12 +1,12 @@
 import React, { useState } from "react";
-import { Plug, Server, ShieldAlert, Sparkles, X } from "lucide-react";
+import { Bot, Plug, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { opencodeClient } from "../api/opencodeClient";
 import { Modal } from "./ui/Modal";
 
 export interface SuggestedInstallItem {
   id: string;
   sessionID: string;
-  kind: "mcp" | "skill" | "plugin";
+  kind: "mcp" | "skill" | "plugin" | "agent" | "tool";
   name: string;
   url: string;
   reason: string;
@@ -19,12 +19,15 @@ interface SuggestedInstallCardProps {
   suggestion: SuggestedInstallItem;
   onDismiss: (id: string) => void;
   onInstalled?: () => void;
+  onOpenLibrary?: (kind: SuggestedInstallItem["kind"]) => void;
   onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
-function kindMeta(kind: "mcp" | "skill" | "plugin") {
+function kindMeta(kind: SuggestedInstallItem["kind"]) {
   if (kind === "skill") return { label: "Skill", Icon: Sparkles };
   if (kind === "plugin") return { label: "Plugin", Icon: Plug };
+  if (kind === "agent") return { label: "Agent", Icon: Bot };
+  if (kind === "tool") return { label: "Tool", Icon: Wrench };
   return { label: "MCP", Icon: Server };
 }
 
@@ -32,6 +35,7 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
   suggestion,
   onDismiss,
   onInstalled,
+  onOpenLibrary,
   onToast,
 }) => {
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -80,7 +84,7 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
           setReviewMetaLabel(
             res.installMode === "direct"
               ? "Direct Download (SKILL.md)"
-              : "Skill Pack (npx skills add)",
+              : "Direct Pack Download (Fast)",
           );
           if (res.installCommand) setResolvedInstallCommand(res.installCommand);
         })
@@ -108,6 +112,28 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
         })
         .catch(() => {})
         .finally(() => setReviewLoading(false));
+      return;
+    }
+
+    if (suggestion.kind === "agent") {
+      void opencodeClient
+        .inspectAgentItem(suggestion.url)
+        .then((res) => {
+          if (res.warning) setReviewWarning(res.warning);
+          if (res.preview) setReviewReadme(res.preview);
+          setReviewMetaLabel(`Direct .md Install · ~${res.estTokens} tok`);
+        })
+        .catch(() => {})
+        .finally(() => setReviewLoading(false));
+      return;
+    }
+
+    if (suggestion.kind === "tool") {
+      setReviewMetaLabel(`Allowlisted Termux pkg: ${suggestion.installCommand || suggestion.name}`);
+      setReviewWarning(
+        `Installs strictly allowlisted package "${suggestion.installCommand || suggestion.name}" via pkg install -y.`,
+      );
+      setReviewLoading(false);
       return;
     }
 
@@ -149,6 +175,19 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
         const res = await opencodeClient.installPluginItem({ installSpec: spec });
         if (!res.ok) throw new Error(res.error || "Plugin install failed");
         onToast?.(`Added plugin ${res.package || suggestion.name}. Restart engine to apply.`, "success");
+      } else if (suggestion.kind === "agent") {
+        const res = await opencodeClient.installAgentItem({
+          id: suggestion.id,
+          name: suggestion.name,
+          url: suggestion.url,
+        });
+        if (!res.ok) throw new Error(res.error || "Agent install failed");
+        onToast?.(`Installed agent ${res.id || suggestion.name}`, "success");
+      } else if (suggestion.kind === "tool") {
+        const pkg = suggestion.installCommand || suggestion.name;
+        const res = await opencodeClient.installAllowlistedTool(pkg);
+        if (!res.ok) throw new Error(res.error || "Tool install failed");
+        onToast?.(`Installed tool ${res.pkg || pkg}`, "success");
       } else {
         await opencodeClient.installMarketplaceItem({
           id: suggestion.id,
@@ -207,7 +246,16 @@ export const SuggestedInstallCard: React.FC<SuggestedInstallCardProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {onOpenLibrary && (
+            <button
+              type="button"
+              onClick={() => onOpenLibrary(suggestion.kind)}
+              className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] text-[11.5px] font-medium text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+            >
+              Open in Library
+            </button>
+          )}
           <button
             type="button"
             onClick={openSecurityReview}

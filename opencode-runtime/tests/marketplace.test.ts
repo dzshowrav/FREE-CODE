@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import {
+  AWESOME_MCP_FEEDS,
+  GITHUB_MCP_TOPICS,
   dedupeAndMergeEntries,
   extractMcpInstallSuggestion,
   normalizeGithubRepoKey,
@@ -209,5 +211,39 @@ npx -y <package-name>
     const noneHit = extractMcpInstallSuggestion(placeholderReadme)
     expect(noneHit.mcpConfig).toBeUndefined()
     expect(noneHit.configSource).toBeUndefined()
+  })
+
+  it("wires 4x live-verified awesome feeds & multi-topic GitHub search with cross-feed dedupe (next23.md Phase 3)", () => {
+    expect(AWESOME_MCP_FEEDS.map((f) => f.id)).toEqual([
+      "punkpeye",
+      "tensorblock",
+      "wong2",
+      "appcypher",
+    ])
+    expect(GITHUB_MCP_TOPICS).toEqual([
+      "topic:mcp-server",
+      "topic:model-context-protocol",
+      "topic:mcp",
+    ])
+
+    const md = `
+## Databases
+- [Self TensorBlock](https://github.com/TensorBlock/awesome-mcp-servers) - awesome list self-link should skip
+- [Self wong2](https://github.com/wong2/awesome-mcp-servers) - awesome list self-link should skip
+- [Self appcypher](https://github.com/appcypher/awesome-mcp-servers) - awesome list self-link should skip
+- [Shared Redis MCP](https://github.com/acme/redis-mcp) 📇 🏠 - Fast Redis MCP server
+`
+    const f1 = parseAwesomeMcpMarkdown(md, "TensorBlock/awesome-mcp-servers")
+    const f2 = parseAwesomeMcpMarkdown(md, "wong2/awesome-mcp-servers")
+    expect(f1).toHaveLength(1)
+    expect(f1[0].source).toBe("TensorBlock/awesome-mcp-servers")
+    expect(f2[0].source).toBe("wong2/awesome-mcp-servers")
+
+    const merged = dedupeAndMergeEntries([...f1, ...f2])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].sources).toEqual([
+      "TensorBlock/awesome-mcp-servers",
+      "wong2/awesome-mcp-servers",
+    ])
   })
 })

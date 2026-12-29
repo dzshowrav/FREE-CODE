@@ -70,6 +70,8 @@ import { AttachmentSheet } from "./components/AttachmentSheet";
 import { ModelPickerSheet } from "./components/ModelPickerSheet";
 import { ContextUsageModal, formatTokenCount } from "./components/ContextUsageModal";
 import type { HubTab, RegisteredToolInfo } from "./components/WorkspaceHubModal";
+import type { LibrarySubTab } from "./components/LibraryHubView";
+import { buildInstallByAiPrompt, type InstallByAiEntry } from "./utils/installByAiPrompt";
 import type { SystemInstructionPreset } from "./components/SystemInstructionsModal";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 
@@ -197,6 +199,7 @@ export const App: React.FC = () => {
   const [contextModalOpen, setContextModalOpen] = useState(false);
   const [hubOpen, setHubOpen] = useState(false);
   const [hubTab, setHubTab] = useState<HubTab>("tools");
+  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>("mcp");
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [runtimeOpen, setRuntimeOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -1605,6 +1608,9 @@ export const App: React.FC = () => {
         evType === "freecode.mcp.updated" ||
         evType === "freecode.skills.updated" ||
         evType === "freecode.plugins.updated" ||
+        evType === "freecode.agents.updated" ||
+        evType === "freecode.tools.updated" ||
+        evType === "freecode.library.index.updated" ||
         evType === "freecode.permission.mode.updated" ||
         evType === "freecode.haptics.updated" ||
         evType === "freecode.github.updated"
@@ -1719,6 +1725,14 @@ export const App: React.FC = () => {
         } else if (evType === "freecode.plugins.updated") {
           void loadCapabilities();
           window.dispatchEvent(new CustomEvent("freecode:plugins-updated", { detail: ev.data }));
+        } else if (evType === "freecode.agents.updated") {
+          void loadCapabilities();
+          window.dispatchEvent(new CustomEvent("freecode:agents-updated", { detail: ev.data }));
+        } else if (evType === "freecode.tools.updated") {
+          void loadCapabilities();
+          window.dispatchEvent(new CustomEvent("freecode:tools-updated", { detail: ev.data }));
+        } else if (evType === "freecode.library.index.updated") {
+          window.dispatchEvent(new CustomEvent("freecode:library-index-updated", { detail: ev.data }));
         } else if (evType === "freecode.permission.mode.updated") {
           const pm = (ev.data || {}) as { mode?: ComposerPermissionMode };
           if (pm.mode === "full" || pm.mode === "ask" || pm.mode === "readonly") {
@@ -3430,6 +3444,18 @@ export const App: React.FC = () => {
                 onExpandForm={(f) => setExpandedFormId(f.id)}
                 onDismissForm={handleDismissForm}
                 suggestions={sessionSuggestions}
+                onOpenLibrary={(kind) => {
+                  const subMap: Record<SuggestedInstallItem["kind"], LibrarySubTab> = {
+                    mcp: "mcp",
+                    skill: "skills",
+                    plugin: "plugins",
+                    agent: "agents",
+                    tool: "tools",
+                  };
+                  setLibrarySubTab(subMap[kind] || "mcp");
+                  setHubTab("marketplace");
+                  setHubOpen(true);
+                }}
                 onDismissSuggestion={handleDismissSuggestion}
                 onMarketplaceInstalled={() => void loadCapabilities()}
                 onChangePermissionMode={(mode) => {
@@ -3785,6 +3811,7 @@ export const App: React.FC = () => {
             <WorkspaceHubModal
               open={hubOpen}
         initialTab={hubTab}
+        initialLibraryTab={librarySubTab}
         onClose={() => setHubOpen(false)}
         tools={registeredTools}
         mcpServers={mcpServers}
@@ -3795,6 +3822,16 @@ export const App: React.FC = () => {
         activeAgentId={activeAgentId}
         onRefresh={() => void loadCapabilities()}
         onToast={pushToast}
+        onInstallByAi={(entry: InstallByAiEntry) => {
+          const prompt = buildInstallByAiPrompt(entry);
+          setHubOpen(false);
+          setActiveTab("chat");
+          void (async () => {
+            await handleNewSession();
+            setPrefillDraft({ nonce: Date.now(), text: prompt });
+            pushToast("Install prompt ready — tap Send to start.", "info");
+          })();
+        }}
         onSyncMcpJson={() => syncMcpJsonConfigs(mcpServers, true)}
         onAddMcp={async (name, cfg) => {
           await persistMcpToConfig(name, cfg);

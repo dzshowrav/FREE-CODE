@@ -35,8 +35,10 @@ import { FullScreenView } from "./ui/FullScreenView";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { opencodeClient } from "../api/opencodeClient";
-const MarketplaceView = React.lazy(() =>
-  import("./MarketplaceView").then((m) => ({ default: m.MarketplaceView })),
+import type { LibrarySubTab } from "./LibraryHubView";
+import type { InstallByAiEntry } from "../utils/installByAiPrompt";
+const LibraryHubView = React.lazy(() =>
+  import("./LibraryHubView").then((m) => ({ default: m.LibraryHubView })),
 );
 const SkillsLibraryView = React.lazy(() =>
   import("./SkillsLibraryView").then((m) => ({ default: m.SkillsLibraryView })),
@@ -59,6 +61,7 @@ export interface RegisteredToolInfo {
 interface WorkspaceHubModalProps {
   open: boolean;
   initialTab: HubTab;
+  initialLibraryTab?: LibrarySubTab;
   onClose: () => void;
   tools?: RegisteredToolInfo[];
   mcpServers: McpServerInfo[];
@@ -79,12 +82,14 @@ interface WorkspaceHubModalProps {
   onSelectAgent: (agentId: string) => Promise<void>;
   onMentionAgent: (agentName: string) => void;
   onAgentsChanged?: () => void;
+  onInstallByAi?: (entry: InstallByAiEntry) => void;
   onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
 export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   open,
   initialTab,
+  initialLibraryTab,
   onClose,
   tools = [],
   mcpServers,
@@ -105,9 +110,11 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   onSelectAgent,
   onMentionAgent,
   onAgentsChanged,
+  onInstallByAi,
   onToast,
 }) => {
   const [tab, setTab] = useState<HubTab>(initialTab);
+  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>(initialLibraryTab ?? "mcp");
   const [deferredStatus, setDeferredStatus] = useState<{
     deferredServers: Array<{
       name: string;
@@ -315,6 +322,15 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
     setTab(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    if (initialLibraryTab) setLibrarySubTab(initialLibraryTab);
+  }, [initialLibraryTab]);
+
+  const openLibrary = (sub: LibrarySubTab) => {
+    setLibrarySubTab(sub);
+    setTab("marketplace");
+  };
+
   const handleAddMcp = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = mcpName.trim().replace(/[^a-zA-Z0-9_-]/g, "-");
@@ -403,7 +419,7 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
           { value: "skills" as const, label: "Skills", count: skills.length, Icon: BookOpen },
           { value: "plugins" as const, label: "Plugins", count: plugins.length, Icon: Plug },
           { value: "agents" as const, label: "Agents", count: agents.length, Icon: Bot },
-          { value: "marketplace" as const, label: "MCP Library", count: undefined, Icon: Store },
+          { value: "marketplace" as const, label: "Library", count: undefined, Icon: Store },
         ].map(({ value, label, count, Icon }) => {
           const active = tab === value;
           return (
@@ -983,10 +999,12 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
             }
           >
             <SkillsLibraryView
+              mode="installed-only"
               skills={skills}
               onRunSkill={onRunSkill}
               onCloseHub={onClose}
               onRefreshHub={onRefresh}
+              onBrowseLibrary={() => openLibrary("skills")}
               onToast={onToast || (() => {})}
             />
           </React.Suspense>
@@ -1008,11 +1026,13 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
             }
           >
             <PluginsLibraryView
+              mode="installed-only"
               plugins={plugins}
               onCheckPluginUpdates={onCheckPluginUpdates}
               onUpdatePlugins={onUpdatePlugins}
               onAddPluginPackage={onAddPluginPackage}
               onRefreshHub={onRefresh}
+              onBrowseLibrary={() => openLibrary("plugins")}
               onToast={onToast || (() => {})}
             />
           </React.Suspense>
@@ -1288,20 +1308,29 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
 
       {tab === "marketplace" && (
         <ErrorBoundary
-          fallbackTitle="Marketplace could not render"
+          fallbackTitle="Library could not render"
           onBack={() => setTab("mcp")}
           onReset={() => void onRefresh()}
         >
           <React.Suspense
             fallback={
               <div className="py-8 text-center text-[12px] text-[var(--fc-text-muted)]">
-                Loading Marketplace...
+                Loading Library...
               </div>
             }
           >
-            <MarketplaceView
+            <LibraryHubView
+              initialSubTab={librarySubTab}
               mcpServers={Array.isArray(mcpServers) ? mcpServers : []}
+              skills={skills}
+              plugins={plugins}
+              onRunSkill={onRunSkill}
+              onCheckPluginUpdates={onCheckPluginUpdates}
+              onUpdatePlugins={onUpdatePlugins}
+              onAddPluginPackage={onAddPluginPackage}
+              onCloseHub={onClose}
               onRefreshHub={onRefresh}
+              onInstallByAi={onInstallByAi}
               onToast={onToast ?? (() => {})}
             />
           </React.Suspense>

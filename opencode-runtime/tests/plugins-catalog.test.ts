@@ -3,6 +3,8 @@ import {
   dedupeAndMergePluginEntries,
   extractPluginPackageBase,
   installPluginEntry,
+  GITHUB_PLUGIN_TOPICS,
+  NPM_PLUGIN_QUERIES,
   isReusableOnlyUrl,
   isValidPluginSpec,
   parseAwesomeOpencodeMarkdown,
@@ -161,5 +163,10 @@ describe("Dedicated Plugins Library Backend — next22.md Phase 4", () => {
     expect(removed.ok).toBe(true)
     expect(removed.restartRequired).toBe(true)
     expect(config.plugins).toEqual(["@existing/plugin@1.0.0"])
+  })
+
+  it("expands multi-topic GitHub & npm plugin queries cleanly (next23.md Phase 4)", () => {
+    expect(GITHUB_PLUGIN_TOPICS).toEqual(["topic:opencode-plugin", "topic:opencode-plugins"])
+    expect(NPM_PLUGIN_QUERIES).toEqual(["opencode-plugin", "@opencode-ai/", "opencode-"])
   })
 })

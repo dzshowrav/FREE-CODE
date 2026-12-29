@@ -141,6 +141,7 @@ interface ChatThreadProps {
   suggestions?: SuggestedInstallItem[];
   onDismissSuggestion?: (id: string) => void;
   onMarketplaceInstalled?: () => void;
+  onOpenLibrary?: (kind: SuggestedInstallItem["kind"]) => void;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -225,6 +226,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   suggestions = [],
   onDismissSuggestion,
   onMarketplaceInstalled,
+  onOpenLibrary,
   prefillDraft = null,
 }) => {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -973,6 +975,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     suggestion={sug}
                     onDismiss={(id) => onDismissSuggestion?.(id)}
                     onInstalled={onMarketplaceInstalled}
+                    onOpenLibrary={onOpenLibrary}
                     onToast={onToast}
                   />
                 ))}

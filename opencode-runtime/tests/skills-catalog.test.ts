@@ -8,6 +8,8 @@ import {
   extractSkillFilesFromTarGz,
   installSkillDirect,
   listInstalledSkillSlugs,
+  AWESOME_SKILL_FEEDS,
+  GITHUB_SKILL_TOPICS,
   parseAwesomeSkillsMarkdown,
   parseGithubSkillUrl,
   parseSkillFrontmatter,
@@ -352,5 +354,22 @@ license: MIT
     expect(npmRes.ok).toBe(true)
     expect(npmRes.installedSkills).toEqual(["npm-helper"])
     expect(existsSync(join(npmDir, "npm-helper", "SKILL.md"))).toBe(true)
+  })
+
+  it("wires ComposioHQ awesome feed & multi-topic GitHub search with cross-feed dedupe (next23.md Phase 4)", () => {
+    expect(AWESOME_SKILL_FEEDS.map((f) => f.id)).toEqual(["voltagent", "composio"])
+    expect(GITHUB_SKILL_TOPICS).toEqual(["topic:agent-skills", "topic:claude-skills"])
+
+    const md = `
+## Coding
+- [Shared React Skill](https://github.com/acme/shared-skill/tree/main/skills/react-perf) - Fast React performance tips
+`
+    const f1 = parseAwesomeSkillsMarkdown(md, "VoltAgent/awesome-agent-skills", "awesome-skills")
+    const f2 = parseAwesomeSkillsMarkdown(md, "ComposioHQ/awesome-claude-skills", "awesome-claude-skills")
+    expect(f1).toHaveLength(1)
+    expect(f2).toHaveLength(1)
+    const merged = dedupeAndMergeSkillEntries([...f1, ...f2])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].sources).toEqual(["awesome-skills", "awesome-claude-skills"])
   })
 })

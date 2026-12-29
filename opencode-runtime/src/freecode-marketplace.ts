@@ -8,6 +8,12 @@ import {
   readCatalogCache,
   writeCatalogCache,
 } from "./freecode-catalog-shared"
+import {
+  registerLibrarySyncRunner,
+  scheduleBackgroundSync,
+  searchLocalIndex,
+  upsertIndexItems,
+} from "./freecode-library-index"
 
 export { normalizeGithubRepoKey }
 
@@ -415,11 +421,46 @@ export async function fetchOfficialMcpRegistry(
   }
 }
 
+export const AWESOME_MCP_FEEDS = [
+  {
+    id: "punkpeye",
+    label: "awesome-mcp-servers",
+    url: "https://raw.githubusercontent.com/punkpeye/awesome-mcp-servers/main/README.md",
+  },
+  {
+    id: "tensorblock",
+    label: "TensorBlock/awesome-mcp-servers",
+    url: "https://raw.githubusercontent.com/TensorBlock/awesome-mcp-servers/main/README.md",
+  },
+  {
+    id: "wong2",
+    label: "wong2/awesome-mcp-servers",
+    url: "https://raw.githubusercontent.com/wong2/awesome-mcp-servers/main/README.md",
+  },
+  {
+    id: "appcypher",
+    label: "appcypher/awesome-mcp-servers",
+    url: "https://raw.githubusercontent.com/appcypher/awesome-mcp-servers/main/README.md",
+  },
+] as const
+
+export const GITHUB_MCP_TOPICS = [
+  "topic:mcp-server",
+  "topic:model-context-protocol",
+  "topic:mcp",
+] as const
+
+const AWESOME_SELF_REPO_RE =
+  /(?:punkpeye|tensorblock|wong2|appcypher)\/awesome-mcp-servers|modelcontextprotocol\/servers$/i
+
 /**
- * Pure parser for `punkpeye/awesome-mcp-servers` README.md (zero API rate-limit).
+ * Pure parser for awesome-mcp-servers README.md feeds (zero API rate-limit).
  * Extracts category headings, GitHub URLs, descriptions, and runtime/transport hints.
  */
-export function parseAwesomeMcpMarkdown(markdown: string): MarketplaceEntry[] {
+export function parseAwesomeMcpMarkdown(
+  markdown: string,
+  sourceLabel = "awesome-mcp-servers",
+): MarketplaceEntry[] {
   const lines = String(markdown || "").split(/\r?\n/)
   let currentCategory = ""
   const items: MarketplaceEntry[] = []
@@ -454,16 +495,23 @@ export function parseAwesomeMcpMarkdown(markdown: string): MarketplaceEntry[] {
     if (!line.startsWith("-") && !line.startsWith("*")) continue
     if (currentCategory && skipHeadings.has(currentCategory.toLowerCase())) continue
 
-    const linkMatch = line.match(/^[-*]\s+\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(.*)$/)
+    // Support plain bullets (`- [Name](url)`), bold (`- **[Name](url)**` — wong2),
+    // and leading icon tags (`- <img .../> [Name](url)` — appcypher)
+    const strippedBullet = line.replace(/^[-*]\s+(?:<[^>]+>\s*)*/, "")
+    const linkMatch = strippedBullet.match(
+      /^(?:\*\*|__)?\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(?:\*\*|__)?(.*)$/,
+    )
     if (!linkMatch) continue
     const rawName = linkMatch[1].replace(/<[^>]+>/g, "").trim()
     const url = linkMatch[2].trim()
     const rest = linkMatch[3] || ""
     if (!rawName || !url || !/github\.com\/[^/]+\/[^/]+/i.test(url)) continue
-    if (/punkpeye\/awesome-mcp-servers|modelcontextprotocol\/servers$/i.test(url)) continue
+    if (AWESOME_SELF_REPO_RE.test(url)) continue
     const normKey = normalizeGithubRepoKey(url) || url.toLowerCase()
-    if (seenUrls.has(normKey)) continue
-    seenUrls.add(normKey)
+    const subMatch = url.match(/\/(?:tree|blob)\/[^/]+\/(src\/[^/#?]+)/i)
+    const dedupeKey = subMatch ? `${normKey}:${subMatch[1].toLowerCase()}` : normKey
+    if (seenUrls.has(dedupeKey)) continue
+    seenUrls.add(dedupeKey)
 
     const isNode = /📇|typescript|javascript|node\.?js|\bnpx\b|\bnpm\b/i.test(rest)
     const isPython = /🐍|python|\buvx\b|\bpip\b/i.test(rest)
@@ -519,8 +567,8 @@ export function parseAwesomeMcpMarkdown(markdown: string): MarketplaceEntry[] {
       name: rawName,
       description: desc,
       kind: "mcp",
-      source: "awesome-mcp-servers",
-      sources: ["awesome-mcp-servers"],
+      source: sourceLabel,
+      sources: [sourceLabel],
       url,
       compatibility: transport === "docker" ? "reusable-only" : "native",
       compatNote: transport === "docker" ? "Docker-based MCP server (needs remote host or Termux workaround)." : undefined,
@@ -538,130 +586,189 @@ export function parseAwesomeMcpMarkdown(markdown: string): MarketplaceEntry[] {
 
 export async function fetchAwesomeMcpServers(
   forceRefresh = false,
-): Promise<{ items: MarketplaceEntry[]; live: boolean }> {
-  const cacheKey = "awesome_mcp_servers_readme"
-  if (!forceRefresh) {
-    const cached = readCache(cacheKey, AWESOME_CACHE_TTL_MS)
-    if (cached && cached.items.length > 0) return { items: cached.items, live: true }
+): Promise<{ items: MarketplaceEntry[]; live: boolean; feedCount: number }> {
+  const results = await Promise.all(
+    AWESOME_MCP_FEEDS.map(async (feed) => {
+      const cacheKey = `awesome_mcp_${feed.id}_readme`
+      if (!forceRefresh) {
+        const cached = readCache(cacheKey, AWESOME_CACHE_TTL_MS)
+        if (cached && cached.items.length > 0) {
+          return { items: cached.items, live: true }
+        }
+      }
+      try {
+        const res = await fetchWithTimeout(
+          feed.url,
+          { headers: { Accept: "text/plain", "User-Agent": "FREE-CODE-Android-App" } },
+          8000,
+        )
+        if (!res.ok) return { items: [], live: false }
+        const md = await res.text()
+        const items = parseAwesomeMcpMarkdown(md, feed.label)
+        if (items.length > 0) {
+          writeCache(cacheKey, items, items.length)
+          return { items, live: true }
+        }
+        return { items: [], live: false }
+      } catch {
+        return { items: [], live: false }
+      }
+    }),
+  )
+  const combined: MarketplaceEntry[] = []
+  let feedCount = 0
+  for (const r of results) {
+    if (r.live) feedCount++
+    combined.push(...r.items)
   }
-  try {
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 7000)
-    const res = await fetch("https://raw.githubusercontent.com/punkpeye/awesome-mcp-servers/main/README.md", {
-      signal: ctrl.signal,
-      headers: { Accept: "text/plain", "User-Agent": "FREE-CODE-Android-App" },
-    })
-    clearTimeout(timer)
-    if (!res.ok) return { items: [], live: false }
-    const md = await res.text()
-    const items = parseAwesomeMcpMarkdown(md)
-    if (items.length > 0) {
-      writeCache(cacheKey, items, items.length)
-      return { items, live: true }
-    }
-    return { items: [], live: false }
-  } catch {
-    return { items: [], live: false }
+  const merged = dedupeAndMergeEntries(combined)
+  return { items: merged, live: feedCount > 0, feedCount }
+}
+
+function mapGithubRepoRow(r: {
+  full_name?: string
+  name?: string
+  description?: string
+  html_url?: string
+  stargazers_count?: number
+  language?: string
+  updated_at?: string
+  topics?: string[]
+}): MarketplaceEntry | null {
+  const fullName = typeof r.full_name === "string" ? r.full_name.trim() : ""
+  if (!fullName || !r.html_url) return null
+  const lang = (r.language || "").trim()
+  const desc = (r.description || "").trim() || `GitHub MCP repository (${fullName})`
+  const textBlob = `${fullName} ${desc} ${lang} ${(r.topics || []).join(" ")}`.toLowerCase()
+  let runtime: McpRuntimeKind = "unknown"
+  let transport: McpTransportKind = "local"
+  if (/\bremote\b|\bhosted\b|\bsse\b|streamable[\s-]?http/.test(textBlob)) {
+    transport = "remote"
+    runtime = /\bsse\b/.test(textBlob) ? "sse" : "http"
+  } else if (/typescript|javascript/.test(lang.toLowerCase())) {
+    runtime = "node"
+  } else if (/python/.test(lang.toLowerCase())) {
+    runtime = "python"
+  } else if (/\bgo\b/.test(lang.toLowerCase())) {
+    runtime = "go"
+  } else if (/rust/.test(lang.toLowerCase())) {
+    runtime = "rust"
+  } else if (/dockerfile|\bdocker\b/.test(textBlob)) {
+    transport = "docker"
+    runtime = "docker"
+  }
+  const hasDocker = /dockerfile|\bdocker\b/.test(textBlob)
+  const ghRuntimes: McpRuntimeKind[] = []
+  if (transport === "remote") ghRuntimes.push(runtime)
+  else if (runtime !== "unknown") ghRuntimes.push(runtime)
+  if (hasDocker && !ghRuntimes.includes("docker")) ghRuntimes.push("docker")
+  const androidReady = transport === "remote" || runtime === "node" || runtime === "python"
+  return {
+    id: `gh-repo-${fullName.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+    name: r.name || fullName,
+    description: desc,
+    kind: "mcp",
+    source: fullName,
+    sources: ["GitHub"],
+    url: r.html_url,
+    compatibility: transport === "docker" ? "reusable-only" : "native",
+    stars: typeof r.stargazers_count === "number" ? r.stargazers_count : undefined,
+    language: lang || undefined,
+    updatedAt: typeof r.updated_at === "string" ? r.updated_at : undefined,
+    transport,
+    runtime,
+    runtimes: ghRuntimes.length > 0 ? ghRuntimes : undefined,
+    supportsDocker: hasDocker || undefined,
+    androidReady,
+    requiresAuth: /\b(api[\s_-]?key|token|oauth|auth|secret)\b/i.test(desc),
   }
 }
 
 export async function fetchGithubMcpSearch(
   query: string,
-  limit = 40,
+  limit = 100,
   forceRefresh = false,
-): Promise<{ items: MarketplaceEntry[]; total?: number; live: boolean }> {
+  page = 1,
+  sincePushed?: string,
+): Promise<{ items: MarketplaceEntry[]; total?: number; live: boolean; nextGithubPage?: number }> {
   const cleanQ = query.trim()
-  const perPage = Math.min(50, Math.max(10, limit))
-  const cacheKey = `gh_mcp_search_${cleanQ.toLowerCase() || "top"}_${perPage}`
+  const safePage = Math.min(10, Math.max(1, Math.floor(page || 1)))
+  const perPage = Math.min(100, Math.max(10, limit))
+  const pushedFilter = sincePushed && /^\d{4}-\d{2}-\d{2}$/.test(sincePushed) ? ` pushed:>${sincePushed}` : ""
+  const cacheKey = `gh_mcp_search_${cleanQ.toLowerCase() || "multitopic"}_${perPage}_p${safePage}${pushedFilter ? `_${sincePushed}` : ""}`
   if (!forceRefresh) {
     const cached = readCache(cacheKey)
-    if (cached) return { ...cached, live: true }
+    if (cached) {
+      const hasMore = cached.items.length >= perPage && safePage < 10
+      return {
+        ...cached,
+        live: true,
+        nextGithubPage: hasMore ? safePage + 1 : undefined,
+      }
+    }
   }
 
-  try {
-    const searchExpr = cleanQ
-      ? `${cleanQ} mcp server`
-      : `topic:mcp-server`
-    const params = new URLSearchParams({
-      q: searchExpr,
-      sort: "stars",
-      order: "desc",
-      per_page: String(perPage),
-    })
-    const res = await fetchWithTimeout(
-      `https://api.github.com/search/repositories?${params.toString()}`,
-      { headers: buildGithubHeaders() },
-      6000,
-    )
-    if (!res.ok) return { items: [], live: false }
-    const json = (await res.json()) as {
-      total_count?: number
-      items?: Array<{
-        full_name?: string
-        name?: string
-        description?: string
-        html_url?: string
-        stargazers_count?: number
-        language?: string
-        updated_at?: string
-        topics?: string[]
-      }>
-    }
-    const rows = Array.isArray(json.items) ? json.items : []
-    const items: MarketplaceEntry[] = []
-    for (const r of rows) {
-      const fullName = typeof r.full_name === "string" ? r.full_name.trim() : ""
-      if (!fullName || !r.html_url) continue
-      const lang = (r.language || "").trim()
-      const desc = (r.description || "").trim() || `GitHub MCP repository (${fullName})`
-      const textBlob = `${fullName} ${desc} ${lang} ${(r.topics || []).join(" ")}`.toLowerCase()
-      let runtime: McpRuntimeKind = "unknown"
-      let transport: McpTransportKind = "local"
-      if (/\bremote\b|\bhosted\b|\bsse\b|streamable[\s-]?http/.test(textBlob)) {
-        transport = "remote"
-        runtime = /\bsse\b/.test(textBlob) ? "sse" : "http"
-      } else if (/typescript|javascript/.test(lang.toLowerCase())) {
-        runtime = "node"
-      } else if (/python/.test(lang.toLowerCase())) {
-        runtime = "python"
-      } else if (/\bgo\b/.test(lang.toLowerCase())) {
-        runtime = "go"
-      } else if (/rust/.test(lang.toLowerCase())) {
-        runtime = "rust"
-      } else if (/dockerfile|\bdocker\b/.test(textBlob)) {
-        transport = "docker"
-        runtime = "docker"
+  const queries = cleanQ
+    ? [`${cleanQ} mcp server${pushedFilter}`]
+    : GITHUB_MCP_TOPICS.map((t) => `${t}${pushedFilter}`)
+  let anyOk = false
+  let maxTotal: number | undefined
+  let anyFullPage = false
+  const collected: MarketplaceEntry[] = []
+
+  await Promise.all(
+    queries.map(async (searchExpr) => {
+      try {
+        const params = new URLSearchParams({
+          q: searchExpr,
+          sort: "stars",
+          order: "desc",
+          per_page: String(perPage),
+          page: String(safePage),
+        })
+        const res = await fetchWithTimeout(
+          `https://api.github.com/search/repositories?${params.toString()}`,
+          { headers: buildGithubHeaders() },
+          7000,
+        )
+        if (!res.ok) return
+        anyOk = true
+        const json = (await res.json()) as {
+          total_count?: number
+          items?: Array<{
+            full_name?: string
+            name?: string
+            description?: string
+            html_url?: string
+            stargazers_count?: number
+            language?: string
+            updated_at?: string
+            topics?: string[]
+          }>
+        }
+        if (typeof json.total_count === "number") {
+          maxTotal = Math.max(maxTotal ?? 0, json.total_count)
+        }
+        const rows = Array.isArray(json.items) ? json.items : []
+        if (rows.length >= perPage) anyFullPage = true
+        for (const r of rows) {
+          const mapped = mapGithubRepoRow(r)
+          if (mapped) collected.push(mapped)
+        }
+      } catch {
+        // Ignore single topic failure when other topics succeed
       }
-      const hasDocker = /dockerfile|\bdocker\b/.test(textBlob)
-      const ghRuntimes: McpRuntimeKind[] = []
-      if (transport === "remote") ghRuntimes.push(runtime)
-      else if (runtime !== "unknown") ghRuntimes.push(runtime)
-      if (hasDocker && !ghRuntimes.includes("docker")) ghRuntimes.push("docker")
-      const androidReady = transport === "remote" || runtime === "node" || runtime === "python"
-      items.push({
-        id: `gh-repo-${fullName.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
-        name: r.name || fullName,
-        description: desc,
-        kind: "mcp",
-        source: fullName,
-        sources: ["GitHub"],
-        url: r.html_url,
-        compatibility: transport === "docker" ? "reusable-only" : "native",
-        stars: typeof r.stargazers_count === "number" ? r.stargazers_count : undefined,
-        language: lang || undefined,
-        updatedAt: typeof r.updated_at === "string" ? r.updated_at : undefined,
-        transport,
-        runtime,
-        runtimes: ghRuntimes.length > 0 ? ghRuntimes : undefined,
-        supportsDocker: hasDocker || undefined,
-        androidReady,
-        requiresAuth: /\b(api[\s_-]?key|token|oauth|auth|secret)\b/i.test(desc),
-      })
-    }
-    writeCache(cacheKey, items, json.total_count)
-    return { items, total: json.total_count, live: true }
-  } catch {
-    return { items: [], live: false }
+    }),
+  )
+
+  if (!anyOk) return { items: [], live: false }
+  const merged = dedupeAndMergeEntries(collected)
+  writeCache(cacheKey, merged, maxTotal ?? merged.length)
+  return {
+    items: merged,
+    total: maxTotal ?? merged.length,
+    live: true,
+    nextGithubPage: anyFullPage && safePage < 10 ? safePage + 1 : undefined,
   }
 }
 
@@ -874,6 +981,76 @@ async function fetchGithubIndex(kind: "all" | "mcp" | "skill" | "plugin"): Promi
   return { items, live }
 }
 
+function mcpIndexKey(item: Record<string, unknown>): string {
+  const url = typeof item.url === "string" ? item.url : ""
+  const gh = normalizeGithubRepoKey(url)
+  if (gh) return `gh:${gh}`
+  if (typeof item.packageName === "string" && item.packageName) return `pkg:${item.packageName.toLowerCase()}`
+  return `id:${String(item.id || "").toLowerCase()}`
+}
+
+/**
+ * Polite full cursor walk over Official MCP Registry (up to 50 pages / 5,000 servers).
+ */
+export async function crawlOfficialMcpRegistryFull(opts: {
+  maxPages?: number
+  delayMs?: number
+} = {}): Promise<{ items: MarketplaceEntry[]; live: boolean; pagesWalked: number }> {
+  const maxPages = Math.min(50, Math.max(1, opts.maxPages ?? 50))
+  const delayMs = Math.max(0, opts.delayMs ?? 120)
+  const collected: MarketplaceEntry[] = []
+  let cursor: string | undefined
+  let pagesWalked = 0
+  let live = false
+
+  for (let p = 0; p < maxPages; p++) {
+    let page = await fetchOfficialMcpRegistry("", 100, cursor, true)
+    if (!page.live && p === 0) {
+      await new Promise((r) => setTimeout(r, 800))
+      page = await fetchOfficialMcpRegistry("", 100, cursor, true)
+    }
+    if (!page.live) break
+    live = true
+    pagesWalked++
+    collected.push(...page.items)
+    if (!page.nextCursor || page.items.length === 0) break
+    cursor = page.nextCursor
+    if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
+  }
+
+  return { items: dedupeAndMergeEntries(collected), live, pagesWalked }
+}
+
+let mcpIndexerRegistered = false
+export function initMcpLibraryIndexer(): void {
+  if (mcpIndexerRegistered) return
+  mcpIndexerRegistered = true
+  registerLibrarySyncRunner("mcp", async ({ mode, lastPushedCursor }) => {
+    const [aw, gh, npm, reg] = await Promise.all([
+      fetchAwesomeMcpServers(mode === "full"),
+      fetchGithubMcpSearch("", 100, mode === "full", 1, mode === "incremental" ? lastPushedCursor : undefined),
+      fetchNpmMcpSearch("", 50, mode === "full"),
+      mode === "full"
+        ? crawlOfficialMcpRegistryFull({ maxPages: 50, delayMs: 120 })
+        : fetchOfficialMcpRegistry("", 100, undefined, true).then((r) => ({ ...r, pagesWalked: r.live ? 1 : 0 })),
+    ])
+    const merged = dedupeAndMergeEntries([
+      ...reg.items,
+      ...gh.items,
+      ...npm.items,
+      ...aw.items,
+    ])
+    if (merged.length === 0) {
+      return { error: "All MCP upstream sources unavailable or rate-limited.", rateLimited: true }
+    }
+    return {
+      items: merged as unknown as Array<Record<string, unknown>>,
+      lastPushedCursor: new Date().toISOString().slice(0, 10),
+      getKey: mcpIndexKey,
+    }
+  })
+}
+
 export async function queryMarketplaceCatalog(opts: {
   kind?: string
   q?: string
@@ -881,6 +1058,7 @@ export async function queryMarketplaceCatalog(opts: {
   cursor?: string
   filter?: string
   registryCursor?: string
+  githubPage?: number
   forceRefresh?: boolean
 }): Promise<{
   items: MarketplaceEntry[]
@@ -889,11 +1067,13 @@ export async function queryMarketplaceCatalog(opts: {
   githubLiveConnected: boolean
   awesomeLiveConnected: boolean
   npmLiveConnected: boolean
+  awesomeFeedCount: number
   totalMcpRegistry?: number
   totalItems: number
   sourceCounts: { registry: number; github: number; awesome: number; npm: number; seed: number }
   nextCursor?: string
   nextRegistryCursor?: string
+  nextGithubPage?: number
 }> {
   const kind = opts.kind === "mcp" || opts.kind === "skill" || opts.kind === "plugin" ? opts.kind : "all"
   const filter: MarketplaceFilter =
@@ -903,19 +1083,30 @@ export async function queryMarketplaceCatalog(opts: {
   const q = (opts.q || "").trim().toLowerCase()
   const limit = Math.min(80, Math.max(10, opts.limit || 30))
   const offset = Math.max(0, Number.parseInt(opts.cursor || "0", 10) || 0)
+  const githubPage = Math.max(1, Math.min(10, Math.floor(opts.githubPage || 1)))
   const forceRefresh = Boolean(opts.forceRefresh)
+
+  initMcpLibraryIndexer()
 
   let regItems: MarketplaceEntry[] = []
   let ghSearchItems: MarketplaceEntry[] = []
   let awesomeItems: MarketplaceEntry[] = []
   let npmItems: MarketplaceEntry[] = []
   let githubDirItems: MarketplaceEntry[] = []
+  let localIndexedItems: MarketplaceEntry[] = []
   let liveRegistryConnected = false
   let githubLiveConnected = false
   let awesomeLiveConnected = false
   let npmLiveConnected = false
+  let awesomeFeedCount = 0
   let totalMcpRegistry: number | undefined
   let nextRegistryCursor: string | undefined
+  let nextGithubPage: number | undefined
+
+  if (kind === "all" || kind === "mcp") {
+    localIndexedItems = searchLocalIndex<MarketplaceEntry & Record<string, unknown>>("mcp", q).items
+    scheduleBackgroundSync("mcp")
+  }
 
   const tasks: Array<Promise<void>> = []
   if (kind === "all" || kind === "mcp") {
@@ -928,19 +1119,21 @@ export async function queryMarketplaceCatalog(opts: {
       }),
     )
     tasks.push(
-      fetchGithubMcpSearch(q, 45, forceRefresh).then((gh) => {
+      fetchGithubMcpSearch(q, 100, forceRefresh, githubPage).then((gh) => {
         ghSearchItems = gh.items
         if (gh.live) githubLiveConnected = true
+        nextGithubPage = gh.nextGithubPage
       }),
     )
     tasks.push(
       fetchAwesomeMcpServers(forceRefresh).then((aw) => {
         awesomeItems = aw.items
         awesomeLiveConnected = aw.live
+        awesomeFeedCount = aw.feedCount
       }),
     )
     tasks.push(
-      fetchNpmMcpSearch(q, 35, forceRefresh).then((nm) => {
+      fetchNpmMcpSearch(q, 50, forceRefresh).then((nm) => {
         npmItems = nm.items
         npmLiveConnected = nm.live
       }),
@@ -967,6 +1160,25 @@ export async function queryMarketplaceCatalog(opts: {
     }
   })
 
+  const liveMcpMerged = dedupeAndMergeEntries([
+    ...regItems,
+    ...ghSearchItems,
+    ...npmItems,
+    ...awesomeItems,
+    ...githubDirItems.filter((it) => it.kind === "mcp"),
+  ])
+  if ((kind === "all" || kind === "mcp") && liveMcpMerged.length > 0) {
+    try {
+      upsertIndexItems(
+        "mcp",
+        liveMcpMerged as unknown as Array<Record<string, unknown>>,
+        { mode: "incremental", getKey: mcpIndexKey, emit: false },
+      )
+    } catch {
+      // Never break live catalog response if disk cache write fails
+    }
+  }
+
   const merged = dedupeAndMergeEntries([
     ...taggedSeeds,
     ...regItems,
@@ -974,6 +1186,7 @@ export async function queryMarketplaceCatalog(opts: {
     ...npmItems,
     ...awesomeItems,
     ...githubDirItems,
+    ...localIndexedItems,
   ])
 
   const filtered = merged.filter((item) => {
@@ -1022,6 +1235,7 @@ export async function queryMarketplaceCatalog(opts: {
     githubLiveConnected,
     awesomeLiveConnected,
     npmLiveConnected,
+    awesomeFeedCount,
     totalMcpRegistry,
     totalItems: filtered.length,
     sourceCounts: {
@@ -1033,6 +1247,7 @@ export async function queryMarketplaceCatalog(opts: {
     },
     nextCursor: nextOffset < filtered.length ? String(nextOffset) : undefined,
     nextRegistryCursor,
+    nextGithubPage,
   }
 }
 
