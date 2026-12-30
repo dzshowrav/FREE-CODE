@@ -144,10 +144,11 @@ async function ensureBrowserPage(prefix: string): Promise<any> {
   let pw: any
   try {
     const pwPath = join(resolve(prefix), "lib", "node_modules", "playwright")
-    pw = await import(pwPath)
+    pw = await import(/* @vite-ignore */ pwPath)
   } catch {
     try {
-      pw = await import("playwright")
+      const pwPkg = "playwright"
+      pw = await import(/* @vite-ignore */ pwPkg)
     } catch {
       runtimeState = "error"
       lastError = "Termux playwright npm package not installed."
