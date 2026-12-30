@@ -2,14 +2,17 @@ import React, { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Database,
   Download,
   ExternalLink,
+  FolderOpen,
   Globe,
   Loader2,
   Lock,
   Maximize2,
   Package,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -21,12 +24,15 @@ import {
 } from "lucide-react";
 import { opencodeClient } from "../../api/opencodeClient";
 import type {
+  DevServerEffectiveHost,
+  DevServerFramework,
   DevServerLogService,
   DevServerPhpProfile,
   DevServerServiceStatus,
   DevServerWebEngine,
 } from "../../types/opencode";
 import { triggerHaptic } from "../../utils/haptics";
+import { DirectoryBrowserModal } from "../DirectoryBrowserModal";
 import { ConfirmActionModal } from "../ui/ConfirmActionModal";
 import { CustomSwitch } from "../ui/CustomSwitch";
 import { Modal } from "../ui/Modal";
@@ -52,14 +58,13 @@ const ENGINE_LABELS: Record<DevServerWebEngine, string> = {
 };
 
 /**
- * GitHub-style inline Dev Server sidebar panel (next24.md Phase 4).
- * Matches GitHubPanel density & tokens: compact header strip + swipe-safe sub-tabs.
- * Sub-tabs: Status | Hosts | DB | Logs (`Apps` slot reserved for next25.md Softaculous installer).
+ * GitHub-style inline Dev Server sidebar panel (next24.md + next26.md).
+ * Full DZDEV-SERVER-dds parity: auto-start MariaDB, native Android browser launch,
+ * Create/Edit/Delete Virtual Hosts + Folder Picker, Change Root, and on-demand trycloudflare.com tunnel.
  */
 export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
   active,
   onExpandFullView,
-  onOpenSwitchEdition,
   onAskAi,
   onStatusSummaryChange,
   onToast,
@@ -69,12 +74,16 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
 
   const [tab, setTab] = useState<DevServerSidebarTab>("status");
   const [hostModalOpen, setHostModalOpen] = useState(false);
+  const [editingHost, setEditingHost] = useState<DevServerEffectiveHost | null>(null);
   const [hostName, setHostName] = useState("");
   const [hostEngine, setHostEngine] = useState<DevServerWebEngine>("apache");
   const [hostPort, setHostPort] = useState("");
+  const [hostSslPort, setHostSslPort] = useState("");
   const [hostRoot, setHostRoot] = useState("");
+  const [hostFramework, setHostFramework] = useState<DevServerFramework>("auto");
   const [hostSsl, setHostSsl] = useState(false);
   const [deleteHostTarget, setDeleteHostTarget] = useState<string | null>(null);
+  const [folderPickerTarget, setFolderPickerTarget] = useState<"default" | "host" | null>(null);
 
   const [newDbOpen, setNewDbOpen] = useState(false);
   const [newDbName, setNewDbName] = useState("");
@@ -103,22 +112,61 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
       ]
     : [];
 
-  const submitNewHost = async (e: React.FormEvent) => {
+  const openNewHostModal = () => {
+    setEditingHost(null);
+    setHostName("");
+    setHostEngine(status?.config.defaultEngine ?? "apache");
+    setHostPort("");
+    setHostSslPort("");
+    setHostRoot(status?.config.defaultRoot || "");
+    setHostFramework("auto");
+    setHostSsl(false);
+    setHostModalOpen(true);
+  };
+
+  const openEditHostModal = (h: DevServerEffectiveHost) => {
+    setEditingHost(h);
+    setHostName(h.name);
+    setHostEngine(h.engine || "apache");
+    setHostPort(String(h.port));
+    setHostSslPort(String(h.sslPort));
+    setHostRoot(h.root);
+    setHostFramework(h.framework);
+    setHostSsl(Boolean(h.ssl));
+    setHostModalOpen(true);
+  };
+
+  const submitHost = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await opencodeClient.createDevServerHost({
-        name: hostName.trim(),
-        engine: hostEngine,
-        port: hostPort.trim() ? Number(hostPort) : undefined,
-        root: hostRoot.trim() || status?.config.defaultRoot || "",
-        ssl: hostSsl,
-        framework: "auto",
-      });
-      ds.setStatus(res.status);
-      setHostModalOpen(false);
-      ds.notify(`Created host ${hostName.trim()} (${hostEngine})`, "success");
+      if (editingHost) {
+        const res = await opencodeClient.updateDevServerHost(editingHost.name, {
+          engine: hostEngine,
+          port: hostPort.trim() ? Number(hostPort) : undefined,
+          sslPort: hostSslPort.trim() ? Number(hostSslPort) : undefined,
+          root: hostRoot.trim() || editingHost.root,
+          ssl: hostSsl,
+          framework: hostFramework,
+        });
+        ds.setStatus(res.status);
+        setHostModalOpen(false);
+        ds.notify(`Updated host ${editingHost.name}`, "success");
+      } else {
+        const res = await opencodeClient.createDevServerHost({
+          name: hostName.trim(),
+          engine: hostEngine,
+          port: hostPort.trim() ? Number(hostPort) : undefined,
+          sslPort: hostSslPort.trim() ? Number(hostSslPort) : undefined,
+          root: hostRoot.trim() || status?.config.defaultRoot || "",
+          ssl: hostSsl,
+          framework: hostFramework,
+        });
+        ds.setStatus(res.status);
+        setHostModalOpen(false);
+        ds.notify(`Created host ${hostName.trim()} (${hostEngine})`, "success");
+      }
     } catch (err) {
-      ds.notify(err instanceof Error ? err.message : "Host creation failed", "danger");
+      ds.notify(err instanceof Error ? err.message : "Host save failed", "danger");
     }
   };
 
@@ -146,10 +194,64 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
     { id: "lite", label: "Lite" },
     { id: "php-fpm", label: "FPM" },
     { id: "mariadb", label: "DB" },
+    { id: "cloudflared", label: "Tunnel" },
     { id: "host", label: "Host" },
   ];
 
-  const renderEngineRow = (label: string, key: "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb", svc?: DevServerServiceStatus) => {
+  const tunnels = status?.tunnels ?? [];
+  const cloudflaredInstalled = Boolean(status?.cloudflared?.installed);
+
+  const renderInstallBox = () =>
+    ds.showInstallBox &&
+    (ds.isInstallRunning || ds.installState?.error || ds.installOutput || (ds.installState && ds.installState.lines.length > 0)) ? (
+      <div
+        role="status"
+        aria-live="polite"
+        className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2 space-y-1.5"
+      >
+        <div className="flex items-center justify-between text-[10px] text-[var(--fc-text-secondary)]">
+          <span className="truncate font-medium">{ds.installState?.step || "Installing..."}</span>
+          <div className="flex items-center gap-1.5 shrink-0 ml-1">
+            <span className="fc-mono">{ds.installState?.percent ?? 0}%</span>
+            {!ds.isInstallRunning && !ds.extracting && (
+              <button
+                type="button"
+                onClick={ds.dismissInstallBox}
+                className="fc-focus-ring text-[9.5px] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-[var(--fc-bg-hover)] overflow-hidden">
+          <div
+            className={`h-full transition-all duration-200 ${
+              ds.installState?.error
+                ? "bg-[var(--fc-danger)]"
+                : ds.installState?.ok
+                  ? "bg-emerald-500"
+                  : "bg-[var(--fc-accent)]"
+            }`}
+            style={{ width: `${Math.max(0, Math.min(100, ds.installState?.percent ?? 0))}%` }}
+          />
+        </div>
+        {ds.installState?.error && (
+          <div className="text-[10px] text-[var(--fc-danger)] break-words">
+            {ds.installState.error}
+          </div>
+        )}
+        <pre className="max-h-24 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-1.5 text-[9.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
+          {(ds.installState?.lines?.length ? ds.installState.lines.join("\n") : ds.installOutput) || "Waiting..."}
+        </pre>
+      </div>
+    ) : null;
+
+  const renderEngineRow = (
+    label: string,
+    key: "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb",
+    svc?: DevServerServiceStatus,
+  ) => {
     const installed = Boolean(svc?.installed);
     const running = Boolean(svc?.running);
     const activePort = svc?.activePort ?? svc?.port;
@@ -206,7 +308,19 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
             )}
           </div>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
+          {running && isWeb && activePort && cloudflaredInstalled && (
+            <button
+              type="button"
+              disabled={ds.tunnelBusy}
+              aria-label={`Share ${label} publicly`}
+              title="Share via trycloudflare.com"
+              onClick={() => void ds.handleStartTunnel({ id: key, port: activePort })}
+              className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)] disabled:opacity-50"
+            >
+              <Globe className="w-3 h-3" />
+            </button>
+          )}
           {running ? (
             <>
               <button
@@ -256,13 +370,17 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
         </span>
         <span
           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] border text-[9.5px] font-semibold truncate ${
-            status?.config.bindMode === "lan"
+            tunnels.length > 0 || status?.config.bindMode === "lan"
               ? "border-[var(--fc-caution)]/45 bg-[var(--fc-caution-soft)] text-[var(--fc-caution)]"
               : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-secondary)]"
           }`}
         >
-          {status?.config.bindMode === "lan" ? <Globe className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-          {status?.config.bindMode === "lan" ? "LAN" : "Localhost"}
+          {tunnels.length > 0 || status?.config.bindMode === "lan" ? (
+            <Globe className="w-2.5 h-2.5" />
+          ) : (
+            <Lock className="w-2.5 h-2.5" />
+          )}
+          {tunnels.length > 0 ? "Public" : status?.config.bindMode === "lan" ? "LAN" : "Localhost"}
         </span>
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
           <button
@@ -291,7 +409,7 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
         </div>
       </div>
 
-      {/* Swipe-safe horizontal sub-tabs (exact GitHubPanel style) */}
+      {/* Swipe-safe horizontal sub-tabs */}
       <div className="px-2.5 pb-2 shrink-0">
         <div
           role="tablist"
@@ -328,7 +446,7 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
           </div>
         )}
 
-        {/* TAB 1: STATUS (4 parallel web engines + 2 shared backends + settings + installer) */}
+        {/* TAB 1: STATUS */}
         {tab === "status" && (
           <>
             <div className="flex items-center gap-1.5">
@@ -375,6 +493,97 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
               {backends.map((item) => renderEngineRow(item.label, item.key, item.svc))}
             </div>
 
+            {/* Public Tunnel (trycloudflare.com — on-demand ~6.5 MB) */}
+            <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Globe className="w-3.5 h-3.5 text-[var(--fc-accent)] shrink-0" />
+                  <span className="text-[11px] font-semibold text-[var(--fc-text-primary)] truncate">
+                    Public Tunnel
+                  </span>
+                </div>
+                {cloudflaredInstalled ? (
+                  <button
+                    type="button"
+                    disabled={ds.tunnelBusy}
+                    onClick={() => void ds.handleStartTunnel({})}
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10px] font-semibold disabled:opacity-60 shrink-0"
+                  >
+                    {ds.tunnelBusy ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Globe className="w-2.5 h-2.5" />}
+                    Share Public
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={ds.busy || ds.isInstallRunning}
+                    onClick={() => void ds.handleInstallCloudflared()}
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[10px] font-semibold disabled:opacity-60 shrink-0"
+                  >
+                    {ds.isInstallRunning ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Download className="w-2.5 h-2.5" />}
+                    Install (~6.5 MB)
+                  </button>
+                )}
+              </div>
+
+              {tunnels.length === 0 ? (
+                <p className="text-[10px] leading-snug text-[var(--fc-text-muted)]">
+                  {cloudflaredInstalled
+                    ? "Create a free instant https://*.trycloudflare.com link (zero account needed)."
+                    : "Optional on-demand cloudflared installer for public HTTPS preview links."}
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {tunnels.map((t) => (
+                    <div
+                      key={t.id}
+                      className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-caution)]/40 bg-[var(--fc-caution-soft)] p-1.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[9.5px] font-semibold text-[var(--fc-caution)] truncate">
+                          Public · {t.id} (:{t.targetPort})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void ds.handleStopTunnel(t.id)}
+                          className="fc-focus-ring text-[9.5px] font-semibold text-[var(--fc-danger)] hover:underline shrink-0"
+                        >
+                          Stop
+                        </button>
+                      </div>
+                      {t.publicUrl && (
+                        <div className="flex items-center gap-1">
+                          <span className="text-[9.5px] fc-mono text-[var(--fc-text-primary)] truncate flex-1">
+                            {t.publicUrl}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Copy tunnel URL"
+                            onClick={() => void ds.copyText(t.publicUrl!, "Tunnel URL copied")}
+                            className="fc-focus-ring p-0.5 text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)]"
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Open tunnel URL"
+                            onClick={() => ds.openPreview(t.publicUrl!)}
+                            className="fc-focus-ring p-0.5 text-[var(--fc-accent)]"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {!status?.config.mariadbRootPasswordSet && (
+                    <p className="text-[9.5px] text-[var(--fc-caution)] leading-snug">
+                      Set a MariaDB root password before sharing DB UI tools.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Missing Pack / Live Streaming Installer */}
             {status && status.pack.missingPackages.length > 0 && (
               <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2 space-y-1.5">
@@ -402,39 +611,30 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
                       : `Install (${status.pack.missingPackages.length})`}
                   </button>
                 </div>
-                {ds.showInstallBox && (ds.isInstallRunning || ds.installState?.error || ds.installOutput || (ds.installState && ds.installState.lines.length > 0)) && (
-                  <div role="status" aria-live="polite" className="space-y-1.5 pt-1">
-                    <div className="flex items-center justify-between text-[10px] text-[var(--fc-text-secondary)]">
-                      <span className="truncate font-medium">{ds.installState?.step || "Installing..."}</span>
-                      <span className="fc-mono shrink-0 ml-1">{ds.installState?.percent ?? 0}%</span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-[var(--fc-bg-hover)] overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-200 ${
-                          ds.installState?.error
-                            ? "bg-[var(--fc-danger)]"
-                            : ds.installState?.ok
-                              ? "bg-emerald-500"
-                              : "bg-[var(--fc-accent)]"
-                        }`}
-                        style={{ width: `${Math.max(0, Math.min(100, ds.installState?.percent ?? 0))}%` }}
-                      />
-                    </div>
-                    {ds.installState?.error && (
-                      <div className="text-[10px] text-[var(--fc-danger)] break-words">
-                        {ds.installState.error}
-                      </div>
-                    )}
-                    <pre className="max-h-24 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-1.5 text-[9.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
-                      {(ds.installState?.lines?.length ? ds.installState.lines.join("\n") : ds.installOutput) || "Waiting..."}
-                    </pre>
-                  </div>
-                )}
               </div>
             )}
 
-            {/* Compact Default Engine & Quick Settings */}
+            {renderInstallBox()}
+
+            {/* Quick Settings & 1-Tap Change Root */}
             <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2.5 space-y-2.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10.5px] font-medium text-[var(--fc-text-secondary)]">Document Root</span>
+                  <button
+                    type="button"
+                    onClick={() => setFolderPickerTarget("default")}
+                    className="fc-focus-ring inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--fc-accent)] hover:underline"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    Change Root
+                  </button>
+                </div>
+                <div className="text-[9.5px] fc-mono text-[var(--fc-text-muted)] truncate">
+                  {status?.config.defaultRoot || "~/workspace/htdocs"}
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <div className="text-[10.5px] font-medium text-[var(--fc-text-secondary)]">Default Engine</div>
                 <SegmentedControl<DevServerWebEngine>
@@ -450,6 +650,18 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
                   }
                 />
               </div>
+
+              <CustomSwitch
+                label="Auto-open browser"
+                description="Launch default browser on Start"
+                checked={status?.config.autoOpenBrowser !== false}
+                onChange={(autoOpenBrowser) =>
+                  void ds.handleSettingsPatch(
+                    { autoOpenBrowser },
+                    autoOpenBrowser ? "Auto-open browser enabled" : "Auto-open browser disabled",
+                  )
+                }
+              />
 
               <CustomSwitch
                 label="Auto Free Port"
@@ -496,15 +708,9 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
                 >
                   Renew SSL
                 </button>
-                {onOpenSwitchEdition && (
-                  <button
-                    type="button"
-                    onClick={onOpenSwitchEdition}
-                    className="fc-focus-ring text-[var(--fc-accent)] font-semibold hover:underline"
-                  >
-                    Switch Edition
-                  </button>
-                )}
+                <span className="text-[10px] text-[var(--fc-text-muted)] fc-mono">
+                  {status?.ssl.exists ? (status.ssl.expiresSoon ? "SSL expiring" : "SSL valid") : "No SSL"}
+                </span>
               </div>
             </div>
           </>
@@ -519,14 +725,7 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  setHostName("");
-                  setHostEngine(status?.config.defaultEngine ?? "apache");
-                  setHostPort("");
-                  setHostRoot(status?.config.defaultRoot || "");
-                  setHostSsl(false);
-                  setHostModalOpen(true);
-                }}
+                onClick={openNewHostModal}
                 className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[10.5px] font-semibold"
               >
                 <Plus className="w-3 h-3" />
@@ -538,7 +737,7 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
                 key={h.name}
                 className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2 space-y-1"
               >
-                <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center justify-between gap-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[12px] font-semibold text-[var(--fc-text-primary)] truncate">
                       {h.name}
@@ -550,7 +749,7 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
                       :{h.activePort ?? h.port}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
                       aria-label={`Open ${h.name}`}
@@ -558,6 +757,26 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
                       className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)]"
                     >
                       <ExternalLink className="w-3 h-3" />
+                    </button>
+                    {cloudflaredInstalled && (
+                      <button
+                        type="button"
+                        disabled={ds.tunnelBusy}
+                        aria-label={`Share ${h.name}`}
+                        title="Share via trycloudflare.com"
+                        onClick={() => void ds.handleStartTunnel({ id: h.name, port: h.activePort ?? h.port })}
+                        className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
+                      >
+                        <Globe className="w-3 h-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Edit ${h.name}`}
+                      onClick={() => openEditHostModal(h)}
+                      className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+                    >
+                      <Pencil className="w-3 h-3" />
                     </button>
                     {h.name !== "default" && (
                       <button
@@ -715,7 +934,6 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
           </div>
         )}
 
-        {/* Quick link to full-screen console */}
         <button
           type="button"
           onClick={onExpandFullView}
@@ -726,23 +944,25 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
         </button>
       </div>
 
-      {/* Add Host Modal */}
+      {/* Create / Edit Host Modal */}
       <Modal
         open={hostModalOpen}
-        title="New Virtual Host"
+        title={editingHost ? `Edit Host: ${editingHost.name}` : "New Virtual Host"}
         onClose={() => setHostModalOpen(false)}
       >
-        <form noValidate onSubmit={(e) => void submitNewHost(e)} className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Host Slug</label>
-            <input
-              type="text"
-              value={hostName}
-              onChange={(e) => setHostName(e.target.value)}
-              placeholder="my-app"
-              className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] text-[var(--fc-text-primary)]"
-            />
-          </div>
+        <form noValidate onSubmit={(e) => void submitHost(e)} className="space-y-3">
+          {!editingHost && (
+            <div className="space-y-1">
+              <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Host Slug</label>
+              <input
+                type="text"
+                value={hostName}
+                onChange={(e) => setHostName(e.target.value)}
+                placeholder="my-app"
+                className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] text-[var(--fc-text-primary)]"
+              />
+            </div>
+          )}
           <div className="space-y-1">
             <div className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Web Engine</div>
             <SegmentedControl<DevServerWebEngine>
@@ -756,25 +976,60 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
               onChange={setHostEngine}
             />
           </div>
-          <div className="space-y-1">
-            <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">
-              Port (leave blank for auto)
-            </label>
-            <input
-              type="number"
-              value={hostPort}
-              onChange={(e) => setHostPort(e.target.value)}
-              placeholder="auto (8090+)"
-              className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] fc-mono text-[var(--fc-text-primary)]"
-            />
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">
+                Port (blank = auto)
+              </label>
+              <input
+                type="number"
+                value={hostPort}
+                onChange={(e) => setHostPort(e.target.value)}
+                placeholder="auto (8090+)"
+                className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] fc-mono text-[var(--fc-text-primary)]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">SSL Port</label>
+              <input
+                type="number"
+                value={hostSslPort}
+                onChange={(e) => setHostSslPort(e.target.value)}
+                placeholder="auto"
+                className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] fc-mono text-[var(--fc-text-primary)]"
+              />
+            </div>
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Document Root</label>
+            <div className="flex items-center justify-between">
+              <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Document Root</label>
+              <button
+                type="button"
+                onClick={() => setFolderPickerTarget("host")}
+                className="fc-focus-ring inline-flex items-center gap-1 text-[10.5px] font-semibold text-[var(--fc-accent)] hover:underline"
+              >
+                <FolderOpen className="w-3 h-3" />
+                Browse
+              </button>
+            </div>
             <input
               type="text"
               value={hostRoot}
               onChange={(e) => setHostRoot(e.target.value)}
               className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12px] fc-mono text-[var(--fc-text-primary)]"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Framework</div>
+            <SegmentedControl<DevServerFramework>
+              ariaLabel="Host framework"
+              value={hostFramework}
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "laravel", label: "Laravel" },
+                { value: "php", label: "PHP" },
+              ]}
+              onChange={setHostFramework}
             />
           </div>
           <CustomSwitch label="Enable SSL (HTTPS)" checked={hostSsl} onChange={setHostSsl} />
@@ -790,13 +1045,32 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
               type="submit"
               className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
             >
-              Create Host
+              {editingHost ? "Save Changes" : "Create Host"}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* New DB Modal */}
+      <DirectoryBrowserModal
+        open={folderPickerTarget !== null}
+        initialPath={
+          folderPickerTarget === "host"
+            ? hostRoot || status?.config.defaultRoot || "/storage/emulated/0"
+            : status?.config.defaultRoot || "/storage/emulated/0"
+        }
+        onClose={() => setFolderPickerTarget(null)}
+        onSelect={(selectedPath) => {
+          const target = folderPickerTarget;
+          setFolderPickerTarget(null);
+          if (target === "host") {
+            setHostRoot(selectedPath);
+          } else if (target === "default") {
+            void ds.handleSettingsPatch({ defaultRoot: selectedPath }, `Root changed to ${selectedPath}`);
+          }
+        }}
+        onToast={onToast}
+      />
+
       <Modal open={newDbOpen} title="Create Database" onClose={() => setNewDbOpen(false)}>
         <form noValidate onSubmit={(e) => void handleCreateDb(e)} className="space-y-3">
           <input

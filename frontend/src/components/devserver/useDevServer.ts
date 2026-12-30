@@ -34,6 +34,7 @@ export function useDevServer({ active, onStatusSummaryChange, onToast }: UseDevS
   const [busy, setBusy] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
   const [installState, setInstallState] = useState<DevServerInstallState | null>(null);
   const [installOutput, setInstallOutput] = useState("");
   const [showInstallBox, setShowInstallBox] = useState(false);
@@ -128,6 +129,10 @@ export function useDevServer({ active, onStatusSummaryChange, onToast }: UseDevS
     return () => window.removeEventListener("freecode:devserver-updated", handler);
   }, [active, refreshStatus, loadLogs, logService, logHost]);
 
+  const openPreview = useCallback((url: string) => {
+    nativeBridge.openExternalUrl(url);
+  }, []);
+
   const runAction = useCallback(
     async (action: DevServerServiceAction, target: DevServerServiceTarget = "all") => {
       setBusy(true);
@@ -138,6 +143,14 @@ export function useDevServer({ active, onStatusSummaryChange, onToast }: UseDevS
         onStatusSummaryChange?.(isAnyDevServerRunning(res.status));
         notify(res.message, res.ok ? "success" : "caution");
         if (res.status.services.mariadb.running) void loadDatabases();
+        if (
+          res.ok &&
+          res.openUrl &&
+          (action === "start" || action === "start-ssl") &&
+          res.status.config.autoOpenBrowser !== false
+        ) {
+          nativeBridge.openExternalUrl(res.openUrl);
+        }
       } catch (err) {
         notify(err instanceof Error ? err.message : "Service action failed", "danger");
       } finally {
@@ -229,90 +242,140 @@ export function useDevServer({ active, onStatusSummaryChange, onToast }: UseDevS
     }
   }, [notify, refreshStatus]);
 
-  const handleInstallMissing = useCallback(async () => {
-    if (!status) return;
-    const pkgs = status.pack.missingPackages;
-    if (pkgs.length === 0) {
-      notify("All Dev Server packages & DB UI tools are already installed.", "info");
-      return;
-    }
-    setBusy(true);
-    setInstalling(true);
-    setInstallOutput("");
-    setShowInstallBox(true);
-    setInstallState({
-      running: true,
-      percent: 5,
-      step: `Installing ${pkgs.join(", ")}`,
-      total: pkgs.length,
-      lines: [`Starting installer for: ${pkgs.join(", ")}`],
-      error: null,
-      ok: null,
-      updatedAt: Date.now(),
-    });
-    triggerHaptic("confirm");
-    try {
-      const res = await opencodeClient.installDevServerStack(pkgs);
-      setStatus(res.status);
-      onStatusSummaryChange?.(isAnyDevServerRunning(res.status));
-      if (res.status.lastInstall) {
-        setInstallState(res.status.lastInstall);
+  const handleInstallPackages = useCallback(
+    async (pkgs: string[]) => {
+      if (pkgs.length === 0) {
+        notify("All requested Dev Server packages are already installed.", "info");
+        return;
       }
-      if (res.ok) {
-        setInstallOutput(res.output || "");
-        notify(`Installed: ${res.installed.join(", ")}`, "success");
-      } else {
-        const errText = (res.error || res.output || "Install failed — check output below").trim();
-        setInstallOutput(res.output || errText);
+      setBusy(true);
+      setInstalling(true);
+      setInstallOutput("");
+      setShowInstallBox(true);
+      setInstallState({
+        running: true,
+        percent: 5,
+        step: `Installing ${pkgs.join(", ")}`,
+        total: pkgs.length,
+        lines: [`Starting installer for: ${pkgs.join(", ")}`],
+        error: null,
+        ok: null,
+        updatedAt: Date.now(),
+      });
+      triggerHaptic("confirm");
+      try {
+        const res = await opencodeClient.installDevServerStack(pkgs);
+        setStatus(res.status);
+        onStatusSummaryChange?.(isAnyDevServerRunning(res.status));
+        if (res.status.lastInstall) {
+          setInstallState(res.status.lastInstall);
+        }
+        if (res.ok) {
+          setInstallOutput(res.output || "");
+          notify(`Installed: ${res.installed.join(", ")}`, "success");
+        } else {
+          const errText = (res.error || res.output || "Install failed — check output below").trim();
+          setInstallOutput(res.output || errText);
+          setInstallState((prev) => ({
+            running: false,
+            percent: prev?.percent ?? 5,
+            step: "Install failed",
+            total: prev?.total ?? pkgs.length,
+            lines: prev?.lines?.length ? prev.lines : errText.split(/\r?\n/).slice(-40),
+            error: errText.split(/\r?\n/).filter(Boolean).pop() || "Install failed",
+            ok: false,
+            updatedAt: Date.now(),
+          }));
+          const shortErr = errText.split(/\r?\n/).filter(Boolean).pop() || "Install failed";
+          notify(`Install failed: ${shortErr.slice(0, 120)}`, "danger");
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Install failed";
+        setInstallOutput(msg);
         setInstallState((prev) => ({
           running: false,
-          percent: prev?.percent ?? 5,
+          percent: prev?.percent ?? 0,
           step: "Install failed",
           total: prev?.total ?? pkgs.length,
-          lines: prev?.lines?.length ? prev.lines : errText.split(/\r?\n/).slice(-40),
-          error: errText.split(/\r?\n/).filter(Boolean).pop() || "Install failed",
+          lines: [...(prev?.lines ?? []), msg],
+          error: msg,
           ok: false,
           updatedAt: Date.now(),
         }));
-        const shortErr = errText.split(/\r?\n/).filter(Boolean).pop() || "Install failed";
-        notify(`Install failed: ${shortErr.slice(0, 120)}`, "danger");
+        notify(msg, "danger");
+      } finally {
+        setInstalling(false);
+        setBusy(false);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Install failed";
-      setInstallOutput(msg);
-      setInstallState((prev) => ({
-        running: false,
-        percent: prev?.percent ?? 0,
-        step: "Install failed",
-        total: prev?.total ?? pkgs.length,
-        lines: [...(prev?.lines ?? []), msg],
-        error: msg,
-        ok: false,
-        updatedAt: Date.now(),
-      }));
-      notify(msg, "danger");
-    } finally {
-      setInstalling(false);
-      setBusy(false);
-    }
-  }, [notify, onStatusSummaryChange, status]);
+    },
+    [notify, onStatusSummaryChange],
+  );
 
-  const openPreview = useCallback((url: string) => {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }, []);
+  const handleInstallMissing = useCallback(async () => {
+    if (!status) return;
+    await handleInstallPackages(status.pack.missingPackages);
+  }, [handleInstallPackages, status]);
+
+  const handleInstallCloudflared = useCallback(async () => {
+    await handleInstallPackages(["cloudflared"]);
+  }, [handleInstallPackages]);
+
+  const handleStartTunnel = useCallback(
+    async (opts: { id?: string; port?: number } = {}) => {
+      setTunnelBusy(true);
+      triggerHaptic("confirm");
+      try {
+        const res = await opencodeClient.startDevServerTunnel(opts);
+        setStatus(res.status);
+        if (res.ok && res.tunnel?.publicUrl) {
+          notify(`Public tunnel live: ${res.tunnel.publicUrl}`, "success");
+          if (res.warning) notify(res.warning, "caution");
+        } else {
+          notify(res.error || "Tunnel failed to start", "danger");
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Tunnel start failed", "danger");
+      } finally {
+        setTunnelBusy(false);
+      }
+    },
+    [notify],
+  );
+
+  const handleStopTunnel = useCallback(
+    async (id = "all") => {
+      setTunnelBusy(true);
+      triggerHaptic("tap");
+      try {
+        const res = await opencodeClient.stopDevServerTunnel(id);
+        setStatus(res.status);
+        notify(id === "all" ? "All public tunnels stopped" : `Tunnel "${id}" stopped`, "info");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Tunnel stop failed", "danger");
+      } finally {
+        setTunnelBusy(false);
+      }
+    },
+    [notify],
+  );
+
+  const copyText = useCallback(
+    async (text: string, label = "Copied") => {
+      const ok = await nativeBridge.writeClipboard(text);
+      notify(ok ? label : "Copy failed", ok ? "success" : "danger");
+    },
+    [notify],
+  );
 
   const dismissInstallBox = useCallback(() => {
     setShowInstallBox(false);
     setInstallOutput("");
   }, []);
 
-  const editionInfo = nativeBridge.getEditionInfo();
-  const displayEdition = (editionInfo.currentEdition || status?.pack.edition || "lite").toUpperCase();
+  const displayEdition = "ALL-IN-ONE";
   const isInstallRunning = installing || Boolean(installState?.running);
   const canExtractOfflinePack =
-    (displayEdition === "HYBRID" || displayEdition === "FULL") &&
-    Boolean(status && status.pack.missingPackages.length > 0) &&
-    nativeBridge.isAndroidHost();
+    Boolean(status && status.pack.missingPackages.length > 0) && nativeBridge.isAndroidHost();
   const anyRunning = isAnyDevServerRunning(status);
 
   return {
@@ -322,6 +385,7 @@ export function useDevServer({ active, onStatusSummaryChange, onToast }: UseDevS
     busy,
     installing,
     extracting,
+    tunnelBusy,
     isInstallRunning,
     installState,
     installOutput,
@@ -347,6 +411,10 @@ export function useDevServer({ active, onStatusSummaryChange, onToast }: UseDevS
     handleSettingsPatch,
     handleExtractOfflinePack,
     handleInstallMissing,
+    handleInstallCloudflared,
+    handleStartTunnel,
+    handleStopTunnel,
+    copyText,
     openPreview,
   };
 }

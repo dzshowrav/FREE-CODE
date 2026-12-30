@@ -76,10 +76,13 @@ import {
   installDevServerPackages,
   isWebEngine,
   listDevServerDatabases,
+  listDevServerTunnels,
   readDevServerLogs,
   runDevServerSql,
   setDevServerEventEmitter,
   setMariaDbRootPassword,
+  startDevServerTunnel,
+  stopDevServerTunnel,
   updateDevServerHost,
   updateDevServerSettings,
   type DevServerEnginePorts,
@@ -302,6 +305,9 @@ const DEVSERVER_HOST_ITEM_RE = /^\/api\/experimental\/devserver\/hosts\/([^/]+)\
 const DEVSERVER_SETTINGS_RE = /^\/api\/experimental\/devserver\/settings\/?$/
 const DEVSERVER_LOGS_RE = /^\/api\/experimental\/devserver\/logs\/?$/
 const DEVSERVER_DB_RE = /^\/api\/experimental\/devserver\/db\/?$/
+const DEVSERVER_TUNNEL_RE = /^\/api\/experimental\/devserver\/tunnel\/?$/
+const DEVSERVER_TUNNEL_START_RE = /^\/api\/experimental\/devserver\/tunnel\/start\/?$/
+const DEVSERVER_TUNNEL_STOP_RE = /^\/api\/experimental\/devserver\/tunnel\/stop\/?$/
 const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
 const PERMISSION_MODE_RE = /^\/api\/experimental\/permission-mode\/?$/
 const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
@@ -3902,6 +3908,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
               : undefined,
           defaultRoot: typeof body.defaultRoot === "string" ? body.defaultRoot : undefined,
           sslAutoRenew: typeof body.sslAutoRenew === "boolean" ? body.sslAutoRenew : undefined,
+          autoOpenBrowser: typeof body.autoOpenBrowser === "boolean" ? body.autoOpenBrowser : undefined,
           rotateBlowfishSecret: Boolean(body.rotateBlowfishSecret),
         })
         if (body.renewSsl === true) {
@@ -3920,7 +3927,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       try {
         const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
         const rawSvc = parsedUrl.searchParams.get("service") || "apache"
-        const validLogs = new Set(["apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb", "host"])
+        const validLogs = new Set(["apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb", "cloudflared", "host"])
         if (!validLogs.has(rawSvc)) {
           return sendJson(res, 400, { error: `Invalid log service: ${rawSvc}` })
         }
@@ -3934,6 +3941,44 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 200, { data })
       } catch (err) {
         return sendJson(res, 400, { error: (err as Error).message || "Log operation failed" })
+      }
+    }
+
+    if (method === "GET" && DEVSERVER_TUNNEL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const status = await getDevServerStatus()
+        return sendJson(res, 200, { data: listDevServerTunnels(), cloudflared: status.cloudflared })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Tunnel status failed" })
+      }
+    }
+
+    if (method === "POST" && DEVSERVER_TUNNEL_START_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const result = await startDevServerTunnel({
+          id: typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined,
+          port: body.port !== undefined && body.port !== "" ? Number(body.port) : undefined,
+        })
+        const status = await getDevServerStatus()
+        return sendJson(res, result.ok ? 200 : 400, { ...result, status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Tunnel start failed" })
+      }
+    }
+
+    if (method === "POST" && DEVSERVER_TUNNEL_STOP_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : "all"
+        const result = await stopDevServerTunnel(id)
+        const status = await getDevServerStatus()
+        return sendJson(res, 200, { ...result, status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Tunnel stop failed" })
       }
     }
 

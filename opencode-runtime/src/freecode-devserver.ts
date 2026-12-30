@@ -15,14 +15,17 @@ import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -38,7 +41,17 @@ export type DevServerPhpProfile = "laravel-dev" | "hardened"
 export type DevServerFramework = "auto" | "laravel" | "php"
 export type DevServerServiceTarget = "all" | "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb"
 export type DevServerServiceAction = "start" | "start-ssl" | "stop" | "restart" | "reload"
-export type DevServerLogService = "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb" | "host"
+export type DevServerLogService = "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb" | "cloudflared" | "host"
+
+export interface DevServerTunnelInfo {
+  id: string
+  targetPort: number
+  publicUrl: string | null
+  running: boolean
+  pid: number | null
+  startedAt: number
+  error: string | null
+}
 
 export const DEFAULT_ENGINE_PORTS = {
   apache: { http: 8080, ssl: 8443 },
@@ -75,6 +88,7 @@ export const DEVSERVER_STACK_PACKAGES = [
   "openssl-tool",
   "adminer",
   "phpmyadmin",
+  "cloudflared",
 ] as const
 
 export interface DevServerHost {
@@ -100,6 +114,7 @@ export interface DevServerConfig {
   defaultRoot: string
   blowfishSecret: string
   sslAutoRenew: boolean
+  autoOpenBrowser: boolean
   mariadbRootPasswordSet: boolean
   hosts: DevServerHost[]
   updatedAt: number
@@ -157,6 +172,11 @@ export interface DevServerStatusSnapshot {
     dbUi: string[]
     missingPackages: string[]
   }
+  cloudflared: {
+    installed: boolean
+    version: string
+  }
+  tunnels: DevServerTunnelInfo[]
   lastInstall: DevServerInstallState
   effectiveHosts: Array<
     DevServerHost & {
@@ -329,6 +349,7 @@ export function createDefaultDevServerConfig(defaultRoot = getDefaultDocRoot()):
     defaultRoot: resolve(defaultRoot),
     blowfishSecret: randomBytes(32).toString("hex"),
     sslAutoRenew: true,
+    autoOpenBrowser: true,
     mariadbRootPasswordSet: false,
     hosts: [
       {
@@ -465,6 +486,7 @@ function sanitizeConfig(raw: unknown): DevServerConfig {
     defaultRoot,
     blowfishSecret,
     sslAutoRenew: obj.sslAutoRenew !== false,
+    autoOpenBrowser: obj.autoOpenBrowser !== false,
     mariadbRootPasswordSet: Boolean(obj.mariadbRootPasswordSet),
     hosts,
     updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : Date.now(),
@@ -924,7 +946,7 @@ export function generateMariaDbCnf(prefix: string): string {
   const p = resolve(prefix)
   return [
     "# Managed by FREE-CODE Dev Server — internal Unix socket only (Android safe)",
-    "[mysqld]",
+    "[mariadbd]",
     "skip-networking",
     `datadir = ${join(p, "var", "lib", "mysql")}`,
     `tmpdir = ${join(p, "tmp")}`,
@@ -1444,14 +1466,16 @@ export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise
   const phpBin = findBin(p, ["bin/php"])
   const mariaBin = findBin(p, ["bin/mariadbd", "bin/mysqld"])
   const composerBin = findBin(p, ["bin/composer"])
+  const cloudflaredBin = findBin(p, ["bin/cloudflared"])
 
-  const [apacheVer, nginxVer, lightVer, phpVer, mariaVer, composerVer, ssl] = await Promise.all([
+  const [apacheVer, nginxVer, lightVer, phpVer, mariaVer, composerVer, cloudflaredVer, ssl] = await Promise.all([
     detectVersion(httpdBin, ["-v"]),
     detectVersion(nginxBin, ["-v"]),
     detectVersion(lightBin, ["-v"]),
     detectVersion(phpBin, ["-v"]),
     detectVersion(mariaBin, ["--version"]),
     detectVersion(composerBin, ["--version"]),
+    detectVersion(cloudflaredBin, ["--version"]),
     checkSslStatus(p),
   ])
 
@@ -1631,6 +1655,11 @@ export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise
       ...pack,
       missingPackages,
     },
+    cloudflared: {
+      installed: Boolean(cloudflaredBin),
+      version: cloudflaredVer,
+    },
+    tunnels: listDevServerTunnels(p),
     lastInstall: snapshotInstallState(),
     effectiveHosts,
   }
@@ -1701,7 +1730,7 @@ export async function controlDevServerService(
   action: DevServerServiceAction,
   target: DevServerServiceTarget = "all",
   prefix = getDevServerPrefix(),
-): Promise<{ ok: boolean; status: DevServerStatusSnapshot; message: string }> {
+): Promise<{ ok: boolean; status: DevServerStatusSnapshot; message: string; openUrl?: string | null }> {
   const config = loadDevServerConfig()
   const p = resolve(prefix)
   const httpdBin = findBin(p, ["bin/httpd"])
@@ -1741,6 +1770,33 @@ export async function controlDevServerService(
     }
     if (t === "all" || t === "php-fpm") await stopByPidFile(getPidFilePath(p, "php-fpm"))
     if (t === "all" || t === "mariadb") await stopByPidFile(getPidFilePath(p, "mariadb"))
+    if (t === "all") await stopAllDevServerTunnels(p)
+  }
+
+  const readLogTail = (logPath: string, maxLines = 12): string => {
+    try {
+      if (!existsSync(logPath)) return ""
+      const raw = readFileSync(logPath, "utf8")
+      return raw.split(/\r?\n/).filter((l) => l.trim().length > 0).slice(-maxLines).join(" | ")
+    } catch {
+      return ""
+    }
+  }
+
+  const ensureMariaSockSymlink = () => {
+    const srcSock = join(p, "var", "run", "mysqld.sock")
+    const tmpSock = join(p, "tmp", "mysqld.sock")
+    if (!existsSync(srcSock)) return
+    try {
+      mkdirSync(join(p, "tmp"), { recursive: true })
+      try {
+        lstatSync(tmpSock)
+        unlinkSync(tmpSock)
+      } catch {}
+      symlinkSync(srcSock, tmpSock)
+    } catch {
+      // Non-fatal compatibility symlink
+    }
   }
 
   const startFpm = async () => {
@@ -1751,7 +1807,14 @@ export async function controlDevServerService(
       ["-y", join(p, "etc", "php-fpm.d", "freecode.conf"), "-c", join(p, "etc", "php", "php.ini")],
       10_000,
     )
-    return res.ok ? "" : res.stderr || res.stdout || "Failed to start PHP-FPM"
+    if (!res.ok) return res.stderr || res.stdout || "Failed to start PHP-FPM"
+    const fpmSock = join(p, "var", "run", "php-fpm.sock")
+    const fpmPidFile = getPidFilePath(p, "php-fpm")
+    for (let i = 0; i < 16; i++) {
+      if (readLivePid(fpmPidFile) && existsSync(fpmSock)) return ""
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    return readLivePid(fpmPidFile) ? "" : readLogTail(join(p, "var", "log", "php-fpm.log")) || "PHP-FPM did not become ready."
   }
 
   const startApache = async () => {
@@ -1824,19 +1887,77 @@ export async function controlDevServerService(
 
   const startMariaDb = async () => {
     if (!mariaBin) return "MariaDB is not installed."
-    if (readLivePid(getPidFilePath(p, "mariadb"))) return ""
-    const dataDir = join(p, "var", "lib", "mysql")
-    mkdirSync(dataDir, { recursive: true })
-    if (!existsSync(join(dataDir, "mysql")) && mariaInitBin) {
-      await runExec(mariaInitBin, [`--datadir=${dataDir}`], 60_000)
+    const pidFile = getPidFilePath(p, "mariadb")
+    const sockFile = join(p, "var", "run", "mysqld.sock")
+    if (readLivePid(pidFile)) {
+      ensureMariaSockSymlink()
+      return ""
     }
+    const dataDir = join(p, "var", "lib", "mysql")
+    const runDir = join(p, "var", "run")
+    const logDir = join(p, "var", "log")
+    const tmpDir = join(p, "tmp")
+    const mariaLog = join(logDir, "mariadb.log")
+    for (const dir of [dataDir, runDir, logDir, tmpDir]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    if (!existsSync(join(dataDir, "mysql"))) {
+      if (!mariaInitBin) {
+        return "MariaDB data directory missing and mariadb-install-db not found."
+      }
+      const initRes = await runExec(mariaInitBin, [`--datadir=${dataDir}`], 60_000)
+      if (!initRes.ok && !existsSync(join(dataDir, "mysql"))) {
+        return `MariaDB init failed: ${(initRes.stderr || initRes.stdout || "unknown error").slice(-300)}`
+      }
+    }
+    let logFd: number | null = null
+    try {
+      logFd = openSync(mariaLog, "a")
+    } catch {}
+    let earlyExitCode: number | null = null
+    let spawnError = ""
     const child = spawn(
       mariaBin,
       [`--defaults-extra-file=${join(p, "etc", "my.cnf.d", "freecode.cnf")}`],
-      { detached: true, stdio: "ignore", env: process.env },
+      {
+        detached: true,
+        stdio: logFd !== null ? ["ignore", logFd, logFd] : "ignore",
+        env: process.env,
+      },
     )
+    child.once("error", (err) => {
+      spawnError = err.message || "Failed to spawn MariaDB"
+    })
+    child.once("exit", (code) => {
+      earlyExitCode = code ?? -1
+    })
+    if (logFd !== null) {
+      try {
+        closeSync(logFd)
+      } catch {}
+    }
+
+    // Poll PID + Unix socket (matching ~/dds/dds readiness guarantee)
+    for (let i = 0; i < 30; i++) {
+      if (spawnError) return `MariaDB failed to start: ${spawnError}`
+      if (readLivePid(pidFile) && existsSync(sockFile)) {
+        ensureMariaSockSymlink()
+        child.unref()
+        return ""
+      }
+      if (earlyExitCode !== null) {
+        const tail = readLogTail(mariaLog, 12)
+        return tail ? `MariaDB exited (${earlyExitCode}): ${tail}` : `MariaDB exited prematurely (code ${earlyExitCode}).`
+      }
+      await new Promise((r) => setTimeout(r, 400))
+    }
     child.unref()
-    return ""
+    if (readLivePid(pidFile)) {
+      ensureMariaSockSymlink()
+      return ""
+    }
+    const tail = readLogTail(mariaLog, 12)
+    return tail ? `MariaDB did not become ready in time: ${tail}` : "MariaDB did not become ready in 12s. Check mariadb.log."
   }
 
   const startLite = async () => {
@@ -1933,10 +2054,22 @@ export async function controlDevServerService(
   }
 
   const status = await getDevServerStatus(p)
-  emitUpdated({ action, target, ok: errors.length === 0 })
+  let openUrl: string | null = null
+  if ((action === "start" || action === "start-ssl") && errors.length === 0) {
+    const engineKey: DevServerWebEngine =
+      target === "apache" || target === "nginx" || target === "lighttpd" || target === "lite"
+        ? target
+        : config.defaultEngine
+    const svc = status.services[engineKey]
+    if (svc?.running) {
+      openUrl = action === "start-ssl" && svc.sslUrl ? svc.sslUrl : svc.url ?? null
+    }
+  }
+  emitUpdated({ action, target, ok: errors.length === 0, openUrl })
   return {
     ok: errors.length === 0,
     status,
+    openUrl,
     message: errors.length === 0 ? `${action} (${target}) completed` : errors.join("; "),
   }
 }
@@ -2067,6 +2200,7 @@ export function updateDevServerSettings(
     phpProfile: DevServerPhpProfile
     defaultRoot: string
     sslAutoRenew: boolean
+    autoOpenBrowser: boolean
     rotateBlowfishSecret: boolean
   }>,
   prefix = getDevServerPrefix(),
@@ -2130,6 +2264,7 @@ export function updateDevServerSettings(
         : cfg.phpProfile,
     defaultRoot: nextRoot,
     sslAutoRenew: typeof patch.sslAutoRenew === "boolean" ? patch.sslAutoRenew : cfg.sslAutoRenew,
+    autoOpenBrowser: typeof patch.autoOpenBrowser === "boolean" ? patch.autoOpenBrowser : cfg.autoOpenBrowser,
     blowfishSecret: patch.rotateBlowfishSecret ? randomBytes(32).toString("hex") : cfg.blowfishSecret,
     hosts: nextHosts,
   }
@@ -2150,6 +2285,15 @@ function resolveLogFilePath(logRoot: string, service: DevServerLogService, host?
   if (service === "lite") return join(logRoot, "php-lite.log")
   if (service === "php-fpm") return join(logRoot, "php-fpm.log")
   if (service === "mariadb") return join(logRoot, "mariadb.log")
+  if (service === "cloudflared") {
+    const slug = host ? validateHostSlug(host) : ""
+    if (slug) return join(logRoot, `cloudflared-${slug}.log`)
+    try {
+      const first = readdirSync(logRoot).find((f) => /^cloudflared-[a-z0-9_-]+\.log$/i.test(f))
+      if (first) return join(logRoot, first)
+    } catch {}
+    return join(logRoot, "cloudflared-default.log")
+  }
   if (service === "host") {
     const slug = validateHostSlug(String(host || ""))
     return join(logRoot, "apache2", `${slug}-error.log`)
@@ -2418,7 +2562,18 @@ export async function installDevServerPackages(
   packages: string[],
   prefix = getDevServerPrefix(),
 ): Promise<{ ok: boolean; installed: string[]; output: string; error?: string }> {
-  const pkgAllow = new Set<string>(["apache2", "nginx", "lighttpd", "php", "php-fpm", "php-gd", "mariadb", "composer", "openssl-tool"])
+  const pkgAllow = new Set<string>([
+    "apache2",
+    "nginx",
+    "lighttpd",
+    "php",
+    "php-fpm",
+    "php-gd",
+    "mariadb",
+    "composer",
+    "openssl-tool",
+    "cloudflared",
+  ])
   const dbUiAllow = new Set<string>(["adminer", "phpmyadmin"])
   const requested = packages.map((x) => String(x || "").trim().toLowerCase())
   const cleanPkgs = requested.filter((x) => pkgAllow.has(x))
@@ -2655,6 +2810,218 @@ export async function setMariaDbRootPassword(
   return { ok: true }
 }
 
+// ================= ON-DEMAND CLOUDFLARED (TRYCLOUDFLARE.COM) PUBLIC TUNNEL (next26.md Phase 3) =================
+
+export function parseTryCloudflareUrl(text: string): string | null {
+  const m = String(text || "").match(/https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com\b/i)
+  return m ? m[0] : null
+}
+
+function getTunnelsRegistryPath(prefix: string): string {
+  return join(resolve(prefix), "var", "run", "freecode-tunnels.json")
+}
+
+function getTunnelPidPath(prefix: string, id: string): string {
+  return join(resolve(prefix), "var", "run", `cloudflared-${id}.pid`)
+}
+
+function getTunnelLogPath(prefix: string, id: string): string {
+  return join(resolve(prefix), "var", "log", `cloudflared-${id}.log`)
+}
+
+function writeTunnelsRegistry(prefix: string, items: DevServerTunnelInfo[]): void {
+  atomicWriteFile(getTunnelsRegistryPath(prefix), JSON.stringify(items, null, 2) + "\n", 0o600)
+}
+
+export function listDevServerTunnels(prefix = getDevServerPrefix()): DevServerTunnelInfo[] {
+  const p = resolve(prefix)
+  const file = getTunnelsRegistryPath(p)
+  if (!existsSync(file)) return []
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown
+    if (!Array.isArray(raw)) return []
+    const live: DevServerTunnelInfo[] = []
+    let dirty = false
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue
+      const item = entry as DevServerTunnelInfo
+      const pid = readLivePid(getTunnelPidPath(p, String(item.id || "")))
+      if (pid) {
+        live.push({ ...item, pid, running: true })
+      } else {
+        dirty = true
+      }
+    }
+    if (dirty) {
+      try {
+        writeTunnelsRegistry(p, live)
+      } catch {}
+    }
+    return live
+  } catch {
+    return []
+  }
+}
+
+export async function startDevServerTunnel(
+  opts: { id?: string; port?: number; prefix?: string; timeoutMs?: number } = {},
+): Promise<{ ok: boolean; tunnel?: DevServerTunnelInfo; error?: string; warning?: string }> {
+  const p = resolve(opts.prefix || getDevServerPrefix())
+  const cloudflaredBin = findBin(p, ["bin/cloudflared"])
+  if (!cloudflaredBin) {
+    return {
+      ok: false,
+      error: "cloudflared is not installed. Tap Install cloudflared (~6.5 MB) to enable trycloudflare.com sharing.",
+    }
+  }
+
+  const config = loadDevServerConfig()
+  const status = await getDevServerStatus(p)
+  const id = validateHostSlug(String(opts.id || config.defaultEngine || "default"))
+  let targetPort: number
+  if (opts.port !== undefined) {
+    targetPort = validatePort(opts.port)
+  } else if (id === "apache" || id === "nginx" || id === "lighttpd" || id === "lite") {
+    targetPort = status.services[id].activePort ?? status.services[id].port ?? config.defaultPort
+  } else {
+    const host = status.effectiveHosts.find((h) => h.name === id)
+    targetPort = host ? host.activePort : config.defaultPort
+  }
+
+  const existing = listDevServerTunnels(p).find((t) => t.id === id && t.targetPort === targetPort && t.running)
+  if (existing) {
+    return { ok: true, tunnel: existing }
+  }
+
+  // Stop any prior tunnel for this same id first
+  await stopDevServerTunnel(id, p)
+
+  const runDir = join(p, "var", "run")
+  const logDir = join(p, "var", "log")
+  mkdirSync(runDir, { recursive: true })
+  mkdirSync(logDir, { recursive: true })
+  const logFile = getTunnelLogPath(p, id)
+  writeFileSync(logFile, "", "utf8")
+  const pidFile = getTunnelPidPath(p, id)
+  const startedAt = Date.now()
+  const timeoutMs = Math.min(35_000, Math.max(5_000, opts.timeoutMs ?? 20_000))
+
+  const publicUrl = await new Promise<{ url: string | null; pid: number | null; err: string | null }>((resolvePromise) => {
+    let foundUrl: string | null = null
+    let settled = false
+    let buf = ""
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(
+        cloudflaredBin,
+        ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${targetPort}`],
+        { detached: true, stdio: ["ignore", "pipe", "pipe"], env: process.env },
+      )
+    } catch (err) {
+      resolvePromise({ url: null, pid: null, err: (err as Error).message || "Failed to spawn cloudflared" })
+      return
+    }
+
+    const done = (url: string | null, err: string | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (url && child.pid) {
+        atomicWriteFile(pidFile, `${child.pid}\n`, 0o644)
+        child.stdout?.removeAllListeners("data")
+        child.stderr?.removeAllListeners("data")
+        child.unref()
+      } else {
+        try {
+          child.kill("SIGTERM")
+        } catch {}
+      }
+      resolvePromise({ url, pid: child.pid ?? null, err })
+    }
+
+    const timer = setTimeout(() => {
+      const tail = buf.split(/\r?\n/).filter(Boolean).slice(-6).join(" | ")
+      done(null, tail || `Timed out waiting for trycloudflare.com URL (${Math.round(timeoutMs / 1000)}s).`)
+    }, timeoutMs)
+
+    const onData = (chunk: Buffer) => {
+      const text = chunk.toString("utf8")
+      buf = (buf + text).slice(-16_000)
+      try {
+        writeFileSync(logFile, buf, "utf8")
+      } catch {}
+      const match = parseTryCloudflareUrl(text) || parseTryCloudflareUrl(buf)
+      if (match && !foundUrl) {
+        foundUrl = match
+        done(match, null)
+      }
+    }
+
+    child.stdout?.on("data", onData)
+    child.stderr?.on("data", onData)
+    child.once("error", (err) => done(null, err.message || "cloudflared error"))
+    child.once("exit", (code) => {
+      if (!foundUrl) {
+        const tail = buf.split(/\r?\n/).filter(Boolean).slice(-6).join(" | ")
+        done(null, tail || `cloudflared exited with code ${String(code)}`)
+      }
+    })
+  })
+
+  if (!publicUrl.url || !publicUrl.pid) {
+    return { ok: false, error: publicUrl.err || "Failed to start trycloudflare.com tunnel." }
+  }
+
+  const tunnel: DevServerTunnelInfo = {
+    id,
+    targetPort,
+    publicUrl: publicUrl.url,
+    running: true,
+    pid: publicUrl.pid,
+    startedAt,
+    error: null,
+  }
+  const nextList = [...listDevServerTunnels(p).filter((t) => t.id !== id), tunnel]
+  writeTunnelsRegistry(p, nextList)
+  emitUpdated({ action: "tunnel.started", tunnel })
+  const warning =
+    !config.mariadbRootPasswordSet
+      ? "Public HTTPS link is live. Set a MariaDB root password before sharing DB UI tools (/adminer, /phpmyadmin)."
+      : undefined
+  return { ok: true, tunnel, ...(warning ? { warning } : {}) }
+}
+
+export async function stopDevServerTunnel(
+  id = "all",
+  prefix = getDevServerPrefix(),
+): Promise<{ ok: boolean; stopped: string[] }> {
+  const p = resolve(prefix)
+  if (id === "all") {
+    return stopAllDevServerTunnels(p)
+  }
+  const cleanId = validateHostSlug(id)
+  await stopByPidFile(getTunnelPidPath(p, cleanId))
+  const next = listDevServerTunnels(p).filter((t) => t.id !== cleanId)
+  writeTunnelsRegistry(p, next)
+  emitUpdated({ action: "tunnel.stopped", id: cleanId })
+  return { ok: true, stopped: [cleanId] }
+}
+
+export async function stopAllDevServerTunnels(prefix = getDevServerPrefix()): Promise<{ ok: boolean; stopped: string[] }> {
+  const p = resolve(prefix)
+  const current = listDevServerTunnels(p)
+  const stopped: string[] = []
+  for (const t of current) {
+    await stopByPidFile(getTunnelPidPath(p, t.id))
+    stopped.push(t.id)
+  }
+  writeTunnelsRegistry(p, [])
+  if (stopped.length > 0) {
+    emitUpdated({ action: "tunnel.stopped", stopped })
+  }
+  return { ok: true, stopped }
+}
+
 // ================= THIN $PREFIX/bin/dds LOOPBACK CLI BRIDGE (next21.md Phase 6) =================
 
 export function buildDdsCliScript(prefix: string): string {
@@ -2700,6 +3067,21 @@ export function buildDdsCliScript(prefix: string): string {
     '    const mode = String(args[2] || "").toLowerCase();',
     '    if (mode !== "on" && mode !== "off") throw new Error("Usage: dds port auto <on|off>");',
     '    res = await call("PUT", "/api/experimental/devserver/settings", { autoPort: mode === "on" });',
+    '  } else if (cmd === "browser" && String(args[1] || "").toLowerCase() === "auto") {',
+    '    const mode = String(args[2] || "").toLowerCase();',
+    '    if (mode !== "on" && mode !== "off") throw new Error("Usage: dds browser auto <on|off>");',
+    '    res = await call("PUT", "/api/experimental/devserver/settings", { autoOpenBrowser: mode === "on" });',
+    '  } else if (cmd === "tunnel") {',
+    '    const sub = String(args[1] || "status").toLowerCase();',
+    '    if (sub === "start") {',
+    '      const arg2 = String(args[2] || "").trim();',
+    '      const payload = /^\\d+$/.test(arg2) ? { port: Number(arg2) } : arg2 ? { id: arg2 } : {};',
+    '      res = await call("POST", "/api/experimental/devserver/tunnel/start", payload);',
+    '    } else if (sub === "stop") {',
+    '      res = await call("POST", "/api/experimental/devserver/tunnel/stop", { id: args[2] || "all" });',
+    '    } else {',
+    '      res = await call("GET", "/api/experimental/devserver/tunnel");',
+    '    }',
     '  } else if (cmd === "hosts") res = await call("GET", "/api/experimental/devserver/hosts");',
     '  else if (cmd === "root") {',
     '    if (!args[1]) throw new Error("Usage: dds root <path>");',
@@ -2709,7 +3091,7 @@ export function buildDdsCliScript(prefix: string): string {
     '    const lines = encodeURIComponent(args[2] || "80");',
     '    res = await call("GET", "/api/experimental/devserver/logs?service=" + svc + "&lines=" + lines);',
     "  } else {",
-    '    console.log("Usage: dds <status|start|start-ssl|stop|restart|reload [all|apache|nginx|lighttpd|lite|php-fpm|mariadb]|use <apache|nginx|lighttpd|lite>|port auto <on|off>|hosts|root <path>|logs [service] [lines]>");',
+    '    console.log("Usage: dds <status|start|start-ssl|stop|restart|reload [target]|use <engine>|port auto <on|off>|browser auto <on|off>|tunnel <status|start [id|port]|stop [id|all]>|hosts|root <path>|logs [service] [lines]>");',
     "    process.exit(0);",
     "  }",
     "  console.log(JSON.stringify(res.json, null, 2));",

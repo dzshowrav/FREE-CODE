@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Pre-bundles latest SHA-256-verified Termux Dev Server packages (Apache2, PHP-FPM,
-# php-gd, Composer, OpenSSL, optional MariaDB) plus Adminer / phpMyAdmin into
-# app/src/<edition>/assets/devserver/ during CI builds.
+# Pre-bundles latest SHA-256-verified Termux Dev Server packages (Apache2, Nginx,
+# Lighttpd, PHP-FPM, php-gd, MariaDB, Composer, OpenSSL) plus Adminer / phpMyAdmin
+# into app/src/main/assets/devserver/ during CI single-APK release builds.
+# Note: cloudflared (~6.5 MB) is intentionally on-demand 1-tap install (next26.md).
 #
 # Usage:
-#   scripts/fetch-devserver-pack.sh <hybrid|full> [arm64-v8a|x86_64|armeabi-v7a|x86]
+#   scripts/fetch-devserver-pack.sh [full] [arm64-v8a|x86_64|armeabi-v7a|x86]
 
-EDITION="${1:-}"
+EDITION="${1:-full}"
 ABI="${2:-arm64-v8a}"
 
-if [[ "$EDITION" != "hybrid" && "$EDITION" != "full" ]]; then
-  echo "Usage: $0 <hybrid|full> [arm64-v8a|x86_64|armeabi-v7a|x86]" >&2
+if [[ "$EDITION" != "full" && "$EDITION" != "hybrid" ]]; then
+  echo "Usage: $0 [full] [arm64-v8a|x86_64|armeabi-v7a|x86]" >&2
   exit 1
 fi
 
@@ -28,7 +29,7 @@ case "$ABI" in
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT_DIR="${REPO_ROOT}/app/src/${EDITION}/assets/devserver"
+OUT_DIR="${REPO_ROOT}/app/src/main/assets/devserver"
 CACHE_DIR="${FREECODE_DEVSERVER_CACHE:-${REPO_ROOT}/.gradle/devserver-pack-cache/${TERMUX_ARCH}}"
 mkdir -p "${OUT_DIR}/packages" "${OUT_DIR}/dbui" "${CACHE_DIR}"
 

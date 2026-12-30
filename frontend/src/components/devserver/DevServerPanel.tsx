@@ -36,6 +36,7 @@ import type {
   DevServerStatusSnapshot,
 } from "../../types/opencode";
 import { triggerHaptic } from "../../utils/haptics";
+import { DirectoryBrowserModal } from "../DirectoryBrowserModal";
 import { ConfirmActionModal } from "../ui/ConfirmActionModal";
 import { CustomSwitch } from "../ui/CustomSwitch";
 import { FullScreenView } from "../ui/FullScreenView";
@@ -97,6 +98,8 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
   const [hostSsl, setHostSsl] = useState(false);
   const [hostFramework, setHostFramework] = useState<DevServerFramework>("auto");
   const [deleteHostTarget, setDeleteHostTarget] = useState<string | null>(null);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
 
   // Logs
   const [logService, setLogService] = useState<DevServerLogService>("apache");
@@ -206,6 +209,14 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
       setStatus(res.status);
       notify(res.message, res.ok ? "success" : "caution");
       if (res.status.services.mariadb.running) void loadDatabases();
+      if (
+        res.ok &&
+        res.openUrl &&
+        (action === "start" || action === "start-ssl") &&
+        res.status.config.autoOpenBrowser !== false
+      ) {
+        nativeBridge.openExternalUrl(res.openUrl);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Service action failed", "danger");
     } finally {
@@ -362,7 +373,7 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
   };
 
   const openPreview = (url: string) => {
-    window.open(url, "_blank", "noopener,noreferrer");
+    nativeBridge.openExternalUrl(url);
   };
 
   const openNewHost = () => {
@@ -415,13 +426,10 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
     }
   };
 
-  const editionInfo = nativeBridge.getEditionInfo();
-  const displayEdition = (editionInfo.currentEdition || status?.pack.edition || "lite").toUpperCase();
+  const displayEdition = "ALL-IN-ONE";
   const isInstallRunning = installing || Boolean(installState?.running);
   const canExtractOfflinePack =
-    (displayEdition === "HYBRID" || displayEdition === "FULL") &&
-    Boolean(status && status.pack.missingPackages.length > 0) &&
-    nativeBridge.isAndroidHost();
+    Boolean(status && status.pack.missingPackages.length > 0) && nativeBridge.isAndroidHost();
   const anyRunning = Boolean(
     status &&
       (status.services.apache.running ||
@@ -609,25 +617,25 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-[var(--fc-accent)]" />
               <h2 className="text-[14px] font-semibold text-[var(--fc-text-primary)]">
-                Edition &amp; Stack Health
+                Stack Health &amp; Controls
               </h2>
               <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[10px] font-semibold text-[var(--fc-accent)]">
                 {displayEdition}
               </span>
             </div>
-            {onOpenSwitchEdition && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenSwitchEdition();
-                }}
-                className="fc-focus-ring text-[11.5px] font-medium text-[var(--fc-accent)] hover:underline"
-              >
-                Switch Edition
-              </button>
-            )}
           </div>
+
+          <CustomSwitch
+            label="Auto-open browser on Start"
+            description="Opens active URL in your default Android browser"
+            checked={status?.config.autoOpenBrowser !== false}
+            onChange={(autoOpenBrowser) =>
+              void handleSettingsPatch(
+                { autoOpenBrowser },
+                autoOpenBrowser ? "Auto-open browser enabled" : "Auto-open browser disabled",
+              )
+            }
+          />
 
           <CustomSwitch
             label="Allow LAN sharing (0.0.0.0)"
@@ -762,6 +770,125 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
               </pre>
             </div>
           )}
+
+          {/* Public Tunnel (trycloudflare.com — on-demand ~6.5 MB) */}
+          <div className="pt-2 border-t border-[var(--fc-border)] space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Globe className="w-4 h-4 text-[var(--fc-accent)] shrink-0" />
+                <span className="text-[12.5px] font-semibold text-[var(--fc-text-primary)]">
+                  Public Tunnel (trycloudflare.com)
+                </span>
+              </div>
+              {status?.cloudflared?.installed ? (
+                <button
+                  type="button"
+                  disabled={tunnelBusy}
+                  onClick={() => {
+                    void (async () => {
+                      setTunnelBusy(true);
+                      try {
+                        const res = await opencodeClient.startDevServerTunnel({});
+                        setStatus(res.status);
+                        notify(res.ok && res.tunnel?.publicUrl ? `Tunnel live: ${res.tunnel.publicUrl}` : res.error || "Tunnel failed", res.ok ? "success" : "danger");
+                        if (res.warning) notify(res.warning, "caution");
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : "Tunnel failed", "danger");
+                      } finally {
+                        setTunnelBusy(false);
+                      }
+                    })();
+                  }}
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-60"
+                >
+                  {tunnelBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Globe className="w-3 h-3" />}
+                  Share Public
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy || isInstallRunning}
+                  onClick={() => {
+                    void (async () => {
+                      setBusy(true);
+                      setInstalling(true);
+                      setShowInstallBox(true);
+                      try {
+                        const res = await opencodeClient.installDevServerStack(["cloudflared"]);
+                        setStatus(res.status);
+                        if (res.status.lastInstall) setInstallState(res.status.lastInstall);
+                        notify(res.ok ? "Installed cloudflared" : res.error || "Install failed", res.ok ? "success" : "danger");
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : "Install failed", "danger");
+                      } finally {
+                        setInstalling(false);
+                        setBusy(false);
+                      }
+                    })();
+                  }}
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[11.5px] font-semibold disabled:opacity-60"
+                >
+                  <Download className="w-3 h-3" />
+                  Install cloudflared (~6.5 MB)
+                </button>
+              )}
+            </div>
+            {(status?.tunnels ?? []).length > 0 && (
+              <div className="space-y-1.5">
+                {(status?.tunnels ?? []).map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-caution)]/40 bg-[var(--fc-caution-soft)] px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10.5px] font-semibold text-[var(--fc-caution)]">
+                        Public · {t.id} (:{t.targetPort})
+                      </div>
+                      {t.publicUrl && (
+                        <div className="text-[11px] fc-mono text-[var(--fc-text-primary)] truncate">
+                          {t.publicUrl}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {t.publicUrl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void nativeBridge.writeClipboard(t.publicUrl!).then((ok) => notify(ok ? "Copied URL" : "Copy failed", ok ? "success" : "danger"))}
+                            className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)]"
+                            aria-label={`Copy ${t.id} tunnel URL`}
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openPreview(t.publicUrl!)}
+                            className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)]"
+                            aria-label={`Open ${t.id} tunnel URL`}
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void opencodeClient.stopDevServerTunnel(t.id).then((res) => {
+                            setStatus(res.status);
+                            notify(`Tunnel ${t.id} stopped`, "info");
+                          });
+                        }}
+                        className="fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/35 text-[var(--fc-danger)] text-[10.5px] font-semibold"
+                      >
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
 
         {/* 3. Virtual Hosts Section */}
@@ -1000,6 +1127,7 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
               { value: "lighttpd", label: "Lighttpd" },
               { value: "php-fpm", label: "PHP-FPM" },
               { value: "mariadb", label: "MariaDB" },
+              { value: "cloudflared", label: "Tunnel" },
               { value: "host", label: "Host" },
             ]}
             onChange={(svc) => {
@@ -1069,8 +1197,18 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
               className="w-full px-3 py-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[13px] text-[var(--fc-text-primary)]"
             />
           </label>
-          <label className="block space-y-1">
-            <span className="text-[12px] font-medium text-[var(--fc-text-secondary)]">Document root (absolute path)</span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium text-[var(--fc-text-secondary)]">Document root (absolute path)</span>
+              <button
+                type="button"
+                onClick={() => setFolderPickerOpen(true)}
+                className="fc-focus-ring inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--fc-accent)] hover:underline"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                Browse Folder
+              </button>
+            </div>
             <input
               required
               value={hostRoot}
@@ -1099,7 +1237,7 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
                 </button>
               </div>
             )}
-          </label>
+          </div>
           <div className="space-y-1">
             <span className="text-[12px] font-medium text-[var(--fc-text-secondary)]">Framework</span>
             <SegmentedControl<DevServerFramework>
@@ -1310,6 +1448,16 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
             }
           })();
         }}
+      />
+      <DirectoryBrowserModal
+        open={folderPickerOpen}
+        initialPath={hostRoot || status?.config.defaultRoot || "/storage/emulated/0"}
+        onClose={() => setFolderPickerOpen(false)}
+        onSelect={(selectedPath) => {
+          setFolderPickerOpen(false);
+          setHostRoot(selectedPath);
+        }}
+        onToast={onToast}
       />
     </FullScreenView>
   );

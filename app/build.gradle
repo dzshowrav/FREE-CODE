@@ -30,6 +30,8 @@ android {
 
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"${project.ext.packageVariant}\""
         buildConfigField "String", "FREECODE_VERSION_NAME", "\"${project.ext.versionTag}\""
+        buildConfigField "String", "APP_EDITION", '"full"'
+        buildConfigField "String", "EXPECTED_APK_PREFIX", '"FREE-CODE-"'
         buildConfigField "String", "GITHUB_OAUTH_CLIENT_ID", "\"${(System.getenv("GITHUB_OAUTH_CLIENT_ID") ?: System.getenv("FREECODE_GITHUB_CLIENT_ID") ?: "").replace("\"", "")}\""
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "dev.freecode.app"
@@ -47,25 +49,6 @@ android {
             .findAll { !it.isEmpty() }
         ndk {
             abiFilters(*targetAbis)
-        }
-    }
-
-    flavorDimensions "edition"
-    productFlavors {
-        lite {
-            dimension "edition"
-            buildConfigField "String", "APP_EDITION", '"lite"'
-            buildConfigField "String", "EXPECTED_APK_PREFIX", '"FREE-CODE-LITE-"'
-        }
-        hybrid {
-            dimension "edition"
-            buildConfigField "String", "APP_EDITION", '"hybrid"'
-            buildConfigField "String", "EXPECTED_APK_PREFIX", '"FREE-CODE-HYBRID-"'
-        }
-        full {
-            dimension "edition"
-            buildConfigField "String", "APP_EDITION", '"full"'
-            buildConfigField "String", "EXPECTED_APK_PREFIX", '"FREE-CODE-"'
         }
     }
 

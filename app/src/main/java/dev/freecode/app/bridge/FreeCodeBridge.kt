@@ -681,6 +681,25 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+        return runCatching {
+            val clean = url.trim()
+            if (clean.isEmpty() || clean.contains('\n') || clean.contains('\r') || clean.contains('\u0000')) {
+                return false
+            }
+            val uri = Uri.parse(clean)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            if (uri.host.isNullOrBlank()) return false
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
     fun openLocalFile(path: String, mime: String): Boolean {
         return runCatching {
             val file = resolveShareableFile(path) ?: return false

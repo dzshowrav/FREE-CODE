@@ -43,6 +43,7 @@ interface NativeInterface {
   installCppToolchain?(): void;
   shareLocalFile?(path: string, mime: string): boolean;
   openLocalFile?(path: string, mime: string): boolean;
+  openExternalUrl?(url: string): boolean;
   saveFileToDownloads?(path: string): string;
   readClipboard?(): string;
   writeClipboard?(text: string): boolean;
@@ -466,6 +467,21 @@ export const nativeBridge = {
 
   openLocalFile(path: string, mime: string): boolean {
     return getNative()?.openLocalFile?.(path, mime) ?? false;
+  },
+
+  openExternalUrl(url: string): boolean {
+    const clean = url.trim();
+    if (!/^https?:\/\//i.test(clean)) return false;
+    const native = getNative();
+    if (native?.openExternalUrl) {
+      return native.openExternalUrl(clean);
+    }
+    try {
+      window.open(clean, "_blank", "noopener,noreferrer");
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   saveFileToDownloads(path: string): { ok: boolean; location?: string; error?: string } {

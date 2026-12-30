@@ -5695,11 +5695,9 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       />,
     );
     expect(view.getByLabelText("Current app edition")).toHaveTextContent("Lite");
-    expect(view.getByText("Switch Edition")).toBeInTheDocument();
-    expect(view.getByText(/Your chats, workspaces, API keys & installed packages stay intact/i)).toBeInTheDocument();
-    fireEvent.click(view.getByRole("button", { name: /Hybrid/i }));
-    expect(switchSpy).toHaveBeenCalledWith("hybrid");
-    expect(openModal).toHaveBeenCalledTimes(1);
+    expect(view.getByText("All-in-One APK")).toBeInTheDocument();
+    expect(view.getByText("Flagship")).toBeInTheDocument();
+    expect(view.getByText("FREE-CODE-vX.Y.Z.apk")).toBeInTheDocument();
     switchSpy.mockRestore();
     view.unmount();
 
@@ -6001,6 +5999,8 @@ describe("FREE-CODE custom UI & DOM audit", () => {
         dbUi: ["adminer", "phpmyadmin"],
         missingPackages: [],
       },
+      cloudflared: { installed: false, version: "" },
+      tunnels: [],
       effectiveHosts: [
         {
           name: "default",
@@ -6047,14 +6047,19 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(view.getByText("Lite (php -S)")).toBeInTheDocument();
     expect(view.getByText("8080→8084")).toBeInTheDocument();
     expect(view.getByText("Auto Free Port")).toBeInTheDocument();
+    expect(view.getByText("Auto-open browser")).toBeInTheDocument();
+    expect(view.getByRole("button", { name: /Change Root/i })).toBeInTheDocument();
+    expect(view.getByRole("button", { name: /Install \(~6\.5 MB\)/i })).toBeInTheDocument();
     expect(onRunning).toHaveBeenCalledWith(true);
 
     // Switch through all 4 GitHub-style tabs
     fireEvent.click(view.getByRole("tab", { name: /Hosts/i }));
     expect(view.getByText("default")).toBeInTheDocument();
+    expect(view.getByRole("button", { name: /Edit default/i })).toBeInTheDocument();
     fireEvent.click(view.getByRole("tab", { name: /DB/i }));
     expect(view.getByRole("button", { name: /Adminer/i })).toBeInTheDocument();
     fireEvent.click(view.getByRole("tab", { name: /Logs/i }));
+    expect(view.getByRole("button", { name: "Tunnel" })).toBeInTheDocument();
     await waitFor(() => expect(view.getByText(/nginx ready/i)).toBeInTheDocument());
 
     fireEvent.click(view.getByRole("button", { name: /Expand full Dev Server view/i }));

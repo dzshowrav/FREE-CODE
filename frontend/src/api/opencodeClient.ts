@@ -4599,6 +4599,7 @@ export class OpencodeApiClient {
   ): Promise<{
     ok: boolean;
     message: string;
+    openUrl?: string | null;
     status: import("../types/opencode").DevServerStatusSnapshot;
   }> {
     return this.request("/api/experimental/devserver/service", {
@@ -4657,6 +4658,7 @@ export class OpencodeApiClient {
       phpProfile: import("../types/opencode").DevServerPhpProfile;
       defaultRoot: string;
       sslAutoRenew: boolean;
+      autoOpenBrowser: boolean;
       rotateBlowfishSecret: boolean;
       renewSsl: boolean;
     }>,
@@ -4664,6 +4666,37 @@ export class OpencodeApiClient {
     return this.request("/api/experimental/devserver/settings", {
       method: "PUT",
       body: JSON.stringify(patch),
+    });
+  }
+
+  async getDevServerTunnels(): Promise<{
+    data: import("../types/opencode").DevServerTunnelInfo[];
+    cloudflared: { installed: boolean; version: string };
+  }> {
+    return this.request("/api/experimental/devserver/tunnel");
+  }
+
+  async startDevServerTunnel(input: { id?: string; port?: number } = {}): Promise<{
+    ok: boolean;
+    tunnel?: import("../types/opencode").DevServerTunnelInfo;
+    error?: string;
+    warning?: string;
+    status: import("../types/opencode").DevServerStatusSnapshot;
+  }> {
+    return this.request("/api/experimental/devserver/tunnel/start", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async stopDevServerTunnel(id = "all"): Promise<{
+    ok: boolean;
+    stopped: string[];
+    status: import("../types/opencode").DevServerStatusSnapshot;
+  }> {
+    return this.request("/api/experimental/devserver/tunnel/stop", {
+      method: "POST",
+      body: JSON.stringify({ id }),
     });
   }
 

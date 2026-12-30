@@ -110,7 +110,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Android Kotlin/Java unit tests
-        run: ./gradlew testLiteDebugUnitTest --no-daemon
+        run: ./gradlew testDebugUnitTest --no-daemon
 
   build:
     name: Build APK
@@ -172,10 +172,10 @@ jobs:
         env:
           FREECODE_VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           GITHUB_OAUTH_CLIENT_ID: ${{ secrets.FREECODE_GITHUB_CLIENT_ID }}
-        run: ./gradlew assembleLiteDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon
 
       - name: Verify Debug APK signature and side-by-side isolation
-        run: scripts/verify-apk.sh app/build/outputs/apk/lite/debug/*.apk
+        run: scripts/verify-apk.sh app/build/outputs/apk/debug/*.apk
 
       - name: Assemble Release APK (on main or version tag)
         if: github.event_name == 'push'
@@ -191,54 +191,44 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/freecode-release.jks
             export KEYSTORE_PATH=/tmp/freecode-release.jks
           fi
-          ./gradlew assembleLiteRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon
           rm -f /tmp/freecode-release.jks
 
       - name: Verify Release APK signature and side-by-side isolation
         if: github.event_name == 'push'
         run: |
-          if ls app/build/outputs/apk/lite/release/*unsigned*.apk >/dev/null 2>&1; then
+          if ls app/build/outputs/apk/release/*unsigned*.apk >/dev/null 2>&1; then
             echo "ERROR: Unsigned release APK produced!"
-            ls -la app/build/outputs/apk/lite/release/
+            ls -la app/build/outputs/apk/release/
             exit 1
           fi
-          scripts/verify-apk.sh app/build/outputs/apk/lite/release/*.apk
+          scripts/verify-apk.sh app/build/outputs/apk/release/*.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: free-code-debug-apk
-          path: app/build/outputs/apk/lite/debug/*.apk
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: Upload Release APK artifact
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: free-code-release-apk
-          path: app/build/outputs/apk/lite/release/*.apk
+          path: app/build/outputs/apk/release/*.apk
 
-  release-editions:
-    name: Build Edition (${{ matrix.edition }})
+  build-release:
+    name: Build Flagship All-in-One APK
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - edition: lite
-            gradle_task: assembleLiteRelease
-            apk_prefix: FREE-CODE-LITE-
-          - edition: hybrid
-            gradle_task: assembleHybridRelease
-            apk_prefix: FREE-CODE-HYBRID-
-          - edition: full
-            gradle_task: assembleFullRelease
-            apk_prefix: FREE-CODE-
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: recursive
 
       - name: Set up JDK 17
@@ -268,13 +258,12 @@ jobs:
             ${{ runner.os }}-gradle-
 
       - name: Cache Dev Server Termux pack downloads
-        if: matrix.edition != 'lite'
         uses: actions/cache@v4
         with:
           path: .gradle/devserver-pack-cache
-          key: ${{ runner.os }}-devserver-${{ matrix.edition }}-arm64-${{ hashFiles('scripts/fetch-devserver-pack.sh') }}
+          key: ${{ runner.os }}-devserver-full-arm64-${{ hashFiles('scripts/fetch-devserver-pack.sh') }}
           restore-keys: |
-            ${{ runner.os }}-devserver-${{ matrix.edition }}-arm64-
+            ${{ runner.os }}-devserver-full-arm64-
 
       - name: Build frontend assets
         working-directory: frontend
@@ -294,14 +283,13 @@ jobs:
       - name: Make scripts executable
         run: chmod +x gradlew scripts/verify-apk.sh scripts/fetch-devserver-pack.sh
 
-      - name: Pre-bundle latest Dev Server offline pack (${{ matrix.edition }})
-        if: matrix.edition != 'lite'
+      - name: Pre-bundle latest Dev Server offline pack (All-in-One)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FREECODE_DEVSERVER_CACHE: ${{ github.workspace }}/.gradle/devserver-pack-cache/aarch64
-        run: scripts/fetch-devserver-pack.sh "${{ matrix.edition }}" arm64-v8a
+        run: scripts/fetch-devserver-pack.sh full arm64-v8a
 
-      - name: Assemble ${{ matrix.edition }} Release APK (arm64-v8a)
+      - name: Assemble Flagship Release APK (arm64-v8a)
         env:
           FREECODE_TARGET_ABIS: arm64-v8a
           FREECODE_VERSION_NAME: ${{ github.ref_name }}
@@ -315,106 +303,47 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/freecode-release.jks
             export KEYSTORE_PATH=/tmp/freecode-release.jks
           fi
-          ./gradlew "${{ matrix.gradle_task }}" --no-daemon
+          ./gradlew assembleRelease --no-daemon
           rm -f /tmp/freecode-release.jks
 
-      - name: Rename, verify signature & smoke-check APK contents
-        env:
-          TAG: ${{ github.ref_name }}
-          EDITION: ${{ matrix.edition }}
-          PREFIX: ${{ matrix.apk_prefix }}
-        run: |
-          SRC_DIR="app/build/outputs/apk/${EDITION}/release"
-          if ls "$SRC_DIR"/*unsigned*.apk >/dev/null 2>&1; then
-            echo "ERROR: Unsigned ${EDITION} release APK produced!"
-            ls -la "$SRC_DIR"
-            exit 1
-          fi
-          SRC_APK="$(ls -1 "$SRC_DIR"/*.apk | head -n 1)"
-          OUT_APK="dist-apks/${PREFIX}${TAG}.apk"
-          mkdir -p dist-apks
-          cp "$SRC_APK" "$OUT_APK"
-          scripts/verify-apk.sh "$OUT_APK"
-          if [ "$EDITION" = "hybrid" ]; then
-            echo "Running hybrid-edition offline Dev Server packaging smoke check..."
-            LISTING="$(unzip -l "$OUT_APK")"
-            for req in "assets/devserver/devserver-pack.json" "apache2" "nginx" "lighttpd" "php-fpm" "adminer"; do
-              echo "$LISTING" | grep -qi "$req" || { echo "ERROR: Missing $req inside $OUT_APK"; exit 1; }
-            done
-            echo "HYBRID_PACK_SMOKE_OK"
-          fi
-          if [ "$EDITION" = "full" ]; then
-            echo "Running full-edition offline Dev Server packaging smoke check..."
-            LISTING="$(unzip -l "$OUT_APK")"
-            for req in "assets/devserver/devserver-pack.json" "apache2" "nginx" "lighttpd" "php-fpm" "mariadb" "adminer" "phpmyadmin"; do
-              echo "$LISTING" | grep -qi "$req" || { echo "ERROR: Missing $req inside $OUT_APK"; exit 1; }
-            done
-            echo "FULL_PACK_SMOKE_OK"
-          fi
-          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
-
-      - name: Upload renamed edition APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: edition-apk-${{ matrix.edition }}
-          path: |
-            dist-apks/*.apk
-            dist-apks/*.sha256
-
-  publish-release:
-    name: Publish 3-Edition GitHub Release
-    needs: release-editions
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository for changelog
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download all 3 edition APK artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: edition-apk-*
-          path: release-apks
-          merge-multiple: true
-
-      - name: Verify shared signing cert & generate full What's Changed release notes
+      - name: Rename, verify signature, smoke-check & generate changelog
         env:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           CURR_TAG: ${{ github.ref_name }}
         run: |
-          ls -lh release-apks/
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          BT_DIR=$(ls -1d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
-          PREV_CERT=""
-          for apk in "release-apks/FREE-CODE-LITE-${CURR_TAG}.apk" "release-apks/FREE-CODE-HYBRID-${CURR_TAG}.apk" "release-apks/FREE-CODE-${CURR_TAG}.apk"; do
-            [ -f "$apk" ] || { echo "ERROR: Missing expected asset $apk"; exit 1; }
-            CERT=$("$BT_DIR/apksigner" verify --print-certs "$apk" | grep -m1 "certificate SHA-256 digest" || true)
-            echo "$(basename "$apk") -> $CERT"
-            if [ -n "$PREV_CERT" ] && [ "$CERT" != "$PREV_CERT" ]; then
-              echo "ERROR: Signing certificate mismatch across editions!"
-              exit 1
-            fi
-            PREV_CERT="$CERT"
+          SRC_DIR="app/build/outputs/apk/release"
+          if ls "$SRC_DIR"/*unsigned*.apk >/dev/null 2>&1; then
+            echo "ERROR: Unsigned release APK produced!"
+            ls -la "$SRC_DIR"
+            exit 1
+          fi
+          SRC_APK="$(ls -1 "$SRC_DIR"/*.apk | head -n 1)"
+          FNAME="FREE-CODE-${CURR_TAG}.apk"
+          OUT_APK="dist-apks/${FNAME}"
+          mkdir -p dist-apks
+          cp "$SRC_APK" "$OUT_APK"
+          scripts/verify-apk.sh "$OUT_APK"
+
+          echo "Running All-in-One offline Dev Server packaging smoke check..."
+          LISTING="$(unzip -l "$OUT_APK")"
+          for req in "assets/devserver/devserver-pack.json" "apache2" "nginx" "lighttpd" "php-fpm" "mariadb" "adminer" "phpmyadmin"; do
+            echo "$LISTING" | grep -qi "$req" || { echo "ERROR: Missing $req inside $OUT_APK"; exit 1; }
           done
+          echo "FULL_PACK_SMOKE_OK"
+
+          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          sz=$(stat -c%s "$OUT_APK")
+          mb=$(awk "BEGIN { printf \"%.1f MB\", $sz / 1048576 }")
+          sha=$(awk '{print $1}' "${OUT_APK}.sha256")
 
           git fetch --tags --force || true
           PREV_TAG="$(git tag --sort=-creatordate | grep -E '^v[0-9]+' | grep -v "^${CURR_TAG}$" | head -n 1 || true)"
           {
-            echo "## Editions (Same \`dev.freecode.app\` ID — Switch Anytime, Zero Data Loss)"
+            echo "## Flagship All-in-One APK (\`dev.freecode.app\`)"
             echo ""
-            echo "| Edition | APK Asset | Size | Pre-Bundled (Offline) | SHA-256 |"
-            echo "|---|---|---|---|---|"
-            for row in "Lite|FREE-CODE-LITE-${CURR_TAG}.apk|Core AI IDE + Node + Python + Git" "Hybrid|FREE-CODE-HYBRID-${CURR_TAG}.apk|Core + Apache2, Nginx, Lighttpd, PHP/FPM, Composer, Adminer" "Full (Flagship)|FREE-CODE-${CURR_TAG}.apk|Offline Apache2, Nginx, Lighttpd, PHP/FPM, MariaDB, Composer, Adminer, phpMyAdmin"; do
-              IFS='|' read -r label fname summary <<< "$row"
-              sz=$(stat -c%s "release-apks/$fname")
-              mb=$(awk "BEGIN { printf \"%.1f MB\", $sz / 1048576 }")
-              sha=$(awk '{print $1}' "release-apks/${fname}.sha256")
-              echo "| **${label}** | \`${fname}\` | ${mb} | ${summary} | \`${sha}\` |"
-            done
+            echo "| APK Asset | Size | Pre-Bundled (Offline) | SHA-256 |"
+            echo "|---|---|---|---|"
+            echo "| \`${FNAME}\` | ${mb} | Apache2, Nginx, Lighttpd, PHP/FPM, MariaDB, Composer, Adminer, phpMyAdmin *(+ on-demand cloudflared ~6.5 MB)* | \`${sha}\` |"
             echo ""
             echo "## What's Changed"
             echo ""
@@ -432,10 +361,18 @@ jobs:
           } > /tmp/release-notes.md
           cat /tmp/release-notes.md
 
-      - name: Create GitHub Release with all 3 APK editions
+      - name: Upload Flagship APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flagship-release-apk
+          path: |
+            dist-apks/*.apk
+            dist-apks/*.sha256
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release-apks/*.apk
+          files: dist-apks/*.apk
           body_path: /tmp/release-notes.md
           generate_release_notes: false
 
@@ -511,4 +448,4 @@ jobs:
           profile: ${{ matrix.profile }}
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: ./gradlew :app:connectedLiteDebugAndroidTest --no-daemon || (adb logcat -d -t 250 || true; exit 1)
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon || (adb logcat -d -t 250 || true; exit 1)

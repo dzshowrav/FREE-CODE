@@ -25,6 +25,7 @@ import {
   getDevServerStatus,
   loadDevServerConfig,
   normalizeAndValidateRoot,
+  parseTryCloudflareUrl,
   readDevServerLogs,
   updateDevServerHost,
   updateDevServerSettings,
@@ -152,9 +153,12 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     expect(phpHard).toContain("allow_url_fopen = Off")
     expect(phpHard).toContain("proc_open")
 
-    // MariaDB Android-safe socket-only
+    // MariaDB Android-safe socket-only ([mariadbd] section for Termux MariaDB 13+)
+    expect(maria).toContain("[mariadbd]")
     expect(maria).toContain("skip-networking")
     expect(maria).toContain(`datadir = ${join(syntheticPrefix, "var", "lib", "mysql")}`)
+    expect(maria).toContain(`log-error = ${join(syntheticPrefix, "var", "log", "mariadb.log")}`)
+    expect(cfg.autoOpenBrowser).toBe(true)
     expect(fpm).toContain("pm = ondemand")
     expect(pma).toContain(cfg.blowfishSecret)
     expect(pma).not.toContain("fbd91d09")
@@ -219,6 +223,9 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
       "DEVSERVER_SETTINGS_RE",
       "DEVSERVER_LOGS_RE",
       "DEVSERVER_DB_RE",
+      "DEVSERVER_TUNNEL_RE",
+      "DEVSERVER_TUNNEL_START_RE",
+      "DEVSERVER_TUNNEL_STOP_RE",
     ]) {
       expect(extSrc).toContain(reName)
     }
@@ -235,11 +242,15 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     expect(content.startsWith(`#!${join(cliPrefix, "bin", "node")}\n`)).toBe(true)
     expect(content).not.toContain("/usr/bin/env")
     expect(content.replaceAll(cliPrefix, "/fc")).not.toContain("com.termux")
-    for (const cmd of ["status", "start", "start-ssl", "stop", "restart", "reload", "use", "port", "hosts", "root", "logs"]) {
+    for (const cmd of ["status", "start", "start-ssl", "stop", "restart", "reload", "use", "port", "browser", "tunnel", "hosts", "root", "logs"]) {
       expect(content).toContain(`"${cmd}"`)
     }
     const extSrc = readFileSync(join(import.meta.dir, "../src/freecode-extensions.ts"), "utf8")
     expect(extSrc).toContain("ensureDdsCliWrapper()")
+    expect(parseTryCloudflareUrl("INF |  https://warm-sunset-42.trycloudflare.com  |")).toBe(
+      "https://warm-sunset-42.trycloudflare.com",
+    )
+    expect(parseTryCloudflareUrl("https://evil.example.com/fake")).toBeNull()
   })
 
   it("generates isolated Nginx & Lighttpd configs and auto-picks free parallel ports (next24.md Phase 2)", async () => {

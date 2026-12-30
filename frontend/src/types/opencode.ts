@@ -579,7 +579,17 @@ export type DevServerPhpProfile = "laravel-dev" | "hardened";
 export type DevServerFramework = "auto" | "laravel" | "php";
 export type DevServerServiceTarget = "all" | "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb";
 export type DevServerServiceAction = "start" | "start-ssl" | "stop" | "restart" | "reload";
-export type DevServerLogService = "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb" | "host";
+export type DevServerLogService = "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb" | "cloudflared" | "host";
+
+export interface DevServerTunnelInfo {
+  id: string;
+  targetPort: number;
+  publicUrl: string | null;
+  running: boolean;
+  pid: number | null;
+  startedAt: number;
+  error: string | null;
+}
 
 export interface DevServerEnginePorts {
   apache: { http: number; ssl: number };
@@ -649,6 +659,7 @@ export interface DevServerStatusSnapshot {
     defaultSslPort: number;
     defaultRoot: string;
     sslAutoRenew: boolean;
+    autoOpenBrowser?: boolean;
     mariadbRootPasswordSet: boolean;
     hasBlowfishSecret: boolean;
     hosts: DevServerHost[];
@@ -683,6 +694,11 @@ export interface DevServerStatusSnapshot {
     dbUi: string[];
     missingPackages: string[];
   };
+  cloudflared?: {
+    installed: boolean;
+    version: string;
+  };
+  tunnels?: DevServerTunnelInfo[];
   lastInstall?: DevServerInstallState;
   effectiveHosts: DevServerEffectiveHost[];
 }

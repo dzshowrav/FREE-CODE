@@ -9,7 +9,7 @@ import {
 } from "../src/freecode-core-mcp"
 import { setDevServerEventEmitter } from "../src/freecode-devserver"
 import {
-  ALL_18_DEVSERVER_TOOL_NAMES,
+  ALL_21_DEVSERVER_TOOL_NAMES,
   registerDevServerMcpTools,
   type DevServerPermissionMode,
 } from "../src/freecode-devserver-mcp"
@@ -58,11 +58,11 @@ afterEach(() => {
 })
 
 describe("Direct AI Dev Server MCP Tools (next21.md Phase 5)", () => {
-  it("registers all 18 devserver_* tools cleanly", () => {
+  it("registers all 21 devserver_* tools cleanly (including tunnel tools)", () => {
     setup()
     const registered = new Set(listCoreMcpTools().map((t) => t.name))
-    expect(ALL_18_DEVSERVER_TOOL_NAMES.length).toBe(18)
-    for (const name of ALL_18_DEVSERVER_TOOL_NAMES) {
+    expect(ALL_21_DEVSERVER_TOOL_NAMES.length).toBe(21)
+    for (const name of ALL_21_DEVSERVER_TOOL_NAMES) {
       expect(registered.has(name)).toBe(true)
     }
   })
@@ -123,5 +123,13 @@ describe("Direct AI Dev Server MCP Tools (next21.md Phase 5)", () => {
     const delOk = await callTool("devserver_delete_host", { name: "shop", confirm: true })
     expect(delOk.isError).toBe(false)
     expect(delOk.text).not.toContain('"name": "shop"')
+
+    // Tunnel tools permission matrix (next26.md Phase 3)
+    currentMode = "readonly"
+    expect((await callTool("devserver_tunnel_status", {})).isError).toBe(false)
+    expect((await callTool("devserver_tunnel_start", {})).text).toContain("Read Only")
+    currentMode = "ask"
+    expect((await callTool("devserver_tunnel_start", {})).text).toContain("confirm: true")
+    expect((await callTool("devserver_tunnel_stop", {})).text).toContain("confirm: true")
   })
 })

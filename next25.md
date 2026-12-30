@@ -1,8 +1,8 @@
-# FREE-CODE `next25.md` — `v1.0.67` Bulletproof Plan
+# FREE-CODE `next25.md` — `v1.0.69` Bulletproof Plan
 ## Softaculous-Style 1-Click App Installer (WordPress · Laravel · CodeIgniter 4 · Symfony · Drupal · PHP Starter · DB UIs)
 
-> **Status:** Planned (`v1.0.67` — starts after `next24.md` / `v1.0.66` ships & passes live verification)
-> **Prerequisite:** `next24.md` (`v1.0.66` Foundation): `Apache2 + Nginx + Lighttpd + latest PHP/FPM 8.5.14`, fully parallel multi-port + auto free-port engine, and GitHub-style inline Dev Server sidebar with `Status | Hosts | DB | Logs`.
+> **Status:** Planned (`v1.0.69` — starts after `next26.md` / `v1.0.68` ships & passes live verification)
+> **Prerequisite:** `next24.md` (`v1.0.67`) + `next26.md` (`v1.0.68`): single flagship All-in-One APK (`FREE-CODE-vX.Y.Z.apk`) with `Apache2 + Nginx + Lighttpd + latest PHP/FPM 8.5.14 + MariaDB`, auto-start MariaDB polling, native Android browser launch, full Host Edit / Change Root, and on-demand `trycloudflare.com` tunnel.
 > **Standing Rules (HARD):**
 > - **Zero APK bloat:** Never bundle WordPress/Laravel/Symfony/Drupal archives inside the APK. Download on-demand from **official HTTPS sources only**, cache locally in `$PREFIX/var/cache/freecode-apps/` with SHA-256 verification.
 > - **Zero hardcoded secrets:** Always generate cryptographic random DB passwords (`crypto.randomBytes`), Laravel `APP_KEY`, and WordPress security salts. Never default to empty `root` password.
@@ -110,7 +110,7 @@ export interface InstalledDevServerApp {
      FLUSH PRIVILEGES;
      ```
    - Escape safely via strict regex validation (`validateDatabaseName` / `validateDbUser`) — zero raw user input in SQL!
-   - If MariaDB is NOT installed (e.g., `HYBRID` edition), gracefully offer **SQLite** (for Laravel/Symfony/CI4/PHP Starter) OR prompt 1-tap `Install MariaDB` for WordPress/Drupal!
+   - If MariaDB is not running or missing, gracefully offer **SQLite** (for Laravel/Symfony/CI4/PHP Starter) OR prompt 1-tap `Start / Install MariaDB` for WordPress/Drupal!
 2. **Rollback-on-Failure Transaction:**
    - Track every step created during install (`createdDir`, `createdDb`, `createdDbUser`, `createdHost`).
    - If step 5 or 6 fails mid-way, automatically roll back the partial dir/DB/host (unless user keeps logs for debugging), emit clear `install.app.failed` error, and NEVER leave broken orphan hosts or corrupt `.env` files!
@@ -179,9 +179,9 @@ Update `opencode-runtime/tests/devserver-mcp-tools.test.ts` to assert all 7 tool
 - **Installed card:** Live dot + app name + `engine :activePort ↗` pill + **`Open Site`**, **`Admin`**, **`Engine Switch`**, **`Backup SQL`**, **`Clone`**, **`Ask AI`** (e.g., debug/customize installed app), and **`Uninstall`** (`ConfirmActionModal` with explicit checkboxes for *Remove files* and *Drop database*).
 - Zero native stock HTML chrome, zero undefined `--fc-*` tokens, `React.lazy` loaded (keep cold entry `< 500 kB`).
 
-### Phase 5 — Verification & `v1.0.67` Release
+### Phase 5 — Verification & `v1.0.69` Release
 - [ ] `bun test opencode-runtime/tests/` (including `devserver-apps.test.ts` + updated MCP tests).
 - [ ] Real-device smoke install of **`php-starter`** (offline), plus verified download/extract/DB-provision flow for **`wordpress`** and **`laravel`**.
 - [ ] Verify backup `.sql.gz` restore sanity & rollback-on-failure leaves zero orphaned host/DB/dir.
 - [ ] Frontend `tsc --noEmit` + `vitest` + `vite build` (`index-*.js < 500 kB`).
-- [ ] Full CI GREEN + 3-edition APK release `v1.0.67` with complete `## What's Changed` changelog.
+- [ ] Full CI GREEN + single flagship APK release `FREE-CODE-v1.0.69.apk` with complete `## What's Changed` changelog.

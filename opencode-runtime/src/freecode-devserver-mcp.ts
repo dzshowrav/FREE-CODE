@@ -1,15 +1,17 @@
 /**
  * Dedicated Permission-Gated AI Dev Server Tools (`freecode-core` MCP, next21.md Phase 5).
  *
- * Registers all 18 Dev Server tools:
- *   - Read (4):        devserver_status, devserver_list_hosts, devserver_read_logs, devserver_list_databases
- *   - Write (11):      devserver_install_stack, devserver_start, devserver_stop, devserver_restart,
+ * Registers all 21 Dev Server tools:
+ *   - Read (5):        devserver_status, devserver_list_hosts, devserver_read_logs, devserver_list_databases,
+ *                      devserver_tunnel_status
+ *   - Write (13):      devserver_install_stack, devserver_start, devserver_stop, devserver_restart,
  *                      devserver_create_host, devserver_update_host, devserver_set_root,
- *                      devserver_set_settings, devserver_generate_ssl, devserver_create_database, devserver_sql_query
+ *                      devserver_set_settings, devserver_generate_ssl, devserver_create_database, devserver_sql_query,
+ *                      devserver_tunnel_start, devserver_tunnel_stop
  *   - Destructive (3): devserver_delete_host, devserver_drop_database, devserver_uninstall
  *
  * Permission rules:
- *   - `readonly`: blocks all write & destructive tools (allows all 4 reads).
+ *   - `readonly`: blocks all write & destructive tools (allows all 5 reads).
  *   - `ask`:      requires explicit `confirm: true` on write & destructive tools.
  *   - `full`:     write tools execute directly; destructive tools ALWAYS require `confirm: true`.
  */
@@ -29,8 +31,11 @@ import {
   installDevServerPackages,
   isWebEngine,
   listDevServerDatabases,
+  listDevServerTunnels,
   readDevServerLogs,
   runDevServerSql,
+  startDevServerTunnel,
+  stopDevServerTunnel,
   updateDevServerHost,
   updateDevServerSettings,
   type DevServerBindMode,
@@ -45,13 +50,14 @@ import {
 
 export type DevServerPermissionMode = "readonly" | "ask" | "full"
 
-export const ALL_18_DEVSERVER_TOOL_NAMES = [
-  // Read (4)
+export const ALL_21_DEVSERVER_TOOL_NAMES = [
+  // Read (5)
   "devserver_status",
   "devserver_list_hosts",
   "devserver_read_logs",
   "devserver_list_databases",
-  // Write (11)
+  "devserver_tunnel_status",
+  // Write (13)
   "devserver_install_stack",
   "devserver_start",
   "devserver_stop",
@@ -63,11 +69,16 @@ export const ALL_18_DEVSERVER_TOOL_NAMES = [
   "devserver_generate_ssl",
   "devserver_create_database",
   "devserver_sql_query",
+  "devserver_tunnel_start",
+  "devserver_tunnel_stop",
   // Destructive (3)
   "devserver_delete_host",
   "devserver_drop_database",
   "devserver_uninstall",
 ] as const
+
+/** @deprecated Alias kept for backward compatibility with older tests */
+export const ALL_18_DEVSERVER_TOOL_NAMES = ALL_21_DEVSERVER_TOOL_NAMES
 
 function checkWritePermission(mode: DevServerPermissionMode, confirm: unknown, actionLabel: string): void {
   if (mode === "readonly") {
@@ -133,11 +144,11 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_read_logs",
-      description: "Read tail lines from Apache, Nginx, Lighttpd, Lite, PHP-FPM, MariaDB, or per-host error logs (strict allowlist).",
+      description: "Read tail lines from Apache, Nginx, Lighttpd, Lite, PHP-FPM, MariaDB, Cloudflare tunnel, or per-host error logs (strict allowlist).",
       inputSchema: {
         type: "object",
         properties: {
-          service: { type: "string", enum: ["apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb", "host"] },
+          service: { type: "string", enum: ["apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb", "cloudflared", "host"] },
           host: { type: "string", description: "Required when service is 'host'" },
           lines: { type: "number", description: "Max tail lines (10-500, default 120)" },
         },
@@ -167,7 +178,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_install_stack",
-      description: "Install or update allowlisted Dev Server packages (apache2, nginx, lighttpd, php, php-fpm, php-gd, mariadb, composer, openssl-tool, adminer, phpmyadmin).",
+      description: "Install or update allowlisted Dev Server packages (apache2, nginx, lighttpd, php, php-fpm, php-gd, mariadb, composer, openssl-tool, adminer, phpmyadmin, cloudflared).",
       inputSchema: {
         type: "object",
         properties: {
@@ -362,6 +373,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
           bindMode: { type: "string", enum: ["localhost", "lan"] },
           phpProfile: { type: "string", enum: ["laravel-dev", "hardened"] },
           sslAutoRenew: { type: "boolean" },
+          autoOpenBrowser: { type: "boolean" },
           rotateBlowfishSecret: { type: "boolean" },
           confirm: { type: "boolean" },
         },
@@ -387,6 +399,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
             ? (args.phpProfile as DevServerPhpProfile)
             : undefined,
         sslAutoRenew: typeof args.sslAutoRenew === "boolean" ? args.sslAutoRenew : undefined,
+        autoOpenBrowser: typeof args.autoOpenBrowser === "boolean" ? args.autoOpenBrowser : undefined,
         rotateBlowfishSecret: Boolean(args.rotateBlowfishSecret),
       })
       await controlDevServerService("reload", "all").catch(() => {})
@@ -502,6 +515,60 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
       const name = String(args.name || "")
       checkDestructivePermission(getMode(), args.confirm, `drop database "${name}"`)
       return jsonText(await dropDevServerDatabase(name))
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "devserver_tunnel_status",
+      description: "Inspect cloudflared installation status and all live trycloudflare.com public HTTPS tunnels.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+    async () => {
+      const status = await getDevServerStatus()
+      return jsonText({ cloudflared: status.cloudflared, tunnels: listDevServerTunnels() })
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "devserver_tunnel_start",
+      description: "Start a free trycloudflare.com public HTTPS quick tunnel for a local Dev Server engine or virtual host (requires on-demand cloudflared ~6.5 MB).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Engine ('apache'|'nginx'|'lighttpd'|'lite') or host slug" },
+          port: { type: "number", description: "Optional explicit local port (1024-65535)" },
+          confirm: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+    },
+    async (args) => {
+      const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined
+      const port = args.port !== undefined ? Number(args.port) : undefined
+      checkWritePermission(getMode(), args.confirm, `start public trycloudflare.com tunnel (${id || "default"})`)
+      return jsonText(await startDevServerTunnel({ id, port }))
+    },
+  )
+
+  registerCoreMcpTool(
+    {
+      name: "devserver_tunnel_stop",
+      description: "Stop one or all active trycloudflare.com public tunnels.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Tunnel id or 'all' (default 'all')" },
+          confirm: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+    },
+    async (args) => {
+      const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : "all"
+      checkWritePermission(getMode(), args.confirm, `stop public trycloudflare.com tunnel (${id})`)
+      return jsonText(await stopDevServerTunnel(id))
     },
   )
 
