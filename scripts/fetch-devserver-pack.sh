@@ -197,7 +197,10 @@ def parse_packages_index(raw_text: str):
                 pkg = current["Package"]
                 index[pkg] = current
                 for prov in current.get("Provides", "").split(","):
-                    pname = prov.strip().split()[0].split("(")[0].strip()
+                    parts = prov.strip().split()
+                    if not parts:
+                        continue
+                    pname = parts[0].split("(")[0].strip()
                     if pname:
                         provides_map.setdefault(pname, pkg)
             current = {}
