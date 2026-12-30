@@ -69,6 +69,8 @@ interface SessionDrawerProps {
   onOpenToolsHub?: () => void;
   onOpenFiles?: () => void;
   onOpenTerminal?: () => void;
+  onOpenDevServer?: () => void;
+  devServerRunning?: boolean;
   onOpenInspector?: () => void;
   onOpenSecurity?: () => void;
   onOpenDevTools?: () => void;
@@ -138,6 +140,8 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onOpenToolsHub,
   onOpenFiles,
   onOpenTerminal,
+  onOpenDevServer,
+  devServerRunning = false,
   onOpenInspector,
   onOpenSecurity,
   onOpenDevTools,
@@ -254,6 +258,15 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
               }
             : undefined
         }
+        onOpenDevServer={
+          onOpenDevServer
+            ? () => {
+                onOpenDevServer();
+                if (isMobileDrawer) onCloseMobile();
+              }
+            : undefined
+        }
+        devServerRunning={devServerRunning}
         onOpenSettings={
           onOpenSettings
             ? () => {

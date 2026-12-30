@@ -26,7 +26,9 @@ import {
 } from "lucide-react";
 import { TerminalLogo } from "./ui/TerminalLogo";
 import type {
+  AppEdition,
   AppUpdateState,
+  EditionAssetInfo,
   CustomProviderConfig,
   IntegrationInfo,
   ModelInfo,
@@ -755,9 +757,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 App Updates
               </h2>
             </div>
-            <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-secondary)] shrink-0">
-              v{appUpdateState?.currentVersion || (typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.0")}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span
+                aria-label="Current app edition"
+                className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--fc-accent)]"
+              >
+                {(() => {
+                  const ed = appUpdateState?.currentEdition || nativeBridge.getEditionInfo().currentEdition || "lite";
+                  return ed.charAt(0).toUpperCase() + ed.slice(1);
+                })()}
+              </span>
+              <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-secondary)]">
+                v{appUpdateState?.currentVersion || (typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.0")}
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-2 flex-wrap text-[12.5px]">
@@ -872,6 +885,87 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </button>
             ) : null}
           </div>
+
+          {/* Switch Edition (next21.md Phase 2) */}
+          {(() => {
+            const editionSnap = nativeBridge.getEditionInfo();
+            const activeEdition: AppEdition = appUpdateState?.currentEdition || editionSnap.currentEdition || "lite";
+            const items: EditionAssetInfo[] =
+              appUpdateState?.availableEditions && appUpdateState.availableEditions.length > 0
+                ? appUpdateState.availableEditions
+                : editionSnap.availableEditions;
+            const formatMb = (bytes: number) =>
+              bytes > 0 ? `${Math.round(bytes / (1024 * 1024))} MB` : "";
+            return (
+              <div className="pt-2.5 border-t border-[var(--fc-border)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[var(--fc-text-primary)]">
+                    Switch Edition
+                  </span>
+                  <span className="text-[10.5px] text-[var(--fc-text-muted)]">
+                    Same app ID &middot; zero data loss
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {items.map((item) => {
+                    const isCurrent = item.edition === activeEdition;
+                    const sizeLabel = formatMb(item.assetSize);
+                    const canSwitch = !isCurrent && item.available;
+                    return (
+                      <button
+                        key={item.edition}
+                        type="button"
+                        disabled={!canSwitch}
+                        onClick={() => {
+                          if (!canSwitch) return;
+                          triggerHaptic("confirm");
+                          const ok = nativeBridge.switchAppEdition(item.edition);
+                          if (ok) {
+                            notify(`Downloading ${item.label} edition…`, "info");
+                            onOpenUpdateModal?.();
+                          } else {
+                            notify(`${item.label} edition APK is not available in the latest release yet.`, "caution");
+                          }
+                        }}
+                        className={`fc-focus-ring text-left rounded-[var(--fc-radius-md)] border p-2.5 space-y-1 transition-colors ${
+                          isCurrent
+                            ? "border-[var(--fc-accent)]/60 bg-[var(--fc-accent-soft)]/50"
+                            : canSwitch
+                              ? "border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] hover:bg-[var(--fc-bg-hover)] cursor-pointer"
+                              : "border-[var(--fc-border)] bg-[var(--fc-bg-elevated)]/60 opacity-70 cursor-not-allowed"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[12px] font-semibold text-[var(--fc-text-primary)]">
+                            {item.label}
+                          </span>
+                          {isCurrent ? (
+                            <span className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[9.5px] font-semibold">
+                              Current
+                            </span>
+                          ) : sizeLabel ? (
+                            <span className="text-[10px] fc-mono text-[var(--fc-text-muted)]">
+                              {sizeLabel}
+                            </span>
+                          ) : (
+                            <span className="text-[9.5px] text-[var(--fc-text-muted)]">
+                              Pending
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] leading-snug text-[var(--fc-text-secondary)]">
+                          {item.summary}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10.5px] text-[var(--fc-text-muted)]">
+                  Your chats, workspaces, API keys &amp; installed packages stay intact.
+                </p>
+              </div>
+            );
+          })()}
         </section>
 
         {/* Agent Process Supervision */}

@@ -863,6 +863,20 @@ class FreeCodeBridge(
         }.getOrDefault(false)
     }
 
+    @JavascriptInterface
+    fun getEditionInfo(): String {
+        return runCatching {
+            appUpdateManager?.getEditionInfoJson()?.toString() ?: "{}"
+        }.getOrElse { "{}" }
+    }
+
+    @JavascriptInterface
+    fun switchAppEdition(targetEdition: String): Boolean {
+        return runCatching {
+            appUpdateManager?.switchEdition(targetEdition) ?: false
+        }.getOrDefault(false)
+    }
+
     private fun syncLiveKeyToExtensionGateway(providerId: String, apiKey: String): Boolean {
         val svc = serviceProvider() ?: return false
         return try {

@@ -649,6 +649,13 @@ class BootstrapManager(private val context: Context) {
             installOpencodeRuntime()
             ensureNpmCliInstalled()
             ensurePipIfMissing()
+            runCatching {
+                extractDevServerPackIfPresent { msg, pct ->
+                    onProgress(ProgressState(StepId.INSTALL_OPENCODE, msg, pct))
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Optional devserver pack extraction skipped: ${err.message}")
+            }
             patchShebangsInPrefix(prefixDir)
             ensurePackageManagerReady()
             verifyNodeExecutable()
@@ -831,10 +838,162 @@ class BootstrapManager(private val context: Context) {
         }
 
         val embeddedUsr = File(unpackDir, "data/data/com.termux/files/usr")
-        if (embeddedUsr.exists()) {
-            mergeDirectory(embeddedUsr, prefixDir)
+        val relocatedUsr = File(unpackDir, "data/data/dev.freecode.app/files/usr")
+        when {
+            embeddedUsr.exists() -> mergeDirectory(embeddedUsr, prefixDir)
+            relocatedUsr.exists() -> mergeDirectory(relocatedUsr, prefixDir)
         }
         unpackDir.deleteRecursively()
+    }
+
+    /**
+     * Extracts pre-bundled offline Dev Server packages and DB UI tools from APK assets
+     * (`assets/devserver/devserver-pack.json`) into `$PREFIX` on Hybrid and Full editions.
+     * Idempotent via SHA-256 stamp and never deletes existing packages on edition downgrade.
+     */
+    fun extractDevServerPackIfPresent(onProgress: (String, Int) -> Unit = { _, _ -> }): Boolean {
+        val manifestText = runCatching {
+            context.assets.open("devserver/devserver-pack.json").bufferedReader().use { it.readText() }
+        }.getOrNull() ?: return false
+        if (manifestText.isBlank()) return false
+
+        // Always sync devserver-pack.json so freecode-devserver.ts reads true edition & bundled list
+        runCatching {
+            val metaDst = File(prefixDir, "share/freecode-devserver/devserver-pack.json")
+            metaDst.parentFile?.mkdirs()
+            val metaTmp = File(metaDst.parentFile, "${metaDst.name}.tmp")
+            metaTmp.writeText(manifestText)
+            if (!metaTmp.renameTo(metaDst)) {
+                metaDst.writeText(manifestText)
+                metaTmp.delete()
+            }
+        }
+
+        val manifest = org.json.JSONObject(manifestText)
+        val packages = manifest.optJSONArray("packages") ?: org.json.JSONArray()
+        val dbUiAssets = manifest.optJSONArray("dbUiAssets") ?: org.json.JSONArray()
+        if (packages.length() == 0 && dbUiAssets.length() == 0) return false
+
+        val bundleSha = manifest.optString("bundleSha256", "").trim().lowercase()
+        val stampFile = File(prefixDir, "var/lib/freecode/devserver-pack.sha256")
+        val existingStamp = runCatching {
+            if (stampFile.exists()) stampFile.readText().trim().lowercase() else null
+        }.getOrNull()
+        if (shouldSkipDevServerPack(bundleSha, existingStamp)) return false
+
+        val staging = File(prefixDir, "tmp/devserver-pack-staging").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val total = (packages.length() + dbUiAssets.length()).coerceAtLeast(1)
+        var done = 0
+        try {
+            for (i in 0 until packages.length()) {
+                val entry = packages.optJSONObject(i) ?: continue
+                val relPath = entry.optString("path", "").trim()
+                val expectedSha = entry.optString("sha256", "").trim().lowercase()
+                val pkgName = entry.optString("name", relPath)
+                if (!isSafePackRelPath(relPath) || expectedSha.length != 64) {
+                    throw IllegalStateException("Invalid devserver package entry: $pkgName")
+                }
+                val debFile = File(staging, "${i}_${pkgName.replace(Regex("[^A-Za-z0-9._+-]"), "_")}.deb")
+                context.assets.open("devserver/$relPath").use { input ->
+                    BufferedOutputStream(FileOutputStream(debFile)).use { out ->
+                        input.copyTo(out, 16 * 1024)
+                    }
+                }
+                val actualSha = FileInputStream(debFile).use { sha256Hex(it) }.lowercase()
+                if (actualSha != expectedSha) {
+                    debFile.delete()
+                    throw IllegalStateException("SHA-256 mismatch for bundled $pkgName")
+                }
+                done++
+                val pct = 86 + (done * 6) / total
+                onProgress("Extracting Dev Server: $pkgName", pct.coerceAtMost(93))
+                extractDebIntoPrefix(debFile, staging)
+                debFile.delete()
+            }
+
+            val dbUiRoot = File(prefixDir, "share/freecode-devserver/dbui").apply { mkdirs() }
+            val tarBin = File(prefixDir, "bin/tar").absolutePath
+            for (i in 0 until dbUiAssets.length()) {
+                val entry = dbUiAssets.optJSONObject(i) ?: continue
+                val id = entry.optString("id", "").trim().lowercase()
+                val relPath = entry.optString("path", "").trim()
+                val kind = entry.optString("kind", "file").trim().lowercase()
+                val expectedSha = entry.optString("sha256", "").trim().lowercase()
+                if (!id.matches(Regex("[a-z0-9_-]+")) || !isSafePackRelPath(relPath) || expectedSha.length != 64) {
+                    throw IllegalStateException("Invalid devserver DB UI entry: $id")
+                }
+                val stagedFile = File(staging, "dbui_${id}")
+                context.assets.open("devserver/$relPath").use { input ->
+                    BufferedOutputStream(FileOutputStream(stagedFile)).use { out ->
+                        input.copyTo(out, 16 * 1024)
+                    }
+                }
+                val actualSha = FileInputStream(stagedFile).use { sha256Hex(it) }.lowercase()
+                if (actualSha != expectedSha) {
+                    stagedFile.delete()
+                    throw IllegalStateException("SHA-256 mismatch for bundled DB UI $id")
+                }
+                done++
+                val pct = 86 + (done * 6) / total
+                onProgress("Extracting DB UI: $id", pct.coerceAtMost(93))
+
+                if (kind == "file") {
+                    val outDir = File(dbUiRoot, id).apply { mkdirs() }
+                    val outFile = File(outDir, "index.php")
+                    stagedFile.copyTo(outFile, overwrite = true)
+                    runCatching { Os.chmod(outFile.absolutePath, 420) } // 0644
+                } else if (kind == "tar.gz") {
+                    val extractTmp = File(staging, "dbui_unpack_$id").apply {
+                        deleteRecursively()
+                        mkdirs()
+                    }
+                    val pb = ProcessBuilder(
+                        tarBin,
+                        "-xzf",
+                        stagedFile.absolutePath,
+                        "--no-same-owner",
+                        "--no-same-permissions",
+                        "-C",
+                        extractTmp.absolutePath
+                    )
+                    applySandboxEnvironment(pb.environment(), prefixDir, homeDir)
+                    pb.redirectErrorStream(true)
+                    val proc = pb.start()
+                    val out = proc.inputStream.bufferedReader().readText()
+                    val code = proc.waitFor()
+                    if (code != 0) {
+                        throw IllegalStateException("DB UI $id tar extract failed ($code): $out")
+                    }
+                    val topDirs = extractTmp.listFiles().orEmpty()
+                    val sourceDir = if (topDirs.size == 1 && topDirs[0].isDirectory) topDirs[0] else extractTmp
+                    stripSymlinksRecursively(sourceDir)
+                    val dstDir = File(dbUiRoot, id)
+                    if (!dstDir.canonicalPath.startsWith(dbUiRoot.canonicalPath + File.separator)) {
+                        throw IllegalStateException("Unsafe DB UI destination path for $id")
+                    }
+                    dstDir.deleteRecursively()
+                    mergeDirectory(sourceDir, dstDir)
+                    extractTmp.deleteRecursively()
+                }
+                stagedFile.delete()
+            }
+
+            if (bundleSha.isNotEmpty()) {
+                stampFile.parentFile?.mkdirs()
+                val tmpStamp = File(stampFile.parentFile, "${stampFile.name}.tmp")
+                tmpStamp.writeText(bundleSha + "\n")
+                if (!tmpStamp.renameTo(stampFile)) {
+                    stampFile.writeText(bundleSha + "\n")
+                    tmpStamp.delete()
+                }
+            }
+            return true
+        } finally {
+            staging.deleteRecursively()
+        }
     }
 
     private fun mergeDirectory(src: File, dst: File) {
@@ -858,6 +1017,17 @@ class BootstrapManager(private val context: Context) {
                     } catch (_: Throwable) {
                     }
                 }
+            }
+        }
+    }
+
+    private fun stripSymlinksRecursively(dir: File) {
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (isSymlink(child)) {
+                child.delete()
+            } else if (child.isDirectory) {
+                stripSymlinksRecursively(child)
             }
         }
     }
@@ -3554,6 +3724,28 @@ class BootstrapManager(private val context: Context) {
             runCatching { npxBin.setExecutable(true, false) }
             runCatching { Os.chmod(npxBin.absolutePath, 493) }
             return npxBin
+        }
+
+        /**
+         * Validates that a relative asset path inside `devserver-pack.json` cannot escape
+         * the `assets/devserver/` root via traversal, absolute paths, or backslashes.
+         */
+        fun isSafePackRelPath(relPath: String): Boolean {
+            if (relPath.isBlank() || relPath.startsWith("/") || relPath.contains("\\") || relPath.contains('\u0000')) {
+                return false
+            }
+            val segments = relPath.split("/")
+            if (segments.any { it.isEmpty() || it == "." || it == ".." }) return false
+            return relPath.matches(Regex("[A-Za-z0-9._+\\-/]+"))
+        }
+
+        /**
+         * Returns true when the on-disk stamp already matches the APK's bundled SHA-256 hash.
+         */
+        fun shouldSkipDevServerPack(bundleSha256: String, stampedSha256: String?): Boolean {
+            val cleanBundle = bundleSha256.trim().lowercase()
+            val cleanStamp = stampedSha256?.trim()?.lowercase().orEmpty()
+            return cleanBundle.length == 64 && cleanBundle == cleanStamp
         }
 
         /**

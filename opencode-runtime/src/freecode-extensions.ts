@@ -64,6 +64,29 @@ import {
   setLibraryIndexEventEmitter,
 } from "./freecode-library-index"
 import {
+  clearDevServerLogs,
+  controlDevServerService,
+  createDevServerDatabase,
+  createDevServerHost,
+  deleteDevServerHost,
+  dropDevServerDatabase,
+  ensureDdsCliWrapper,
+  generateSelfSignedSsl,
+  getDevServerStatus,
+  installDevServerPackages,
+  listDevServerDatabases,
+  readDevServerLogs,
+  runDevServerSql,
+  setDevServerEventEmitter,
+  setMariaDbRootPassword,
+  updateDevServerHost,
+  updateDevServerSettings,
+  type DevServerLogService,
+  type DevServerServiceAction,
+  type DevServerServiceTarget,
+} from "./freecode-devserver"
+import { registerDevServerMcpTools } from "./freecode-devserver-mcp"
+import {
   appendMemoryFile,
   deleteMemoryFile,
   listMemoryFiles,
@@ -268,6 +291,14 @@ const AGENTS_LIB_INSTALL_RE = /^\/api\/experimental\/agents-library\/install\/?$
 const AGENTS_LIB_UNINSTALL_RE = /^\/api\/experimental\/agents-library\/uninstall\/?$/
 const TOOLS_LIB_CATALOG_RE = /^\/api\/experimental\/tools-library\/catalog\/?$/
 const TOOLS_LIB_INSTALL_RE = /^\/api\/experimental\/tools-library\/install\/?$/
+const DEVSERVER_STATUS_RE = /^\/api\/experimental\/devserver\/status\/?$/
+const DEVSERVER_INSTALL_RE = /^\/api\/experimental\/devserver\/install\/?$/
+const DEVSERVER_SERVICE_RE = /^\/api\/experimental\/devserver\/service\/?$/
+const DEVSERVER_HOSTS_RE = /^\/api\/experimental\/devserver\/hosts\/?$/
+const DEVSERVER_HOST_ITEM_RE = /^\/api\/experimental\/devserver\/hosts\/([^/]+)\/?$/
+const DEVSERVER_SETTINGS_RE = /^\/api\/experimental\/devserver\/settings\/?$/
+const DEVSERVER_LOGS_RE = /^\/api\/experimental\/devserver\/logs\/?$/
+const DEVSERVER_DB_RE = /^\/api\/experimental\/devserver\/db\/?$/
 const EFFICIENCY_RE = /^\/api\/experimental\/efficiency\/?$/
 const PERMISSION_MODE_RE = /^\/api\/experimental\/permission-mode\/?$/
 const SHELL_RUN_RE = /^\/api\/experimental\/shell\/run\/?$/
@@ -350,6 +381,7 @@ registerLibraryMcpTools({
     if (activeGatewayOpts) await triggerUpstreamReload(activeGatewayOpts)
   },
 })
+registerDevServerMcpTools({ getPermissionMode: getGlobalPermissionMode })
 
 const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
 const MEMORY_DB_STATUS_RE = /^\/api\/experimental\/memory\/db\/status\/?$/
@@ -1131,6 +1163,8 @@ export function findFreePort(hostname: string): Promise<number> {
 export function startExtensionGateway(opts: ExtensionServerOptions): http.Server {
   activeGatewayOpts = opts
   setLibraryIndexEventEmitter(emitCustomSseEvent)
+  setDevServerEventEmitter(emitCustomSseEvent)
+  ensureDdsCliWrapper()
   initMcpLibraryIndexer()
   initSkillsLibraryIndexer()
   initPluginsLibraryIndexer()
@@ -3741,6 +3775,189 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         return sendJson(res, 200, result)
       } catch (err) {
         return sendJson(res, 500, { error: (err as Error).message || "Tool install failed" })
+      }
+    }
+
+    // 15f. Integrated Dev Server routes (next21.md Phase 4 — strictly auth-protected)
+    if (method === "GET" && DEVSERVER_STATUS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const status = await getDevServerStatus()
+        return sendJson(res, 200, { data: status })
+      } catch (err) {
+        return sendJson(res, 500, { error: (err as Error).message || "Dev Server status failed" })
+      }
+    }
+
+    if (method === "POST" && DEVSERVER_INSTALL_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const pkgs = Array.isArray(body.packages) ? body.packages.map(String) : []
+        const result = await installDevServerPackages(pkgs)
+        const status = await getDevServerStatus()
+        return sendJson(res, result.ok ? 200 : 500, { ...result, status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Dev Server install failed" })
+      }
+    }
+
+    if (method === "POST" && DEVSERVER_SERVICE_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        const rawAction = String(body.action || "").trim()
+        const validActions = new Set(["start", "start-ssl", "stop", "restart", "reload"])
+        if (!validActions.has(rawAction)) {
+          return sendJson(res, 400, { error: `Invalid service action: ${rawAction}` })
+        }
+        const rawTarget = String(body.target || "all").trim()
+        const validTargets = new Set(["all", "apache", "php-fpm", "mariadb", "lite"])
+        const target = (validTargets.has(rawTarget) ? rawTarget : "all") as DevServerServiceTarget
+        const result = await controlDevServerService(rawAction as DevServerServiceAction, target)
+        return sendJson(res, result.ok ? 200 : 500, result)
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Dev Server service control failed" })
+      }
+    }
+
+    if (DEVSERVER_HOSTS_RE.test(urlPath) && (method === "GET" || method === "POST")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        if (method === "GET") {
+          const status = await getDevServerStatus()
+          return sendJson(res, 200, { data: status.effectiveHosts })
+        }
+        const body = await readJsonBody(req)
+        createDevServerHost({
+          name: typeof body.name === "string" ? body.name : "",
+          port: body.port !== undefined ? Number(body.port) : undefined,
+          sslPort: body.sslPort !== undefined ? Number(body.sslPort) : undefined,
+          root: typeof body.root === "string" ? body.root : undefined,
+          ssl: Boolean(body.ssl),
+          framework:
+            body.framework === "laravel" || body.framework === "php" || body.framework === "auto"
+              ? body.framework
+              : "auto",
+        })
+        await controlDevServerService("reload", "apache").catch(() => {})
+        const status = await getDevServerStatus()
+        return sendJson(res, 201, { ok: true, data: status.effectiveHosts, status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Host operation failed" })
+      }
+    }
+
+    const hostItemMatch = DEVSERVER_HOST_ITEM_RE.exec(urlPath)
+    if (hostItemMatch && (method === "PATCH" || method === "DELETE")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const hostName = decodeURIComponent(hostItemMatch[1])
+        if (method === "DELETE") {
+          deleteDevServerHost(hostName)
+        } else {
+          const body = await readJsonBody(req)
+          updateDevServerHost(hostName, {
+            port: body.port !== undefined ? Number(body.port) : undefined,
+            sslPort: body.sslPort !== undefined ? Number(body.sslPort) : undefined,
+            root: typeof body.root === "string" ? body.root : undefined,
+            ssl: typeof body.ssl === "boolean" ? body.ssl : undefined,
+            framework:
+              body.framework === "laravel" || body.framework === "php" || body.framework === "auto"
+                ? body.framework
+                : undefined,
+          })
+        }
+        await controlDevServerService("reload", "apache").catch(() => {})
+        const status = await getDevServerStatus()
+        return sendJson(res, 200, { ok: true, data: status.effectiveHosts, status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Host update failed" })
+      }
+    }
+
+    if (method === "PUT" && DEVSERVER_SETTINGS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const body = await readJsonBody(req)
+        updateDevServerSettings({
+          mode: body.mode === "lite" || body.mode === "lamp" ? body.mode : undefined,
+          bindMode: body.bindMode === "lan" || body.bindMode === "localhost" ? body.bindMode : undefined,
+          phpProfile:
+            body.phpProfile === "hardened" || body.phpProfile === "laravel-dev"
+              ? body.phpProfile
+              : undefined,
+          defaultRoot: typeof body.defaultRoot === "string" ? body.defaultRoot : undefined,
+          sslAutoRenew: typeof body.sslAutoRenew === "boolean" ? body.sslAutoRenew : undefined,
+          rotateBlowfishSecret: Boolean(body.rotateBlowfishSecret),
+        })
+        if (body.renewSsl === true) {
+          await generateSelfSignedSsl()
+        }
+        await controlDevServerService("reload", "apache").catch(() => {})
+        const status = await getDevServerStatus()
+        return sendJson(res, 200, { ok: true, data: status })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Dev Server settings update failed" })
+      }
+    }
+
+    if ((method === "GET" || method === "DELETE") && DEVSERVER_LOGS_RE.test(urlPath)) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
+        const rawSvc = parsedUrl.searchParams.get("service") || "apache"
+        const validLogs = new Set(["apache", "php-fpm", "mariadb", "host"])
+        if (!validLogs.has(rawSvc)) {
+          return sendJson(res, 400, { error: `Invalid log service: ${rawSvc}` })
+        }
+        const host = parsedUrl.searchParams.get("host") || undefined
+        if (method === "DELETE") {
+          const cleared = clearDevServerLogs(rawSvc as DevServerLogService, { host })
+          return sendJson(res, 200, cleared)
+        }
+        const lines = Number(parsedUrl.searchParams.get("lines") || "120")
+        const data = readDevServerLogs(rawSvc as DevServerLogService, { host, lines })
+        return sendJson(res, 200, { data })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "Log operation failed" })
+      }
+    }
+
+    if (DEVSERVER_DB_RE.test(urlPath) && (method === "GET" || method === "POST" || method === "DELETE")) {
+      if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
+      try {
+        if (method === "GET") {
+          const result = await listDevServerDatabases()
+          return sendJson(res, result.ok ? 200 : 503, result)
+        }
+        const body = await readJsonBody(req)
+        if (method === "DELETE") {
+          if (body.confirm !== true) {
+            return sendJson(res, 400, { error: "Explicit confirm: true is required to drop a database." })
+          }
+          const result = await dropDevServerDatabase(String(body.name || ""))
+          return sendJson(res, result.ok ? 200 : 400, result)
+        }
+        const action = String(body.action || "").trim()
+        if (action === "create") {
+          const result = await createDevServerDatabase(String(body.name || ""))
+          return sendJson(res, result.ok ? 201 : 400, result)
+        }
+        if (action === "query") {
+          const result = await runDevServerSql(
+            String(body.sql || ""),
+            typeof body.database === "string" ? body.database : undefined,
+          )
+          return sendJson(res, result.ok ? 200 : 400, result)
+        }
+        if (action === "set-password") {
+          const result = await setMariaDbRootPassword(String(body.password || ""))
+          return sendJson(res, result.ok ? 200 : 400, result)
+        }
+        return sendJson(res, 400, { error: `Invalid DB action: ${action}` })
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message || "DB operation failed" })
       }
     }
 

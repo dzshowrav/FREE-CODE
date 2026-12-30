@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "edition": "full",
+  "abi": "",
+  "bundled": [
+    "apache2",
+    "php-fpm",
+    "php-gd",
+    "mariadb",
+    "composer",
+    "openssl-tool",
+    "adminer",
+    "phpmyadmin"
+  ],
+  "dbUi": [
+    "adminer",
+    "phpmyadmin"
+  ],
+  "bundleSha256": "",
+  "packages": [],
+  "dbUiAssets": []
+}

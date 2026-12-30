@@ -119,17 +119,28 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                   : state.status === "checking"
                     ? "Checking for updates…"
                     : state.status === "ready_to_install"
-                      ? "Ready to install"
+                      ? state.targetEdition
+                        ? `Ready to switch to ${state.targetEdition.charAt(0).toUpperCase() + state.targetEdition.slice(1)}`
+                        : "Ready to install"
                       : state.status === "permission_needed"
                         ? "Install permission needed"
                         : state.status === "downloading"
-                          ? "Downloading update…"
+                          ? state.targetEdition
+                            ? `Downloading ${state.targetEdition.charAt(0).toUpperCase() + state.targetEdition.slice(1)} edition…`
+                            : "Downloading update…"
                           : state.status === "verifying"
                             ? "Verifying package…"
                             : state.status === "error"
                               ? "Update error"
-                              : "Update available"}
+                              : state.targetEdition
+                                ? `Switching to ${state.targetEdition.charAt(0).toUpperCase() + state.targetEdition.slice(1)} edition`
+                                : "Update available"}
               </h2>
+              {(state.targetEdition || state.currentEdition) && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-secondary)] text-[10px] font-semibold uppercase tracking-wide">
+                  {state.targetEdition || state.currentEdition}
+                </span>
+              )}
               {state.isPreRelease && state.latestVersion && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-caution-soft)] border border-[var(--fc-caution)]/40 text-[var(--fc-caution)] text-[10px] font-semibold">
                   <Sparkles className="w-2.5 h-2.5" />

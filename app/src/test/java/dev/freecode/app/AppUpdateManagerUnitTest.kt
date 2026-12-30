@@ -156,14 +156,41 @@ class AppUpdateManagerUnitTest {
               </entry>
             </feed>
         """.trimIndent()
-        val best = AppUpdateManager.selectBestAtomRelease(atomXml)
+        val best = AppUpdateManager.selectBestAtomRelease(atomXml, edition = "lite")
         assertNotNull(best)
         assertEquals("1.0.54-beta.1", best!!.version)
         assertTrue(best.isPreRelease)
         assertEquals(
-            "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.54-beta.1/app-release.apk",
+            "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.54-beta.1/FREE-CODE-LITE-v1.0.54-beta.1.apk",
             best.downloadUrl
         )
+        assertEquals("FREE-CODE-HYBRID-v1.0.65.apk", AppUpdateManager.expectedAssetName("hybrid", "v1.0.65"))
+        assertEquals("FREE-CODE-v1.0.65.apk", AppUpdateManager.expectedAssetName("full", "v1.0.65"))
+
+        val tieredAssets = JSONArray().apply {
+            put(JSONObject().apply {
+                put("name", "FREE-CODE-LITE-v2.0.0.apk")
+                put("size", 95_000_000L)
+                put("browser_download_url", "https://github.com/dzshowrav/FREE-CODE/releases/download/v2.0.0/FREE-CODE-LITE-v2.0.0.apk")
+            })
+            put(JSONObject().apply {
+                put("name", "FREE-CODE-HYBRID-v2.0.0.apk")
+                put("size", 128_000_000L)
+                put("browser_download_url", "https://github.com/dzshowrav/FREE-CODE/releases/download/v2.0.0/FREE-CODE-HYBRID-v2.0.0.apk")
+            })
+            put(JSONObject().apply {
+                put("name", "FREE-CODE-v2.0.0.apk")
+                put("size", 172_000_000L)
+                put("browser_download_url", "https://github.com/dzshowrav/FREE-CODE/releases/download/v2.0.0/FREE-CODE-v2.0.0.apk")
+            })
+        }
+        assertEquals("FREE-CODE-LITE-v2.0.0.apk", AppUpdateManager.selectReleaseApkAsset(tieredAssets, "lite", "v2.0.0")?.optString("name"))
+        assertEquals("FREE-CODE-HYBRID-v2.0.0.apk", AppUpdateManager.selectReleaseApkAsset(tieredAssets, "hybrid", "v2.0.0")?.optString("name"))
+        assertEquals("FREE-CODE-v2.0.0.apk", AppUpdateManager.selectReleaseApkAsset(tieredAssets, "full", "v2.0.0")?.optString("name"))
+        val editions = AppUpdateManager.extractAvailableEditions(tieredAssets, "v2.0.0", "https://github.com/dzshowrav/FREE-CODE/releases/tag/v2.0.0")
+        assertEquals(3, editions.length())
+        assertTrue(editions.getJSONObject(1).getBoolean("available"))
+        assertEquals(128_000_000L, editions.getJSONObject(1).getLong("assetSize"))
 
         val nowMs = 1_700_000_000_000L
         assertEquals(

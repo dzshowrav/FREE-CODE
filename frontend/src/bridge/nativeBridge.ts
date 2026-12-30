@@ -1,5 +1,7 @@
 import type {
+  AppEdition,
   AppUpdateState,
+  EditionInfoSnapshot,
   BootstrapState,
   LocalDirListing,
   PickedAttachment,
@@ -60,6 +62,8 @@ interface NativeInterface {
   skipAppUpdateVersion?(version: string): boolean;
   clearSkippedAppUpdateVersion?(): boolean;
   clearAppUpdateCache?(): boolean;
+  getEditionInfo?(): string;
+  switchAppEdition?(targetEdition: string): boolean;
   syncGithubAuthMeta?(json: string): boolean;
   getGithubAuthMeta?(): string;
   clearGithubAuthMeta?(): boolean;
@@ -585,6 +589,77 @@ export const nativeBridge = {
 
   clearAppUpdateCache(): boolean {
     return Boolean(getNative()?.clearAppUpdateCache?.());
+  },
+
+  getEditionInfo(): EditionInfoSnapshot {
+    const fallback: EditionInfoSnapshot = {
+      currentEdition: "lite",
+      currentVersion: "",
+      latestVersion: "",
+      bundled: [],
+      dbUi: [],
+      availableEditions: [
+        {
+          edition: "lite",
+          label: "Lite",
+          summary: "Core AI IDE + Node + Python + Git",
+          available: false,
+          assetName: "FREE-CODE-LITE.apk",
+          assetSize: 0,
+          assetSha256: "",
+          downloadUrl: "",
+          releaseUrl: "",
+        },
+        {
+          edition: "hybrid",
+          label: "Hybrid",
+          summary: "Core + Apache2, PHP-FPM, Composer, Adminer",
+          available: false,
+          assetName: "FREE-CODE-HYBRID.apk",
+          assetSize: 0,
+          assetSha256: "",
+          downloadUrl: "",
+          releaseUrl: "",
+        },
+        {
+          edition: "full",
+          label: "Full",
+          summary: "Offline LAMP + MariaDB & phpMyAdmin",
+          available: false,
+          assetName: "FREE-CODE.apk",
+          assetSize: 0,
+          assetSha256: "",
+          downloadUrl: "",
+          releaseUrl: "",
+        },
+      ],
+    };
+    const raw = getNative()?.getEditionInfo?.();
+    if (!raw) return fallback;
+    try {
+      const parsed = JSON.parse(raw) as Partial<EditionInfoSnapshot>;
+      const cur =
+        parsed.currentEdition === "hybrid" || parsed.currentEdition === "full"
+          ? parsed.currentEdition
+          : "lite";
+      return {
+        currentEdition: cur,
+        currentVersion: typeof parsed.currentVersion === "string" ? parsed.currentVersion : "",
+        latestVersion: typeof parsed.latestVersion === "string" ? parsed.latestVersion : "",
+        bundled: Array.isArray(parsed.bundled) ? parsed.bundled : [],
+        dbUi: Array.isArray(parsed.dbUi) ? parsed.dbUi : [],
+        availableEditions:
+          Array.isArray(parsed.availableEditions) && parsed.availableEditions.length > 0
+            ? parsed.availableEditions
+            : fallback.availableEditions,
+      };
+    } catch {
+      return fallback;
+    }
+  },
+
+  switchAppEdition(targetEdition: AppEdition): boolean {
+    return Boolean(getNative()?.switchAppEdition?.(targetEdition));
   },
 
   syncGithubAuthMeta(metaJson: string): boolean {

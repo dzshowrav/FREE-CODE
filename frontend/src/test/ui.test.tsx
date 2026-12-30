@@ -20,6 +20,7 @@ import { FormPromptDialog } from "../components/FormPromptDialog";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { WorkspaceHubModal } from "../components/WorkspaceHubModal";
 import { CustomClipboardBar } from "../components/ui/CustomClipboardBar";
+import { DevServerPanel } from "../components/devserver/DevServerPanel";
 import { RetryStatusBanner } from "../components/RetryStatusBanner";
 import { LaunchSplash } from "../components/LaunchSplash";
 import { MarketplaceView } from "../components/MarketplaceView";
@@ -5581,5 +5582,270 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     const settingsSnippet = appSrc.slice(settingsIdx, settingsIdx + 420);
     expect(settingsSnippet).toContain("inline-flex relative fc-tap-target");
     expect(settingsSnippet).not.toContain("hidden md:inline-flex");
+  });
+
+  it("wires next21.md Phase 2 edition-aware updater & in-app Switch Edition selector", () => {
+    const updaterKt = fs.readFileSync(
+      path.resolve(__dirname, "../../../app/src/main/java/dev/freecode/app/core/AppUpdateManager.kt"),
+      "utf8",
+    );
+    const bridgeKt = fs.readFileSync(
+      path.resolve(__dirname, "../../../app/src/main/java/dev/freecode/app/bridge/FreeCodeBridge.kt"),
+      "utf8",
+    );
+    expect(updaterKt).toContain("fun expectedAssetName(edition: String, tag: String): String");
+    expect(updaterKt).toContain("fun switchEdition(targetEditionRaw: String): Boolean");
+    expect(updaterKt).toContain("fun getEditionInfoJson(): JSONObject");
+    expect(bridgeKt).toContain("fun getEditionInfo(): String");
+    expect(bridgeKt).toContain("fun switchAppEdition(targetEdition: String): Boolean");
+
+    const switchSpy = vi.spyOn(nativeBridge, "switchAppEdition").mockReturnValue(true);
+    const openModal = vi.fn();
+    const view = render(
+      <SettingsScreen
+        theme="dark"
+        onChangeTheme={vi.fn()}
+        motionPref="system"
+        onChangeMotionPref={vi.fn()}
+        serviceStatus={{ status: "idle", label: "Ready", detail: "", port: 4096, wakeLockHeld: false }}
+        storageStatus={{
+          granted: true,
+          sharedPath: "/storage/emulated/0",
+          homeStoragePath: "~/storage",
+          workspaceDir: "~/workspace",
+        }}
+        syncing={false}
+        onRestartServer={vi.fn()}
+        onRebootstrap={vi.fn()}
+        onRequestStorageAccess={vi.fn()}
+        onToggleWakeLock={vi.fn()}
+        providers={[]}
+        models={[]}
+        integrations={[]}
+        activeModelRef=""
+        onSelectModel={vi.fn()}
+        savedProviders={[]}
+        onSaveProviderKey={async () => {}}
+        onDeleteProviderKey={vi.fn()}
+        logs={[]}
+        onRefreshData={vi.fn()}
+        onToast={vi.fn()}
+        onOpenUpdateModal={openModal}
+        appUpdateState={{
+          status: "up_to_date",
+          currentVersion: "1.0.65",
+          currentEdition: "lite",
+          latestVersion: "1.0.65",
+          releaseName: "v1.0.65",
+          releaseUrl: "https://github.com/dzshowrav/FREE-CODE/releases/tag/v1.0.65",
+          publishedAt: "",
+          changelog: "",
+          isPreRelease: false,
+          assetName: "FREE-CODE-LITE-v1.0.65.apk",
+          assetSize: 95_000_000,
+          assetSha256: "",
+          downloadUrl: "",
+          downloadedBytes: 0,
+          speedBytesPerSec: 0,
+          etaSeconds: -1,
+          lastCheckedAt: 0,
+          autoCheck: true,
+          skippedVersion: "",
+          cachedApkVersion: "",
+          cachedApkSize: 0,
+          canInstallUnknownApps: true,
+          error: null,
+          errorCode: null,
+          availableEditions: [
+            {
+              edition: "lite",
+              label: "Lite",
+              summary: "Core AI IDE",
+              available: true,
+              assetName: "FREE-CODE-LITE-v1.0.65.apk",
+              assetSize: 95_000_000,
+              assetSha256: "",
+              downloadUrl: "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.65/FREE-CODE-LITE-v1.0.65.apk",
+              releaseUrl: "",
+            },
+            {
+              edition: "hybrid",
+              label: "Hybrid",
+              summary: "Core + Apache/PHP/Adminer",
+              available: true,
+              assetName: "FREE-CODE-HYBRID-v1.0.65.apk",
+              assetSize: 128_000_000,
+              assetSha256: "",
+              downloadUrl: "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.65/FREE-CODE-HYBRID-v1.0.65.apk",
+              releaseUrl: "",
+            },
+            {
+              edition: "full",
+              label: "Full",
+              summary: "Offline LAMP + MariaDB",
+              available: true,
+              assetName: "FREE-CODE-v1.0.65.apk",
+              assetSize: 170_000_000,
+              assetSha256: "",
+              downloadUrl: "https://github.com/dzshowrav/FREE-CODE/releases/download/v1.0.65/FREE-CODE-v1.0.65.apk",
+              releaseUrl: "",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(view.getByLabelText("Current app edition")).toHaveTextContent("Lite");
+    expect(view.getByText("Switch Edition")).toBeInTheDocument();
+    expect(view.getByText(/Your chats, workspaces, API keys & installed packages stay intact/i)).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: /Hybrid/i }));
+    expect(switchSpy).toHaveBeenCalledWith("hybrid");
+    expect(openModal).toHaveBeenCalledTimes(1);
+    switchSpy.mockRestore();
+    view.unmount();
+
+    const modalView = render(
+      <AppUpdateModal
+        open={true}
+        state={{
+          status: "downloading",
+          currentVersion: "1.0.65",
+          currentEdition: "lite",
+          targetEdition: "hybrid",
+          latestVersion: "1.0.65",
+          releaseName: "v1.0.65",
+          releaseUrl: "",
+          publishedAt: "",
+          changelog: "",
+          isPreRelease: false,
+          assetName: "FREE-CODE-HYBRID-v1.0.65.apk",
+          assetSize: 128_000_000,
+          assetSha256: "",
+          downloadUrl: "",
+          downloadedBytes: 32_000_000,
+          speedBytesPerSec: 1_000_000,
+          etaSeconds: 96,
+          lastCheckedAt: 0,
+          autoCheck: true,
+          skippedVersion: "",
+          cachedApkVersion: "",
+          cachedApkSize: 0,
+          canInstallUnknownApps: true,
+          error: null,
+          errorCode: null,
+        }}
+        onClose={vi.fn()}
+        onCheckNow={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onInstall={vi.fn()}
+        onOpenInstallPermission={vi.fn()}
+        onSkipVersion={vi.fn()}
+      />,
+    );
+    expect(modalView.getByText(/Downloading Hybrid edition/i)).toBeInTheDocument();
+    modalView.unmount();
+  });
+
+  it("renders lazy DevServerPanel with live dots, mode toggle, LAN warning, hosts, DBs, logs & SSE sync (next21.md Phase 7)", async () => {
+    const statusPayload = {
+      config: {
+        version: 1 as const,
+        mode: "lamp" as const,
+        bindMode: "lan" as const,
+        phpProfile: "laravel-dev" as const,
+        defaultPort: 8080,
+        defaultSslPort: 8443,
+        defaultRoot: "/data/data/dev.freecode.app/files/home/workspace/htdocs",
+        sslAutoRenew: true,
+        mariadbRootPasswordSet: false,
+        hasBlowfishSecret: true,
+        hosts: [
+          { name: "default", port: 8080, sslPort: 8443, root: "/workspace/htdocs", ssl: false, framework: "auto" as const },
+        ],
+        updatedAt: Date.now(),
+      },
+      prefix: "/data/data/dev.freecode.app/files/usr",
+      bindHost: "0.0.0.0",
+      services: {
+        apache: { id: "apache" as const, installed: true, running: true, pid: 101, port: 8080, sslPort: 8443, version: "2.4.63" },
+        "php-fpm": { id: "php-fpm" as const, installed: true, running: true, pid: 102, port: null, sslPort: null, version: "8.4.4" },
+        mariadb: { id: "mariadb" as const, installed: true, running: false, pid: null, port: null, sslPort: null, version: "11.4.4" },
+        lite: { id: "lite" as const, installed: true, running: false, pid: null, port: 8080, sslPort: null, version: "8.4.4" },
+      },
+      composerVersion: "2.8.5",
+      ssl: { exists: false, expiresSoon: true, certPath: "", keyPath: "" },
+      dbUi: {
+        adminerInstalled: true,
+        phpmyadminInstalled: false,
+        adminerUrl: "http://localhost:8080/adminer/",
+        phpmyadminUrl: "http://localhost:8080/phpmyadmin/",
+      },
+      pack: { edition: "hybrid", bundled: ["apache2", "php-fpm"], dbUi: ["adminer"], missingPackages: ["mariadb"] },
+      effectiveHosts: [
+        {
+          name: "default",
+          port: 8080,
+          sslPort: 8443,
+          root: "/workspace/htdocs",
+          ssl: false,
+          framework: "auto" as const,
+          resolvedFramework: "laravel" as const,
+          docRoot: "/workspace/htdocs/public",
+          url: "http://localhost:8080/",
+          sslUrl: "https://localhost:8443/",
+        },
+      ],
+    };
+
+    const statusSpy = vi.spyOn(opencodeClient, "getDevServerStatus").mockResolvedValue(statusPayload);
+    const logsSpy = vi.spyOn(opencodeClient, "getDevServerLogs").mockResolvedValue({
+      path: "error.log",
+      lines: ["[warn] sample apache warning"],
+      exists: true,
+    });
+    const sendToAi = vi.fn();
+    const onRunning = vi.fn();
+
+    const view = render(
+      <DevServerPanel
+        open={true}
+        onClose={vi.fn()}
+        onOpenSwitchEdition={vi.fn()}
+        onSendDebugToAi={sendToAi}
+        onStatusSummaryChange={onRunning}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(1));
+    expect(view.getAllByText("Apache").length).toBeGreaterThanOrEqual(2);
+    expect(view.getAllByText("PHP-FPM").length).toBeGreaterThanOrEqual(2);
+    expect(view.getAllByText("MariaDB").length).toBeGreaterThanOrEqual(2);
+    expect(view.getByText("LAN Share")).toBeInTheDocument();
+    expect(view.getByText("Laravel")).toBeInTheDocument();
+    expect(view.getByText("Open Adminer")).toBeInTheDocument();
+    expect(view.getByRole("button", { name: /Install Stack \(1\)/i })).toBeInTheDocument();
+    expect(view.getByRole("button", { name: /Clear/i })).toBeInTheDocument();
+    expect(view.getByRole("radio", { name: "Host" })).toBeInTheDocument();
+    expect(onRunning).toHaveBeenCalledWith(true);
+    await waitFor(() => expect(view.getByText(/sample apache warning/)).toBeInTheDocument());
+
+    // Live SSE event triggers immediate zero-reload refresh
+    window.dispatchEvent(new CustomEvent("freecode:devserver-updated", { detail: { action: "start" } }));
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(view.getByRole("button", { name: /Send to AI to Debug/i }));
+    expect(sendToAi).toHaveBeenCalledTimes(1);
+    assertZeroNativeStockChrome(view.baseElement);
+
+    view.unmount();
+    statusSpy.mockRestore();
+    logsSpy.mockRestore();
+
+    // Cold-boot lazy guard in App.tsx
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    expect(appSrc).toContain('import("./components/devserver/DevServerPanel")');
+    expect(appSrc).toContain('evType === "freecode.devserver.updated"');
+    expect(appSrc).toContain('window.dispatchEvent(new CustomEvent("freecode:devserver-updated"');
   });
 });

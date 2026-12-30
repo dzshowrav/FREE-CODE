@@ -549,9 +549,110 @@ export type AppUpdateStatus =
   | "ready_to_install"
   | "error";
 
+export type AppEdition = "lite" | "hybrid" | "full";
+
+export interface EditionAssetInfo {
+  edition: AppEdition;
+  label: string;
+  summary: string;
+  available: boolean;
+  assetName: string;
+  assetSize: number;
+  assetSha256: string;
+  downloadUrl: string;
+  releaseUrl: string;
+}
+
+export interface EditionInfoSnapshot {
+  currentEdition: AppEdition;
+  currentVersion: string;
+  latestVersion: string;
+  bundled: string[];
+  dbUi: string[];
+  availableEditions: EditionAssetInfo[];
+}
+
+export type DevServerMode = "lamp" | "lite";
+export type DevServerBindMode = "localhost" | "lan";
+export type DevServerPhpProfile = "laravel-dev" | "hardened";
+export type DevServerFramework = "auto" | "laravel" | "php";
+export type DevServerServiceTarget = "all" | "apache" | "php-fpm" | "mariadb" | "lite";
+export type DevServerServiceAction = "start" | "start-ssl" | "stop" | "restart" | "reload";
+export type DevServerLogService = "apache" | "php-fpm" | "mariadb" | "host";
+
+export interface DevServerHost {
+  name: string;
+  port: number;
+  sslPort: number;
+  root: string;
+  ssl: boolean;
+  framework: DevServerFramework;
+}
+
+export interface DevServerEffectiveHost extends DevServerHost {
+  resolvedFramework: "laravel" | "php";
+  docRoot: string;
+  url: string;
+  sslUrl: string;
+}
+
+export interface DevServerServiceStatus {
+  id: "apache" | "php-fpm" | "mariadb" | "lite";
+  installed: boolean;
+  running: boolean;
+  pid: number | null;
+  port: number | null;
+  sslPort: number | null;
+  version: string;
+  socket?: string;
+}
+
+export interface DevServerStatusSnapshot {
+  config: {
+    version: 1;
+    mode: DevServerMode;
+    bindMode: DevServerBindMode;
+    phpProfile: DevServerPhpProfile;
+    defaultPort: number;
+    defaultSslPort: number;
+    defaultRoot: string;
+    sslAutoRenew: boolean;
+    mariadbRootPasswordSet: boolean;
+    hasBlowfishSecret: boolean;
+    hosts: DevServerHost[];
+    updatedAt: number;
+  };
+  prefix: string;
+  bindHost: string;
+  services: Record<"apache" | "php-fpm" | "mariadb" | "lite", DevServerServiceStatus>;
+  composerVersion: string;
+  ssl: {
+    exists: boolean;
+    expiresSoon: boolean;
+    certPath: string;
+    keyPath: string;
+  };
+  dbUi: {
+    adminerInstalled: boolean;
+    phpmyadminInstalled: boolean;
+    adminerUrl: string;
+    phpmyadminUrl: string;
+  };
+  pack: {
+    edition: string;
+    bundled: string[];
+    dbUi: string[];
+    missingPackages: string[];
+  };
+  effectiveHosts: DevServerEffectiveHost[];
+}
+
 export interface AppUpdateState {
   status: AppUpdateStatus;
   currentVersion: string;
+  currentEdition?: AppEdition;
+  targetEdition?: AppEdition | "";
+  availableEditions?: EditionAssetInfo[];
   latestVersion: string;
   releaseName: string;
   releaseUrl: string;

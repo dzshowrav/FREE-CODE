@@ -4571,6 +4571,154 @@ export class OpencodeApiClient {
     });
     return res.data;
   }
+
+  // ===== Integrated Dev Server (next21.md Phase 7) =====
+  async getDevServerStatus(): Promise<import("../types/opencode").DevServerStatusSnapshot> {
+    const res = await this.request<{
+      data: import("../types/opencode").DevServerStatusSnapshot;
+    }>("/api/experimental/devserver/status");
+    return res.data;
+  }
+
+  async installDevServerStack(packages: string[]): Promise<{
+    ok: boolean;
+    installed: string[];
+    output: string;
+    status: import("../types/opencode").DevServerStatusSnapshot;
+  }> {
+    return this.request("/api/experimental/devserver/install", {
+      method: "POST",
+      body: JSON.stringify({ packages }),
+    });
+  }
+
+  async controlDevServerService(
+    action: import("../types/opencode").DevServerServiceAction,
+    target: import("../types/opencode").DevServerServiceTarget = "all",
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    status: import("../types/opencode").DevServerStatusSnapshot;
+  }> {
+    return this.request("/api/experimental/devserver/service", {
+      method: "POST",
+      body: JSON.stringify({ action, target }),
+    });
+  }
+
+  async createDevServerHost(input: {
+    name: string;
+    port: number;
+    sslPort?: number;
+    root: string;
+    ssl?: boolean;
+    framework?: import("../types/opencode").DevServerFramework;
+  }): Promise<{ ok: boolean; status: import("../types/opencode").DevServerStatusSnapshot }> {
+    return this.request("/api/experimental/devserver/hosts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateDevServerHost(
+    name: string,
+    patch: Partial<{
+      port: number;
+      sslPort: number;
+      root: string;
+      ssl: boolean;
+      framework: import("../types/opencode").DevServerFramework;
+    }>,
+  ): Promise<{ ok: boolean; status: import("../types/opencode").DevServerStatusSnapshot }> {
+    return this.request(`/api/experimental/devserver/hosts/${encodeURIComponent(name)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async deleteDevServerHost(
+    name: string,
+  ): Promise<{ ok: boolean; status: import("../types/opencode").DevServerStatusSnapshot }> {
+    return this.request(`/api/experimental/devserver/hosts/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async updateDevServerSettings(
+    patch: Partial<{
+      mode: import("../types/opencode").DevServerMode;
+      bindMode: import("../types/opencode").DevServerBindMode;
+      phpProfile: import("../types/opencode").DevServerPhpProfile;
+      defaultRoot: string;
+      sslAutoRenew: boolean;
+      rotateBlowfishSecret: boolean;
+      renewSsl: boolean;
+    }>,
+  ): Promise<{ ok: boolean; data: import("../types/opencode").DevServerStatusSnapshot }> {
+    return this.request("/api/experimental/devserver/settings", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async getDevServerLogs(
+    service: import("../types/opencode").DevServerLogService,
+    host?: string,
+    lines = 120,
+  ): Promise<{ path: string; lines: string[]; exists: boolean }> {
+    const qs = new URLSearchParams({ service, lines: String(lines) });
+    if (host) qs.set("host", host);
+    const res = await this.request<{ data: { path: string; lines: string[]; exists: boolean } }>(
+      `/api/experimental/devserver/logs?${qs.toString()}`,
+    );
+    return res.data;
+  }
+
+  async clearDevServerLogs(
+    service: import("../types/opencode").DevServerLogService,
+    host?: string,
+  ): Promise<{ ok: boolean; path: string }> {
+    const qs = new URLSearchParams({ service });
+    if (host) qs.set("host", host);
+    return this.request(`/api/experimental/devserver/logs?${qs.toString()}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listDevServerDatabases(): Promise<{ ok: boolean; databases: string[]; error?: string }> {
+    return this.request("/api/experimental/devserver/db");
+  }
+
+  async createDevServerDatabase(name: string): Promise<{ ok: boolean; name: string; error?: string }> {
+    return this.request("/api/experimental/devserver/db", {
+      method: "POST",
+      body: JSON.stringify({ action: "create", name }),
+    });
+  }
+
+  async runDevServerSql(
+    sql: string,
+    database?: string,
+  ): Promise<{ ok: boolean; output: string; error?: string }> {
+    return this.request("/api/experimental/devserver/db", {
+      method: "POST",
+      body: JSON.stringify({ action: "query", sql, database }),
+    });
+  }
+
+  async setMariaDbRootPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+    return this.request("/api/experimental/devserver/db", {
+      method: "POST",
+      body: JSON.stringify({ action: "set-password", password }),
+    });
+  }
+
+  async dropDevServerDatabase(name: string, confirm: boolean): Promise<{ ok: boolean; name: string; error?: string }> {
+    return this.request("/api/experimental/devserver/db", {
+      method: "DELETE",
+      body: JSON.stringify({ name, confirm }),
+    });
+  }
 }
 
 export function isPermissionNotFoundError(err: unknown): boolean {

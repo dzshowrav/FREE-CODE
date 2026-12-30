@@ -4,6 +4,7 @@ import {
   GitBranch,
   Layers,
   MessageSquare,
+  Server,
   Settings as SettingsIcon,
   ShieldCheck,
   Sparkles,
@@ -18,6 +19,8 @@ interface ActivityRailProps {
   onSelectView: (view: SidebarPanelView) => void;
   onOpenHub?: () => void;
   onOpenTerminal?: () => void;
+  onOpenDevServer?: () => void;
+  devServerRunning?: boolean;
   onOpenSettings?: () => void;
   settingsActive?: boolean;
   hasRunningChat?: boolean;
@@ -98,6 +101,8 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
   onSelectView,
   onOpenHub,
   onOpenTerminal,
+  onOpenDevServer,
+  devServerRunning = false,
   onOpenSettings,
   settingsActive = false,
   hasRunningChat = false,
@@ -160,6 +165,17 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
           label="Terminal"
           Icon={TerminalGlyph}
           onClick={onOpenTerminal}
+        />
+      )}
+
+      {onOpenDevServer && (
+        <RailButton
+          label="Dev Server"
+          Icon={Server}
+          dotTone={devServerRunning ? "accent" : "none"}
+          dotPulse={devServerRunning}
+          dotLabel="Dev Server running"
+          onClick={onOpenDevServer}
         />
       )}
 

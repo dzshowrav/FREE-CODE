@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "edition": "hybrid",
+  "abi": "",
+  "bundled": [
+    "apache2",
+    "php-fpm",
+    "php-gd",
+    "composer",
+    "openssl-tool",
+    "adminer"
+  ],
+  "dbUi": [
+    "adminer"
+  ],
+  "bundleSha256": "",
+  "packages": [],
+  "dbUiAssets": []
+}

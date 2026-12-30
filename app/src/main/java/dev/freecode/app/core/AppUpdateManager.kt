@@ -109,12 +109,16 @@ class AppUpdateManager(
         val assetName: String,
         val assetSize: Long,
         val assetSha256: String?,
-        val downloadUrl: String
+        val downloadUrl: String,
+        val availableEditionsJson: String = "[]"
     )
 
     private data class UpdateSnapshot(
         val status: String = STATUS_IDLE,
         val currentVersion: String = BuildConfig.FREECODE_VERSION_NAME.ifBlank { BuildConfig.VERSION_NAME ?: "1.0.0" },
+        val currentEdition: String = normalizeEdition(BuildConfig.APP_EDITION),
+        val targetEdition: String = "",
+        val availableEditionsJson: String = "[]",
         val latestVersion: String = "",
         val releaseName: String = "",
         val releaseUrl: String = "",
@@ -140,6 +144,9 @@ class AppUpdateManager(
         fun toJson(): JSONObject = JSONObject().apply {
             put("status", status)
             put("currentVersion", currentVersion)
+            put("currentEdition", currentEdition)
+            put("targetEdition", targetEdition)
+            put("availableEditions", runCatching { JSONArray(availableEditionsJson) }.getOrElse { JSONArray() })
             put("latestVersion", latestVersion)
             put("releaseName", releaseName)
             put("releaseUrl", releaseUrl)
@@ -195,6 +202,9 @@ class AppUpdateManager(
         return UpdateSnapshot(
             status = initialStatus,
             currentVersion = current,
+            currentEdition = currentEdition(),
+            targetEdition = prefs.getString("target_edition", "").orEmpty(),
+            availableEditionsJson = prefs.getString("available_editions_json", "[]").orEmpty().ifBlank { "[]" },
             latestVersion = latest,
             releaseName = prefs.getString("release_name", "").orEmpty(),
             releaseUrl = prefs.getString("release_url", "").orEmpty(),
@@ -217,6 +227,8 @@ class AppUpdateManager(
 
     private fun savePersistedMeta(snap: UpdateSnapshot, etag: String? = null, lastAttemptAt: Long? = null) {
         val edit = prefs.edit()
+            .putString("target_edition", snap.targetEdition)
+            .putString("available_editions_json", snap.availableEditionsJson)
             .putString("latest_version", snap.latestVersion)
             .putString("release_name", snap.releaseName)
             .putString("release_url", snap.releaseUrl)
@@ -239,6 +251,7 @@ class AppUpdateManager(
     private fun updateState(next: UpdateSnapshot, forceEmit: Boolean = true, persist: Boolean = false, etag: String? = null, lastAttemptAt: Long? = null) {
         val enriched = next.copy(
             currentVersion = currentVersionName(),
+            currentEdition = currentEdition(),
             canInstallUnknownApps = canRequestInstalls()
         )
         state = enriched
@@ -322,6 +335,7 @@ class AppUpdateManager(
             updateState(
                 state.copy(
                     status = STATUS_UP_TO_DATE,
+                    targetEdition = "",
                     cachedApkVersion = "",
                     cachedApkSize = 0L,
                     downloadedBytes = 0L,
@@ -333,6 +347,116 @@ class AppUpdateManager(
                 persist = true
             )
         }
+    }
+
+    /**
+     * Returns current edition metadata (`lite`, `hybrid`, or `full`), pre-bundled pack contents
+     * from `assets/devserver/devserver-pack.json`, and available APK assets from the latest release.
+     */
+    fun getEditionInfoJson(): JSONObject {
+        val curEd = currentEdition()
+        var bundled = JSONArray()
+        var dbUi = JSONArray()
+        runCatching {
+            val raw = context.assets.open("devserver/devserver-pack.json").bufferedReader().use { it.readText() }
+            if (raw.isNotBlank()) {
+                val pack = JSONObject(raw)
+                bundled = pack.optJSONArray("bundled") ?: JSONArray()
+                dbUi = pack.optJSONArray("dbUi") ?: JSONArray()
+            }
+        }
+        val available = runCatching { JSONArray(state.availableEditionsJson) }.getOrElse { JSONArray() }
+        return JSONObject().apply {
+            put("currentEdition", curEd)
+            put("currentVersion", currentVersionName())
+            put("latestVersion", state.latestVersion)
+            put("bundled", bundled)
+            put("dbUi", dbUi)
+            put("availableEditions", available)
+        }
+    }
+
+    /**
+     * Initiates an in-place edition switch (`lite`, `hybrid`, or `full`) using the exact same
+     * triple-verified download and signing-cert install pipeline (same applicationId, zero data loss).
+     */
+    fun switchEdition(targetEditionRaw: String): Boolean {
+        val target = targetEditionRaw.trim().lowercase()
+        if (target !in VALID_EDITIONS) {
+            updateState(
+                state.copy(
+                    status = STATUS_ERROR,
+                    error = "Unsupported edition: $targetEditionRaw",
+                    errorCode = "invalid_edition"
+                ),
+                forceEmit = true,
+                persist = false
+            )
+            return false
+        }
+        if (downloadActive.get() || checkActive.get()) return false
+        val available = runCatching { JSONArray(state.availableEditionsJson) }.getOrElse { JSONArray() }
+        var matched: JSONObject? = null
+        for (i in 0 until available.length()) {
+            val item = available.optJSONObject(i) ?: continue
+            if (item.optString("edition", "").equals(target, ignoreCase = true) && item.optBoolean("available", false)) {
+                matched = item
+                break
+            }
+        }
+        if (matched == null) {
+            val label = target.replaceFirstChar { it.uppercase() }
+            updateState(
+                state.copy(
+                    status = STATUS_ERROR,
+                    error = "$label edition APK is not published in the latest release yet.",
+                    errorCode = "edition_unavailable"
+                ),
+                forceEmit = true,
+                persist = false
+            )
+            return false
+        }
+        val nextAssetName = matched.optString("assetName", "").trim()
+        val nextUrl = matched.optString("downloadUrl", "").trim()
+        val nextSize = matched.optLong("assetSize", 0L)
+        val nextSha = matched.optString("assetSha256", "").trim()
+        if (nextAssetName.isEmpty() || !isAllowedDownloadUrl(nextUrl)) {
+            updateState(
+                state.copy(
+                    status = STATUS_ERROR,
+                    error = "Invalid download URL for $target edition.",
+                    errorCode = "invalid_url"
+                ),
+                forceEmit = true,
+                persist = false
+            )
+            return false
+        }
+        if (state.assetName != nextAssetName) {
+            runCatching { if (partFile.exists()) partFile.delete() }
+            runCatching { if (apkFile.exists()) apkFile.delete() }
+        }
+        updateState(
+            state.copy(
+                status = STATUS_AVAILABLE,
+                targetEdition = target,
+                assetName = nextAssetName,
+                assetSize = nextSize,
+                assetSha256 = nextSha,
+                downloadUrl = nextUrl,
+                downloadedBytes = if (partFile.exists()) partFile.length() else 0L,
+                cachedApkVersion = "",
+                cachedApkSize = 0L,
+                speedBytesPerSec = 0L,
+                etaSeconds = -1L,
+                error = null,
+                errorCode = null
+            ),
+            forceEmit = true,
+            persist = true
+        )
+        return downloadUpdate()
     }
 
     /**
@@ -472,7 +596,7 @@ class AppUpdateManager(
             val newEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
             val releases = JSONArray(body)
             val current = currentVersionName()
-            val candidate = selectBestRelease(releases, current)
+            val candidate = selectBestRelease(releases, current, currentEdition())
 
             if (candidate == null) {
                 updateState(
@@ -507,6 +631,8 @@ class AppUpdateManager(
             updateState(
                 state.copy(
                     status = nextStatus,
+                    targetEdition = "",
+                    availableEditionsJson = candidate.availableEditionsJson,
                     latestVersion = candidate.version,
                     releaseName = candidate.releaseName,
                     releaseUrl = candidate.releaseUrl,
@@ -571,7 +697,7 @@ class AppUpdateManager(
             }
             if (atomConn!!.responseCode !in 200..299) return@runCatching false
             val xml = atomConn!!.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val best = selectBestAtomRelease(xml) ?: return@runCatching false
+            val best = selectBestAtomRelease(xml, currentEdition()) ?: return@runCatching false
             val current = currentVersionName()
             val newer = isNewerVersion(best.version, current)
             val cachedMatches = newer && state.cachedApkVersion == best.version && apkFile.exists() && apkFile.length() > 0L
@@ -975,6 +1101,7 @@ class AppUpdateManager(
         private const val TAG = "AppUpdateManager"
         private const val PREFS_NAME = "freecode_updater"
         private const val APK_FILE_NAME = "app-release.apk"
+        val VALID_EDITIONS = setOf("lite", "hybrid", "full")
         const val RELEASES_API_URL = "https://api.github.com/repos/dzshowrav/FREE-CODE/releases?per_page=10"
         const val RELEASES_ATOM_URL = "https://github.com/dzshowrav/FREE-CODE/releases.atom"
         const val AUTO_CHECK_DEBOUNCE_MS = 30_000L
@@ -1046,47 +1173,143 @@ class AppUpdateManager(
             }
         }
 
-        fun selectReleaseApkAsset(assets: JSONArray?): JSONObject? {
+        fun normalizeEdition(raw: String?): String {
+            return when (raw?.trim()?.lowercase()) {
+                "hybrid" -> "hybrid"
+                "full" -> "full"
+                else -> "lite"
+            }
+        }
+
+        fun currentEdition(): String = normalizeEdition(BuildConfig.APP_EDITION)
+
+        /**
+         * Returns the canonical release APK asset name for the given edition and tag.
+         */
+        fun expectedAssetName(edition: String, tag: String): String {
+            val cleanTag = tag.trim()
+            return when (normalizeEdition(edition)) {
+                "lite" -> "FREE-CODE-LITE-$cleanTag.apk"
+                "hybrid" -> "FREE-CODE-HYBRID-$cleanTag.apk"
+                else -> "FREE-CODE-$cleanTag.apk"
+            }
+        }
+
+        fun selectReleaseApkAsset(
+            assets: JSONArray?,
+            edition: String = "full",
+            tagName: String = ""
+        ): JSONObject? {
             if (assets == null || assets.length() == 0) return null
+            val normEd = normalizeEdition(edition)
+            val exactName = if (tagName.isNotBlank()) expectedAssetName(normEd, tagName) else ""
+            var prefixMatch: JSONObject? = null
+            var legacyApk: JSONObject? = null
             var fallbackApk: JSONObject? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name", "").trim()
+                val upper = name.uppercase()
                 val url = asset.optString("browser_download_url", "").trim()
                 if (!name.lowercase().endsWith(".apk") || !isAllowedDownloadUrl(url)) continue
-                if (name.equals("app-release.apk", ignoreCase = true)) return asset
+                if (exactName.isNotEmpty() && name.equals(exactName, ignoreCase = true)) return asset
+                if (prefixMatch == null && !name.lowercase().contains("debug")) {
+                    val matchesTier = when (normEd) {
+                        "lite" -> upper.startsWith("FREE-CODE-LITE-")
+                        "hybrid" -> upper.startsWith("FREE-CODE-HYBRID-")
+                        else -> upper.startsWith("FREE-CODE-") && !upper.startsWith("FREE-CODE-LITE-") && !upper.startsWith("FREE-CODE-HYBRID-")
+                    }
+                    if (matchesTier) prefixMatch = asset
+                }
+                if (legacyApk == null && name.equals("app-release.apk", ignoreCase = true)) {
+                    legacyApk = asset
+                }
                 if (!name.lowercase().contains("debug") && fallbackApk == null) {
                     fallbackApk = asset
                 }
             }
-            return fallbackApk
+            return prefixMatch ?: legacyApk ?: fallbackApk
+        }
+
+        /**
+         * Builds the available-editions matrix (`lite`, `hybrid`, `full`) for a GitHub release object.
+         */
+        fun extractAvailableEditions(assets: JSONArray?, tagName: String, releaseUrl: String): JSONArray {
+            val out = JSONArray()
+            val specs = listOf(
+                Triple("lite", "Lite", "Core AI IDE + Node + Python + Git"),
+                Triple("hybrid", "Hybrid", "Core + Apache2, PHP-FPM, Composer, Adminer"),
+                Triple("full", "Full", "Offline LAMP + MariaDB & phpMyAdmin")
+            )
+            for ((ed, label, summary) in specs) {
+                val exact = expectedAssetName(ed, tagName)
+                var found: JSONObject? = null
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "").trim()
+                        val url = a.optString("browser_download_url", "").trim()
+                        if (!name.lowercase().endsWith(".apk") || !isAllowedDownloadUrl(url)) continue
+                        val upper = name.uppercase()
+                        val matches = name.equals(exact, ignoreCase = true) || when (ed) {
+                            "lite" -> upper.startsWith("FREE-CODE-LITE-")
+                            "hybrid" -> upper.startsWith("FREE-CODE-HYBRID-")
+                            else -> upper.startsWith("FREE-CODE-") && !upper.startsWith("FREE-CODE-LITE-") && !upper.startsWith("FREE-CODE-HYBRID-")
+                        }
+                        if (matches) {
+                            found = a
+                            break
+                        }
+                    }
+                }
+                out.put(JSONObject().apply {
+                    put("edition", ed)
+                    put("label", label)
+                    put("summary", summary)
+                    put("available", found != null)
+                    put("assetName", found?.optString("name", exact) ?: exact)
+                    put("assetSize", found?.optLong("size", 0L) ?: 0L)
+                    put("assetSha256", parseSha256Digest(found?.optString("digest", null)).orEmpty())
+                    put("downloadUrl", found?.optString("browser_download_url", "") ?: "")
+                    put("releaseUrl", releaseUrl)
+                })
+            }
+            return out
         }
 
         /**
          * Picks the highest semver non-draft release (stable or pre-release) that ships an APK asset.
          */
-        fun selectBestRelease(releases: JSONArray, currentVersion: String): ReleaseCandidate? {
+        fun selectBestRelease(
+            releases: JSONArray,
+            currentVersion: String,
+            edition: String = "full"
+        ): ReleaseCandidate? {
             var best: Pair<Semver, ReleaseCandidate>? = null
             for (i in 0 until releases.length()) {
                 val obj = releases.optJSONObject(i) ?: continue
                 if (obj.optBoolean("draft", false)) continue
                 val tag = obj.optString("tag_name", "").trim()
                 val semver = parseSemver(tag) ?: continue
-                val asset = selectReleaseApkAsset(obj.optJSONArray("assets")) ?: continue
+                val assets = obj.optJSONArray("assets")
+                val asset = selectReleaseApkAsset(assets, edition = edition, tagName = tag) ?: continue
                 val downloadUrl = asset.optString("browser_download_url", "").trim()
                 val version = tag.removePrefix("v").removePrefix("V")
+                val releaseUrl = obj.optString("html_url", "https://github.com/dzshowrav/FREE-CODE/releases/tag/$tag")
+                val availableEditions = extractAvailableEditions(assets, tag, releaseUrl)
                 val candidate = ReleaseCandidate(
                     tagName = tag,
                     version = version,
                     releaseName = obj.optString("name", tag).ifBlank { tag },
-                    releaseUrl = obj.optString("html_url", "https://github.com/dzshowrav/FREE-CODE/releases/tag/$tag"),
+                    releaseUrl = releaseUrl,
                     publishedAt = obj.optString("published_at", ""),
                     changelog = obj.optString("body", ""),
                     isPreRelease = obj.optBoolean("prerelease", false) || semver.preRelease.isNotEmpty(),
                     assetName = asset.optString("name", "app-release.apk"),
                     assetSize = asset.optLong("size", 0L),
                     assetSha256 = parseSha256Digest(asset.optString("digest", null)),
-                    downloadUrl = downloadUrl
+                    downloadUrl = downloadUrl,
+                    availableEditionsJson = availableEditions.toString()
                 )
                 if (best == null || semver > best.first) {
                     best = semver to candidate
@@ -1127,7 +1350,7 @@ class AppUpdateManager(
         /**
          * Parses GitHub's public releases.atom feed and selects the highest valid semver release.
          */
-        fun selectBestAtomRelease(atomXml: String): ReleaseCandidate? {
+        fun selectBestAtomRelease(atomXml: String, edition: String = "lite"): ReleaseCandidate? {
             val entryRegex = Regex("<entry>([\\s\\S]*?)</entry>")
             val idRegex = Regex("<id>[^<]*/([^/<]+)</id>")
             val updatedRegex = Regex("<updated>([^<]+)</updated>")
@@ -1140,7 +1363,8 @@ class AppUpdateManager(
                 val version = tag.removePrefix("v").removePrefix("V")
                 val rawTitle = titleRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { tag }
                 val updated = updatedRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
-                val downloadUrl = "https://github.com/dzshowrav/FREE-CODE/releases/download/$tag/app-release.apk"
+                val assetName = expectedAssetName(edition, tag)
+                val downloadUrl = "https://github.com/dzshowrav/FREE-CODE/releases/download/$tag/$assetName"
                 if (!isAllowedDownloadUrl(downloadUrl)) continue
                 val candidate = ReleaseCandidate(
                     tagName = tag,
@@ -1150,7 +1374,7 @@ class AppUpdateManager(
                     publishedAt = updated,
                     changelog = "",
                     isPreRelease = semver.preRelease.isNotEmpty(),
-                    assetName = "app-release.apk",
+                    assetName = assetName,
                     assetSize = 0L,
                     assetSha256 = null,
                     downloadUrl = downloadUrl

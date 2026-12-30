@@ -61,6 +61,7 @@ export const CORE_SSE_EVENTS = [
   "freecode.permission.mode.updated",
   "freecode.haptics.updated",
   "freecode.github.updated",
+  "freecode.devserver.updated",
 ] as const
 
 export function registerCoreMcpTool(def: CoreMcpToolDefinition, handler: CoreMcpToolHandler): void {
