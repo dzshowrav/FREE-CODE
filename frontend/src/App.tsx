@@ -3285,13 +3285,13 @@ export const App: React.FC = () => {
                   setArtifactOpen(false);
                   setActiveTab((t) => (t === "settings" ? "chat" : "settings"));
                 }}
-                className={`hidden md:inline-flex relative fc-tap-target fc-focus-ring items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
+                className={`inline-flex relative fc-tap-target fc-focus-ring items-center justify-center rounded-[var(--fc-radius-sm)] transition-colors ${
                   activeTab === "settings"
                     ? "bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
                     : "text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
                 }`}
               >
-                <SettingsIcon className="w-4 h-4" />
+                <SettingsIcon className="w-[18px] h-[18px]" />
                 {hasVisibleAppUpdate && (
                   <span
                     aria-label="Update available"

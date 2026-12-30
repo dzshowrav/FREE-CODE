@@ -5571,4 +5571,15 @@ describe("FREE-CODE custom UI & DOM audit", () => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: origHeight });
     }
   });
+
+  it("shows Settings button on mobile top-right header right after System instructions", () => {
+    const appSrc = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    const instructionsIdx = appSrc.indexOf('aria-label="System instructions"');
+    const settingsIdx = appSrc.indexOf('aria-label="Settings"', instructionsIdx);
+    expect(instructionsIdx).toBeGreaterThan(-1);
+    expect(settingsIdx).toBeGreaterThan(instructionsIdx);
+    const settingsSnippet = appSrc.slice(settingsIdx, settingsIdx + 420);
+    expect(settingsSnippet).toContain("inline-flex relative fc-tap-target");
+    expect(settingsSnippet).not.toContain("hidden md:inline-flex");
+  });
 });
