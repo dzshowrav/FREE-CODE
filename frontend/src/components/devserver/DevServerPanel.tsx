@@ -8,8 +8,11 @@ import {
   ExternalLink,
   FolderOpen,
   Globe,
+  HardDrive,
   KeyRound,
+  Loader2,
   Lock,
+  Package,
   Pencil,
   Play,
   Plus,
@@ -23,10 +26,16 @@ import {
   Trash2,
 } from "lucide-react";
 import { opencodeClient } from "../../api/opencodeClient";
-import { nativeBridge } from "../../bridge/nativeBridge";
+import { nativeBridge, type OfflineComponentsSnapshot } from "../../bridge/nativeBridge";
+import {
+  formatBytesCompact,
+  loadOfflineComponentsSnapshot,
+  OfflineComponentsSection,
+} from "./OfflineComponentsSection";
 import type {
   DevServerEffectiveHost,
   DevServerFramework,
+  DevServerInstallState,
   DevServerLogService,
   DevServerMode,
   DevServerPhpProfile,
@@ -63,8 +72,16 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
   onToast,
 }) => {
   const [status, setStatus] = useState<DevServerStatusSnapshot | null>(null);
+  const [offlineSnap, setOfflineSnap] = useState<OfflineComponentsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"start" | "start-ssl" | "stop" | "restart" | "reload" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [installState, setInstallState] = useState<DevServerInstallState | null>(null);
+  const [installOutput, setInstallOutput] = useState("");
+  const [showInstallBox, setShowInstallBox] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Databases
@@ -136,6 +153,17 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
       try {
         const snap = await opencodeClient.getDevServerStatus();
         setStatus(snap);
+        if (snap.lastInstall) {
+          setInstallState(snap.lastInstall);
+          if (snap.lastInstall.running || snap.lastInstall.error) {
+            setShowInstallBox(true);
+          }
+        }
+        if (typeof snap.lastActionError === "string" && snap.lastActionError) {
+          setActionError(snap.lastActionError);
+        } else if (snap.lastActionError === null) {
+          setActionError(null);
+        }
         setError(null);
         const anyRunning =
           snap.services.apache.running ||
@@ -146,6 +174,9 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
         if (snap.services.mariadb.running) {
           void loadDatabases();
         }
+        void loadOfflineComponentsSnapshot().then((c) => {
+          if (c) setOfflineSnap(c);
+        });
       } catch (err) {
         setError(err instanceof Error ? err.message : "Unable to load Dev Server status");
       } finally {
@@ -164,7 +195,16 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
   // 100% live bidirectional sync from UI, AI MCP tools, or Terminal `dds` CLI
   useEffect(() => {
     if (!open) return;
-    const handler = () => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ action?: string; lastInstall?: DevServerInstallState }>).detail;
+      if (detail?.lastInstall) {
+        setInstallState(detail.lastInstall);
+        setShowInstallBox(true);
+      }
+      if (detail?.action === "install.progress") {
+        // Stream directly from SSE payload without hammering /status on every line
+        return;
+      }
       void refreshStatus(true);
       void loadLogs(logService, logHost || undefined);
     };
@@ -177,16 +217,92 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
     target: "all" | "apache" | "php-fpm" | "mariadb" | "lite" = "all",
   ) => {
     setBusy(true);
+    setPendingAction(action);
+    if (action !== "stop") setActionError(null);
     triggerHaptic("tap");
     try {
       const res = await opencodeClient.controlDevServerService(action, target);
       setStatus(res.status);
-      notify(res.message, res.ok ? "success" : "caution");
+      if (res.ok) {
+        setActionError(null);
+        notify(res.message, "success");
+      } else {
+        const detail = (res.errorDetail || res.message || "Service failed to start").trim();
+        setActionError(detail);
+        notify(res.message || "Service action failed", "danger");
+      }
       if (res.status.services.mariadb.running) void loadDatabases();
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Service action failed", "danger");
+      const msg = err instanceof Error ? err.message : "Service action failed";
+      setActionError(msg);
+      notify(msg, "danger");
     } finally {
+      setPendingAction(null);
       setBusy(false);
+    }
+  };
+
+  const handleExtractOfflinePack = async () => {
+    setExtracting(true);
+    setInstallOutput("");
+    setShowInstallBox(true);
+    setInstallState({
+      running: true,
+      percent: 15,
+      step: "Extracting bundled offline pack...",
+      total: 1,
+      lines: ["Reading offline Dev Server assets from APK..."],
+      error: null,
+      ok: null,
+      updatedAt: Date.now(),
+    });
+    triggerHaptic("confirm");
+    try {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      const res = nativeBridge.extractDevServerPack();
+      if (res.ok) {
+        setInstallState({
+          running: false,
+          percent: 100,
+          step: res.extracted ? "Offline pack extracted" : "Offline pack already up to date",
+          total: 1,
+          lines: [res.message],
+          error: null,
+          ok: true,
+          updatedAt: Date.now(),
+        });
+        notify(res.message, "success");
+        await refreshStatus(false);
+      } else {
+        setInstallOutput(res.message);
+        setInstallState({
+          running: false,
+          percent: 0,
+          step: "Offline extraction failed",
+          total: 1,
+          lines: [res.message],
+          error: res.message,
+          ok: false,
+          updatedAt: Date.now(),
+        });
+        notify(res.message, "danger");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Offline extraction failed";
+      setInstallOutput(msg);
+      setInstallState({
+        running: false,
+        percent: 0,
+        step: "Offline extraction failed",
+        total: 1,
+        lines: [msg],
+        error: msg,
+        ok: false,
+        updatedAt: Date.now(),
+      });
+      notify(msg, "danger");
+    } finally {
+      setExtracting(false);
     }
   };
 
@@ -198,14 +314,61 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
       return;
     }
     setBusy(true);
+    setInstalling(true);
+    setInstallOutput("");
+    setShowInstallBox(true);
+    setInstallState({
+      running: true,
+      percent: 5,
+      step: `Installing ${pkgs.join(", ")}`,
+      total: pkgs.length,
+      lines: [`Starting installer for: ${pkgs.join(", ")}`],
+      error: null,
+      ok: null,
+      updatedAt: Date.now(),
+    });
     triggerHaptic("confirm");
     try {
       const res = await opencodeClient.installDevServerStack(pkgs);
       setStatus(res.status);
-      notify(res.ok ? `Installed: ${res.installed.join(", ")}` : "Install failed — check logs", res.ok ? "success" : "danger");
+      if (res.status.lastInstall) {
+        setInstallState(res.status.lastInstall);
+      }
+      if (res.ok) {
+        setInstallOutput(res.output || "");
+        notify(`Installed: ${res.installed.join(", ")}`, "success");
+      } else {
+        const errText = (res.error || res.output || "Install failed — check output below").trim();
+        setInstallOutput(res.output || errText);
+        setInstallState((prev) => ({
+          running: false,
+          percent: prev?.percent ?? 5,
+          step: "Install failed",
+          total: prev?.total ?? pkgs.length,
+          lines: prev?.lines?.length ? prev.lines : errText.split(/\r?\n/).slice(-40),
+          error: errText.split(/\r?\n/).filter(Boolean).pop() || "Install failed",
+          ok: false,
+          updatedAt: Date.now(),
+        }));
+        const shortErr = errText.split(/\r?\n/).filter(Boolean).pop() || "Install failed";
+        notify(`Install failed: ${shortErr.slice(0, 120)}`, "danger");
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Install failed", "danger");
+      const msg = err instanceof Error ? err.message : "Install failed";
+      setInstallOutput(msg);
+      setInstallState((prev) => ({
+        running: false,
+        percent: prev?.percent ?? 0,
+        step: "Install failed",
+        total: prev?.total ?? pkgs.length,
+        lines: [...(prev?.lines ?? []), msg],
+        error: msg,
+        ok: false,
+        updatedAt: Date.now(),
+      }));
+      notify(msg, "danger");
     } finally {
+      setInstalling(false);
       setBusy(false);
     }
   };
@@ -283,6 +446,12 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
 
   const editionInfo = nativeBridge.getEditionInfo();
   const displayEdition = (editionInfo.currentEdition || status?.pack.edition || "lite").toUpperCase();
+  const isInstallRunning = installing || Boolean(installState?.running);
+  const canExtractOfflinePack =
+    (displayEdition === "HYBRID" || displayEdition === "FULL") &&
+    (offlineSnap?.schemaVersion ?? 0) < 3 &&
+    Boolean(status && status.pack.missingPackages.length > 0) &&
+    nativeBridge.isAndroidHost();
   const anyRunning = Boolean(
     status &&
       (status.services.apache.running ||
@@ -290,13 +459,34 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
         status.services.mariadb.running ||
         status.services.lite.running),
   );
+  const activeHttpSvc = status?.services.apache.running
+    ? status.services.apache
+    : status?.services.lite.running
+      ? status.services.lite
+      : null;
+  const activeHttpUrl = activeHttpSvc
+    ? `http://${status?.config.bindMode === "lan" ? "localhost" : "127.0.0.1"}:${activeHttpSvc.port ?? status?.config.defaultPort ?? 8080}/`
+    : "";
+  const formatUptime = (startedAt?: number | null) => {
+    if (!startedAt) return "";
+    const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `${mins}m`;
+    return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  };
 
   const serviceList = status
-    ? [
-        { label: "Apache", svc: status.services.apache },
-        { label: "PHP-FPM", svc: status.services["php-fpm"] },
-        { label: "MariaDB", svc: status.services.mariadb },
-      ]
+    ? status.config.mode === "lite" || status.services.lite.running
+      ? [
+          { label: `PHP Lite :${status.services.lite.port ?? status.config.defaultPort}`, svc: status.services.lite },
+          { label: "MariaDB", svc: status.services.mariadb },
+        ]
+      : [
+          { label: "Apache", svc: status.services.apache },
+          { label: "PHP-FPM", svc: status.services["php-fpm"] },
+          { label: "MariaDB", svc: status.services.mariadb },
+        ]
     : [];
 
   return (
@@ -306,14 +496,20 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
       subtitle="Apache2 · PHP-FPM · MariaDB · SSL"
       onClose={onClose}
       headerActions={
-        <button
-          type="button"
-          aria-label="Refresh Dev Server status"
-          onClick={() => void refreshStatus()}
-          className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[10px] font-semibold text-[var(--fc-text-secondary)] shrink-0">
+            <HardDrive className="w-3 h-3" />
+            Disk: {formatBytesCompact(offlineSnap?.totalInstalledBytes ?? 0)}
+          </span>
+          <button
+            type="button"
+            aria-label="Refresh Dev Server status"
+            onClick={() => void refreshStatus()}
+            className="fc-tap-target fc-focus-ring inline-flex items-center justify-center rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
       }
     >
       <div className="max-w-3xl mx-auto p-3 sm:p-4 space-y-4">
@@ -378,19 +574,115 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
               </div>
             )}
 
-            {/* 3 crisp status dots */}
-            <div className="grid grid-cols-3 gap-2">
+            {/* Live Running URL Strip */}
+            {activeHttpSvc && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-[var(--fc-radius-md)] border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 flex items-center justify-between gap-2 flex-wrap"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-500 shrink-0">
+                    Running
+                  </span>
+                  <span className="text-[11.5px] fc-mono text-[var(--fc-text-primary)] truncate">
+                    {activeHttpUrl}
+                  </span>
+                  {activeHttpSvc.pid && (
+                    <span className="text-[10px] fc-mono text-[var(--fc-text-muted)] shrink-0">
+                      PID {activeHttpSvc.pid}
+                      {activeHttpSvc.startedAt ? ` · ${formatUptime(activeHttpSvc.startedAt)}` : ""}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openPreview(activeHttpUrl)}
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded-[var(--fc-radius-sm)] bg-emerald-500 text-white text-[11px] font-semibold"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void nativeBridge.writeClipboard(activeHttpUrl);
+                      notify(`Copied ${activeHttpUrl}`, "success");
+                    }}
+                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[11px] font-medium text-[var(--fc-text-primary)]"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Copy
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Persistent Service Start/Stop Error Card */}
+            {actionError && (
+              <div
+                role="alert"
+                className="rounded-[var(--fc-radius-md)] border border-[var(--fc-danger)]/45 bg-[var(--fc-danger-soft)] p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--fc-danger)]">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Server failed to start</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onSendDebugToAi && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onSendDebugToAi(
+                            `FREE-CODE Dev Server failed to start with this error:\n\`\`\`\n${actionError.slice(0, 2000)}\n\`\`\`\nPlease diagnose and fix it cleanly.`,
+                          );
+                        }}
+                        className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10.5px] font-semibold"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        Ask AI to Fix
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActionError(null)}
+                      className="fc-focus-ring text-[10.5px] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <pre className="max-h-28 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-danger)]/25 p-2 text-[10.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
+                  {actionError}
+                </pre>
+              </div>
+            )}
+
+            {/* Crisp service status rows */}
+            <div className={`grid gap-2 ${serviceList.length === 2 ? "grid-cols-2" : "grid-cols-1 sm:grid-cols-3"}`}>
               {serviceList.map(({ label, svc }) => (
                 <div
                   key={svc.id}
-                  title={svc.pid ? `PID ${svc.pid}` : svc.installed ? "Stopped" : "Not installed"}
-                  className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] px-2.5 py-2 space-y-0.5"
+                  title={svc.lastError || (svc.pid ? `PID ${svc.pid}` : svc.installed ? "Stopped" : "Not installed")}
+                  className={`rounded-[var(--fc-radius-md)] border px-2.5 py-2 flex items-center justify-between gap-2 sm:flex-col sm:items-start sm:gap-0.5 ${
+                    svc.running && svc.ready !== false
+                      ? "border-emerald-500/40 bg-emerald-500/5"
+                      : svc.lastError
+                        ? "border-[var(--fc-danger)]/40 bg-[var(--fc-danger-soft)]/50"
+                        : "border-[var(--fc-border)] bg-[var(--fc-bg-elevated)]"
+                  }`}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
                         svc.running
-                          ? "bg-emerald-500 animate-pulse"
+                          ? svc.ready === false
+                            ? "bg-[var(--fc-caution)] animate-pulse"
+                            : "bg-emerald-500 animate-pulse"
                           : svc.installed
                             ? "bg-[var(--fc-text-muted)]"
                             : "bg-[var(--fc-danger)]/70"
@@ -400,8 +692,16 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
                       {label}
                     </span>
                   </div>
-                  <div className="text-[10.5px] fc-mono text-[var(--fc-text-muted)] truncate">
-                    {svc.version ? `v${svc.version}` : svc.installed ? "installed" : "missing"}
+                  <div className="text-[10.5px] fc-mono text-[var(--fc-text-muted)] truncate shrink-0">
+                    {svc.running
+                      ? svc.ready === false
+                        ? "starting..."
+                        : `running${svc.pid ? ` · ${svc.pid}` : ""}`
+                      : svc.version
+                        ? `v${svc.version}`
+                        : svc.installed
+                          ? "stopped"
+                          : "missing"}
                   </div>
                 </div>
               ))}
@@ -426,8 +726,8 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
                 onClick={() => void runAction("start")}
                 className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold hover:bg-[var(--fc-accent-hover)] disabled:opacity-50"
               >
-                <Play className="w-3.5 h-3.5" />
-                Start
+                {pendingAction === "start" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                {pendingAction === "start" ? "Starting..." : "Start"}
               </button>
               <button
                 type="button"
@@ -435,8 +735,8 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
                 onClick={() => void runAction("start-ssl")}
                 className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] text-[12px] font-medium hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                SSL
+                {pendingAction === "start-ssl" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                {pendingAction === "start-ssl" ? "Starting SSL..." : "SSL"}
               </button>
               <button
                 type="button"
@@ -444,8 +744,8 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
                 onClick={() => void runAction("restart")}
                 className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] text-[12px] font-medium hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
               >
-                <RotateCw className="w-3.5 h-3.5" />
-                Restart
+                <RotateCw className={`w-3.5 h-3.5 ${pendingAction === "restart" ? "animate-spin" : ""}`} />
+                {pendingAction === "restart" ? "Restarting..." : "Restart"}
               </button>
               <button
                 type="button"
@@ -453,8 +753,8 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
                 onClick={() => void runAction("stop")}
                 className="fc-focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-danger-soft)] border border-[var(--fc-danger)]/35 text-[var(--fc-danger)] text-[12px] font-medium disabled:opacity-50"
               >
-                <Square className="w-3.5 h-3.5" />
-                Stop
+                {pendingAction === "stop" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5" />}
+                {pendingAction === "stop" ? "Stopping..." : "Stop"}
               </button>
             </div>
           </section>
@@ -518,29 +818,124 @@ export const DevServerPanel: React.FC<DevServerPanelProps> = ({
               SSL cert: {status?.ssl.exists ? (status.ssl.expiresSoon ? "Expiring soon" : "Valid") : "Not generated"}
               {status?.composerVersion ? ` · Composer v${status.composerVersion}` : ""}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || extracting || isInstallRunning}
                 onClick={() => void handleSettingsPatch({ renewSsl: true }, "SSL certificate renewed")}
-                className="fc-focus-ring px-2.5 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[11.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)]"
+                className="fc-focus-ring px-2.5 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[11.5px] font-medium text-[var(--fc-text-primary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
               >
                 Renew SSL
               </button>
+              {canExtractOfflinePack && (
+                <button
+                  type="button"
+                  disabled={busy || extracting || isInstallRunning}
+                  onClick={() => void handleExtractOfflinePack()}
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[11.5px] font-semibold disabled:opacity-60"
+                >
+                  {extracting ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Package className="w-3 h-3" />
+                  )}
+                  {extracting ? "Extracting..." : "Extract Offline Pack"}
+                </button>
+              )}
               {status && status.pack.missingPackages.length > 0 && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || extracting || isInstallRunning}
                   onClick={() => void handleInstallMissing()}
-                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold"
+                  className="fc-focus-ring inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11.5px] font-semibold disabled:opacity-70"
                 >
-                  <Download className="w-3 h-3" />
-                  Install Stack ({status.pack.missingPackages.length})
+                  {isInstallRunning ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Download className="w-3 h-3" />
+                  )}
+                  {isInstallRunning
+                    ? `Installing... ${installState?.percent ?? 0}%`
+                    : `Install Stack (${status.pack.missingPackages.length})`}
                 </button>
               )}
             </div>
           </div>
+
+          {showInstallBox && (isInstallRunning || installState?.error || installOutput || (installState && installState.lines.length > 0)) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] p-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <div className="flex items-center gap-1.5 min-w-0 font-medium text-[var(--fc-text-primary)]">
+                  {isInstallRunning || extracting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--fc-accent)] shrink-0" />
+                  ) : installState?.error ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-[var(--fc-danger)] shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  )}
+                  <span className="truncate">{installState?.step || "Stack progress"}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="fc-mono text-[10.5px] text-[var(--fc-text-muted)]">
+                    {installState?.percent ?? 0}%
+                  </span>
+                  {!isInstallRunning && !extracting && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInstallBox(false);
+                        setInstallOutput("");
+                      }}
+                      className="fc-focus-ring text-[10.5px] text-[var(--fc-text-muted)] hover:text-[var(--fc-text-primary)]"
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--fc-bg-hover)] overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-200 ${
+                    installState?.error
+                      ? "bg-[var(--fc-danger)]"
+                      : installState?.ok
+                        ? "bg-emerald-500"
+                        : "bg-[var(--fc-accent)]"
+                  }`}
+                  style={{ width: `${Math.max(0, Math.min(100, installState?.percent ?? 0))}%` }}
+                />
+              </div>
+              {installState?.error && (
+                <div className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-danger)]/35 bg-[var(--fc-danger-soft)] px-2 py-1.5 text-[11px] text-[var(--fc-danger)] break-words">
+                  {installState.error}
+                </div>
+              )}
+              <pre className="max-h-36 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-2 text-[10.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
+                {(installState?.lines?.length ? installState.lines.join("\n") : installOutput) || "Waiting for installer output..."}
+              </pre>
+            </div>
+          )}
         </section>
+
+        {/* 2.5. Modular Per-Component Offline Pack Manager (next25.md Phase 4) */}
+        {offlineSnap && offlineSnap.components.some((c) => !c.hidden && c.category !== "browser") && (
+          <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4">
+            <OfflineComponentsSection
+              snapshot={offlineSnap}
+              onRefresh={() => refreshStatus(true)}
+              onDownloadFallback={async (cid) => {
+                const res = await opencodeClient.installDevServerStack([cid]);
+                notify(res.ok ? `Installed ${cid}` : res.error || "Download failed", res.ok ? "success" : "danger");
+                void refreshStatus(true);
+              }}
+              onToast={onToast}
+            />
+          </section>
+        )}
 
         {/* 3. Virtual Hosts Section */}
         <section className="rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] p-4 space-y-3">

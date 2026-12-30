@@ -12,7 +12,7 @@ import {
 import { triggerHaptic } from "../../utils/haptics";
 import { TerminalGlyph } from "../ui/TerminalLogo";
 
-export type SidebarPanelView = "chats" | "files" | "github" | "studio" | "security";
+export type SidebarPanelView = "chats" | "files" | "github" | "devserver" | "studio" | "security";
 
 interface ActivityRailProps {
   activeView: SidebarPanelView;
@@ -21,6 +21,7 @@ interface ActivityRailProps {
   onOpenTerminal?: () => void;
   onOpenDevServer?: () => void;
   devServerRunning?: boolean;
+  devServerError?: boolean;
   onOpenSettings?: () => void;
   settingsActive?: boolean;
   hasRunningChat?: boolean;
@@ -103,6 +104,7 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
   onOpenTerminal,
   onOpenDevServer,
   devServerRunning = false,
+  devServerError = false,
   onOpenSettings,
   settingsActive = false,
   hasRunningChat = false,
@@ -168,16 +170,18 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
         />
       )}
 
-      {onOpenDevServer && (
-        <RailButton
-          label="Dev Server"
-          Icon={Server}
-          dotTone={devServerRunning ? "accent" : "none"}
-          dotPulse={devServerRunning}
-          dotLabel="Dev Server running"
-          onClick={onOpenDevServer}
-        />
-      )}
+      <RailButton
+        label="Dev Server"
+        Icon={Server}
+        active={!settingsActive && activeView === "devserver"}
+        dotTone={devServerRunning ? "accent" : devServerError ? "danger" : "none"}
+        dotPulse={devServerRunning}
+        dotLabel={devServerRunning ? "Dev Server running" : devServerError ? "Dev Server needs attention" : undefined}
+        onClick={() => {
+          if (onOpenDevServer) onOpenDevServer();
+          else onSelectView("devserver");
+        }}
+      />
 
       <RailButton
         label="Studio & Inspector"

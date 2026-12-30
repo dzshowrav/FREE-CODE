@@ -3595,9 +3595,13 @@ export const App: React.FC = () => {
                   nativeBridge.restartAgentServer();
                   pushToast("Restarting FREE-CODE engine...", "info");
                 }}
+                onRepairRuntime={() => {
+                  const res = nativeBridge.repairRuntime();
+                  pushToast(res.message, res.ok ? "success" : "danger");
+                }}
                 onRebootstrap={() => {
                   nativeBridge.rebootstrap();
-                  pushToast("Re-running FREE-CODE runtime bootstrap...", "info");
+                  pushToast("Starting full clean runtime reset...", "info");
                 }}
                 onRequestStorageAccess={() => {
                   nativeBridge.requestStorageAccess();

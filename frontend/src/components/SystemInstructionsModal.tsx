@@ -151,7 +151,7 @@ export const SystemInstructionsModal: React.FC<SystemInstructionsModalProps> = (
       const msg = (err as Error)?.message?.trim();
       setGuideText(
         msg
-          ? `Could not load UI guide (${msg}). If you just updated the app, restart engine or tap Re-bootstrap in Settings.`
+          ? `Could not load UI guide (${msg}). If you just updated the app, restart engine or tap Repair / Sync Runtime in Settings.`
           : "Could not load UI guide (server offline).",
       );
       setGuideTokens(0);

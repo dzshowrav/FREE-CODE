@@ -86,6 +86,10 @@ import {
   type DevServerServiceTarget,
 } from "./freecode-devserver"
 import { registerDevServerMcpTools } from "./freecode-devserver-mcp"
+import { registerStackMcpTools } from "./freecode-stack-mcp"
+import { handleStackV2Route } from "./freecode-stack-routes"
+import { reapIdleDbUiControllers } from "./freecode-dbui"
+import { reapIdlePlaywright } from "./freecode-playwright-mcp"
 import {
   appendMemoryFile,
   deleteMemoryFile,
@@ -382,6 +386,13 @@ registerLibraryMcpTools({
   },
 })
 registerDevServerMcpTools({ getPermissionMode: getGlobalPermissionMode })
+registerStackMcpTools({ getPermissionMode: getGlobalPermissionMode, emitEvent: emitCustomSseEvent })
+// Android OOM safety watchdog: stop idle DB UI daemons (600s) & Chromium (180s)
+const stackIdleWatchdog = setInterval(() => {
+  void reapIdleDbUiControllers(getDevServerPrefix(), 600_000)
+  void reapIdlePlaywright(180_000)
+}, 60_000)
+stackIdleWatchdog.unref?.()
 
 const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
 const MEMORY_DB_STATUS_RE = /^\/api\/experimental\/memory\/db\/status\/?$/
@@ -3779,6 +3790,22 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
     }
 
     // 15f. Integrated Dev Server routes (next21.md Phase 4 — strictly auth-protected)
+    if (
+      await handleStackV2Route({
+        req,
+        res,
+        method,
+        urlPath,
+        url,
+        isAuthorized: () => isAuthorized(req, opts.password),
+        sendJson,
+        readJsonBody,
+        emitEvent: emitCustomSseEvent,
+      })
+    ) {
+      return
+    }
+
     if (method === "GET" && DEVSERVER_STATUS_RE.test(urlPath)) {
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
       try {

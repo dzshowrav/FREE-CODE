@@ -1,22 +1,12 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "edition": "full",
   "abi": "",
-  "bundled": [
-    "apache2",
-    "php-fpm",
-    "php-gd",
-    "mariadb",
-    "composer",
-    "openssl-tool",
-    "adminer",
-    "phpmyadmin"
-  ],
-  "dbUi": [
-    "adminer",
-    "phpmyadmin"
-  ],
+  "format": "tar.zst",
   "bundleSha256": "",
-  "packages": [],
-  "dbUiAssets": []
+  "totalCompressedBytes": 0,
+  "totalUncompressedBytes": 0,
+  "bundled": ["apache2", "nginx", "lighttpd", "caddy", "php-core", "mariadb", "postgresql", "sqlite", "redis", "valkey", "memcached", "adminer", "phpmyadmin", "phpredisadmin", "pgweb", "playwright-js"],
+  "dbUi": ["adminer", "phpmyadmin", "phpredisadmin", "pgweb"],
+  "components": []
 }

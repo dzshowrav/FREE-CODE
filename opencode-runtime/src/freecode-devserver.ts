@@ -15,9 +15,11 @@ import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -26,6 +28,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs"
+import { createConnection, createServer } from "node:net"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join, resolve, sep } from "node:path"
 import { readRuntimeModeState } from "./freecode-runtime-mode"
@@ -77,11 +80,25 @@ export interface DevServerServiceStatus {
   id: "apache" | "php-fpm" | "mariadb" | "lite"
   installed: boolean
   running: boolean
+  ready: boolean
   pid: number | null
+  startedAt: number | null
   port: number | null
   sslPort: number | null
   version: string
   socket?: string
+  lastError: string | null
+}
+
+export interface DevServerInstallState {
+  running: boolean
+  percent: number
+  step: string
+  total: number
+  lines: string[]
+  error: string | null
+  ok: boolean | null
+  updatedAt: number
 }
 
 export interface DevServerStatusSnapshot {
@@ -108,7 +125,39 @@ export interface DevServerStatusSnapshot {
     dbUi: string[]
     missingPackages: string[]
   }
+  lastInstall: DevServerInstallState
+  lastActionError: string | null
   effectiveHosts: Array<DevServerHost & { resolvedFramework: "laravel" | "php"; docRoot: string; url: string; sslUrl: string }>
+}
+
+const serviceRuntimeMeta: Record<
+  "apache" | "php-fpm" | "mariadb" | "lite",
+  { startedAt: number | null; lastError: string | null }
+> = {
+  apache: { startedAt: null, lastError: null },
+  "php-fpm": { startedAt: null, lastError: null },
+  mariadb: { startedAt: null, lastError: null },
+  lite: { startedAt: null, lastError: null },
+}
+
+let lastActionErrorState: string | null = null
+
+let lastInstallState: DevServerInstallState = {
+  running: false,
+  percent: 0,
+  step: "",
+  total: 0,
+  lines: [],
+  error: null,
+  ok: null,
+  updatedAt: 0,
+}
+
+function snapshotInstallState(): DevServerInstallState {
+  return {
+    ...lastInstallState,
+    lines: [...lastInstallState.lines],
+  }
 }
 
 export type DevServerEventEmitter = (eventType: string, payload: Record<string, unknown>) => void
@@ -372,6 +421,21 @@ export function publicConfigSnapshot(
 
 // ================= DYNAMIC CONFIG GENERATORS (ZERO HARDCODED TERMUX PATHS) =================
 
+export function detectApacheMpmModule(prefix: string): { moduleName: string; fileName: string } {
+  const modDir = join(resolve(prefix), "libexec", "apache2")
+  if (existsSync(join(modDir, "mod_mpm_prefork.so"))) {
+    return { moduleName: "mpm_prefork_module", fileName: "mod_mpm_prefork.so" }
+  }
+  if (existsSync(join(modDir, "mod_mpm_worker.so"))) {
+    return { moduleName: "mpm_worker_module", fileName: "mod_mpm_worker.so" }
+  }
+  if (existsSync(join(modDir, "mod_mpm_event.so"))) {
+    return { moduleName: "mpm_event_module", fileName: "mod_mpm_event.so" }
+  }
+  // Termux Apache2 ships prefork and worker (no event MPM)
+  return { moduleName: "mpm_prefork_module", fileName: "mod_mpm_prefork.so" }
+}
+
 export function generateHttpdConf(prefix: string, state: DevServerConfig): string {
   const p = resolve(prefix)
   const bindHost = getBindAddress(state.bindMode)
@@ -389,6 +453,7 @@ export function generateHttpdConf(prefix: string, state: DevServerConfig): strin
   const safeDocRoot = escapeApacheQuoted(docRoot)
   const safePrefix = escapeApacheQuoted(p)
   const fpmSock = escapeApacheQuoted(join(p, "var", "run", "php-fpm.sock"))
+  const mpm = detectApacheMpmModule(p)
 
   return [
     "# Managed by FREE-CODE Dev Server — do not hardcode Termux paths",
@@ -398,7 +463,7 @@ export function generateHttpdConf(prefix: string, state: DevServerConfig): strin
     "",
     listenLines,
     "",
-    "LoadModule mpm_event_module libexec/apache2/mod_mpm_event.so",
+    `LoadModule ${mpm.moduleName} libexec/apache2/${mpm.fileName}`,
     "LoadModule authn_core_module libexec/apache2/mod_authn_core.so",
     "LoadModule authz_core_module libexec/apache2/mod_authz_core.so",
     "LoadModule authz_host_module libexec/apache2/mod_authz_host.so",
@@ -449,9 +514,26 @@ export function generateHttpdSslConf(prefix: string, state: DevServerConfig): st
       if (h.ssl && h.sslPort >= 1024 && h.sslPort <= 65535) sslPorts.add(h.sslPort)
     }
   }
+  const rawCertPath = join(p, "etc", "apache2", "server.crt")
+  const rawKeyPath = join(p, "etc", "apache2", "server.key")
+  if (sslPorts.size === 0) {
+    return [
+      "# Managed by FREE-CODE Dev Server — TLS 1.2/1.3 only",
+      `# No SSL hosts active (default port ${state.defaultSslPort})`,
+      "",
+    ].join("\n")
+  }
+  if (!existsSync(rawCertPath) || !existsSync(rawKeyPath)) {
+    return [
+      "# Managed by FREE-CODE Dev Server — TLS 1.2/1.3 only",
+      "# SSL disabled until server.crt and server.key are generated",
+      "",
+    ].join("\n")
+  }
+
   const safePrefix = escapeApacheQuoted(p)
-  const certPath = escapeApacheQuoted(join(p, "etc", "apache2", "server.crt"))
-  const keyPath = escapeApacheQuoted(join(p, "etc", "apache2", "server.key"))
+  const certPath = escapeApacheQuoted(rawCertPath)
+  const keyPath = escapeApacheQuoted(rawKeyPath)
   const listenLines = Array.from(sslPorts)
     .sort((a, b) => a - b)
     .map((port) => `Listen ${bindHost}:${port}`)
@@ -459,7 +541,7 @@ export function generateHttpdSslConf(prefix: string, state: DevServerConfig): st
 
   return [
     "# Managed by FREE-CODE Dev Server — TLS 1.2/1.3 only",
-    listenLines || `# No SSL hosts active (default port ${state.defaultSslPort})`,
+    listenLines,
     "SSLProtocol -all +TLSv1.2 +TLSv1.3",
     "SSLHonorCipherOrder on",
     `SSLCertificateFile "${certPath}"`,
@@ -827,6 +909,121 @@ function readBundledPackMeta(prefix: string): { edition: string; bundled: string
   return { edition: "lite", bundled: [], dbUi: [] }
 }
 
+// ================= REAL READINESS PROBES & LOG CAPTURE (next24.md Phase 0.5) =================
+
+export function readLogTail(logPath: string, maxLines = 12): string {
+  try {
+    if (!existsSync(logPath)) return ""
+    const lines = readFileSync(logPath, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+      .filter((l) => l.trim().length > 0)
+    return lines.slice(-maxLines).join("\n")
+  } catch {
+    return ""
+  }
+}
+
+export function isTcpPortOpen(host: string, port: number, timeoutMs = 300): Promise<boolean> {
+  const probeHost = host === "0.0.0.0" ? "127.0.0.1" : host
+  return new Promise((resolvePromise) => {
+    const sock = createConnection({ host: probeHost, port })
+    let settled = false
+    const done = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      sock.destroy()
+      resolvePromise(ok)
+    }
+    sock.setTimeout(timeoutMs)
+    sock.once("connect", () => done(true))
+    sock.once("timeout", () => done(false))
+    sock.once("error", () => done(false))
+  })
+}
+
+export function isPortInUse(host: string, port: number): Promise<boolean> {
+  const probeHost = host === "0.0.0.0" ? "0.0.0.0" : host
+  return new Promise((resolvePromise) => {
+    const server = createServer()
+    server.once("error", (err: NodeJS.ErrnoException) => {
+      resolvePromise(err.code === "EADDRINUSE")
+    })
+    server.once("listening", () => {
+      server.close(() => resolvePromise(false))
+    })
+    server.listen(port, probeHost)
+  })
+}
+
+function openServiceLogFd(logPath: string): number | null {
+  try {
+    mkdirSync(join(logPath, ".."), { recursive: true })
+    return openSync(logPath, "a")
+  } catch {
+    return null
+  }
+}
+
+export async function waitForServiceReady(opts: {
+  name: string
+  pidFile: string
+  host?: string
+  port?: number
+  socketPath?: string
+  logPath?: string
+  getExitInfo?: () => { exited: boolean; code: number | null; signal: string | null }
+  timeoutMs?: number
+  pollMs?: number
+}): Promise<{ ok: boolean; pid: number | null; error?: string }> {
+  const timeoutMs = opts.timeoutMs ?? 5000
+  const pollMs = opts.pollMs ?? 150
+  const deadline = Date.now() + timeoutMs
+  const probeHost = opts.host || "127.0.0.1"
+
+  const withTail = (msg: string) => {
+    const tail = opts.logPath ? readLogTail(opts.logPath, 12) : ""
+    return tail ? `${msg}\n${tail}` : msg
+  }
+
+  while (Date.now() < deadline) {
+    const exitInfo = opts.getExitInfo?.()
+    if (exitInfo?.exited) {
+      const reason = exitInfo.signal
+        ? `signal ${exitInfo.signal}`
+        : `exit code ${String(exitInfo.code ?? "unknown")}`
+      return { ok: false, pid: null, error: withTail(`${opts.name} exited immediately (${reason}).`) }
+    }
+
+    const pid = readLivePid(opts.pidFile)
+    const portReady = opts.port ? await isTcpPortOpen(probeHost, opts.port, 250) : true
+    const sockReady = opts.socketPath ? existsSync(opts.socketPath) : true
+
+    if (pid !== null && portReady && sockReady) {
+      return { ok: true, pid }
+    }
+    if (pid === null && opts.port && portReady && !opts.getExitInfo) {
+      return { ok: true, pid: null }
+    }
+    await new Promise((r) => setTimeout(r, pollMs))
+  }
+
+  const finalPid = readLivePid(opts.pidFile)
+  if (finalPid === null) {
+    return {
+      ok: false,
+      pid: null,
+      error: withTail(`${opts.name} failed to start (no live PID after ${Math.round(timeoutMs / 1000)}s).`),
+    }
+  }
+  const targetDesc = opts.port ? `port ${probeHost}:${opts.port}` : opts.socketPath ? `socket ${opts.socketPath}` : "readiness"
+  return {
+    ok: false,
+    pid: finalPid,
+    error: withTail(`${opts.name} started (PID ${finalPid}) but ${targetDesc} did not become ready within ${Math.round(timeoutMs / 1000)}s.`),
+  }
+}
+
 export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise<DevServerStatusSnapshot> {
   const config = loadDevServerConfig()
   const httpdBin = findBin(prefix, ["bin/httpd", "bin/apachectl"])
@@ -874,6 +1071,18 @@ export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise
     }
   })
 
+  const fpmSock = join(prefix, "var", "run", "php-fpm.sock")
+  const mariaSock = join(prefix, "var", "run", "mysqld.sock")
+  const [apachePortReady, litePortReady] = await Promise.all([
+    apachePid !== null ? isTcpPortOpen(bindHost, config.defaultPort, 200) : Promise.resolve(false),
+    litePid !== null ? isTcpPortOpen(bindHost, config.defaultPort, 200) : Promise.resolve(false),
+  ])
+
+  if (apachePid === null) serviceRuntimeMeta.apache.startedAt = null
+  if (fpmPid === null) serviceRuntimeMeta["php-fpm"].startedAt = null
+  if (mariaPid === null) serviceRuntimeMeta.mariadb.startedAt = null
+  if (litePid === null) serviceRuntimeMeta.lite.startedAt = null
+
   return {
     config: publicConfigSnapshot(config),
     prefix,
@@ -883,39 +1092,51 @@ export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise
         id: "apache",
         installed: Boolean(httpdBin),
         running: apachePid !== null,
+        ready: apachePid !== null && apachePortReady,
         pid: apachePid,
+        startedAt: serviceRuntimeMeta.apache.startedAt,
         port: config.defaultPort,
         sslPort: config.defaultSslPort,
         version: apacheVer,
+        lastError: serviceRuntimeMeta.apache.lastError,
       },
       "php-fpm": {
         id: "php-fpm",
         installed: Boolean(fpmBin),
         running: fpmPid !== null,
+        ready: fpmPid !== null && existsSync(fpmSock),
         pid: fpmPid,
+        startedAt: serviceRuntimeMeta["php-fpm"].startedAt,
         port: null,
         sslPort: null,
         version: phpVer,
-        socket: join(prefix, "var", "run", "php-fpm.sock"),
+        socket: fpmSock,
+        lastError: serviceRuntimeMeta["php-fpm"].lastError,
       },
       mariadb: {
         id: "mariadb",
         installed: Boolean(mariaBin),
         running: mariaPid !== null,
+        ready: mariaPid !== null && existsSync(mariaSock),
         pid: mariaPid,
+        startedAt: serviceRuntimeMeta.mariadb.startedAt,
         port: null,
         sslPort: null,
         version: mariaVer,
-        socket: join(prefix, "var", "run", "mysqld.sock"),
+        socket: mariaSock,
+        lastError: serviceRuntimeMeta.mariadb.lastError,
       },
       lite: {
         id: "lite",
         installed: Boolean(phpBin),
         running: litePid !== null,
+        ready: litePid !== null && litePortReady,
         pid: litePid,
+        startedAt: serviceRuntimeMeta.lite.startedAt,
         port: config.defaultPort,
         sslPort: null,
         version: phpVer,
+        lastError: serviceRuntimeMeta.lite.lastError,
       },
     },
     composerVersion: composerVer,
@@ -930,6 +1151,8 @@ export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise
       ...pack,
       missingPackages,
     },
+    lastInstall: snapshotInstallState(),
+    lastActionError: lastActionErrorState,
     effectiveHosts,
   }
 }
@@ -938,9 +1161,10 @@ export async function controlDevServerService(
   action: DevServerServiceAction,
   target: DevServerServiceTarget = "all",
   prefix = getDevServerPrefix(),
-): Promise<{ ok: boolean; status: DevServerStatusSnapshot; message: string }> {
+): Promise<{ ok: boolean; status: DevServerStatusSnapshot; message: string; errorDetail?: string }> {
   const config = loadDevServerConfig()
   const p = resolve(prefix)
+  const bindHost = getBindAddress(config.bindMode)
   const httpdBin = findBin(p, ["bin/httpd"])
   const fpmBin = findBin(p, ["bin/php-fpm", "sbin/php-fpm"])
   const phpBin = findBin(p, ["bin/php"])
@@ -948,69 +1172,237 @@ export async function controlDevServerService(
   const mariaInitBin = findBin(p, ["bin/mariadb-install-db", "bin/mysql_install_db"])
 
   const stopTarget = async (t: DevServerServiceTarget) => {
-    if (t === "all" || t === "apache") await stopByPidFile(getPidFilePath(p, "apache"))
-    if (t === "all" || t === "php-fpm") await stopByPidFile(getPidFilePath(p, "php-fpm"))
-    if (t === "all" || t === "mariadb") await stopByPidFile(getPidFilePath(p, "mariadb"))
-    if (t === "all" || t === "lite") await stopByPidFile(getPidFilePath(p, "lite"))
+    if (t === "all" || t === "apache") {
+      await stopByPidFile(getPidFilePath(p, "apache"))
+      serviceRuntimeMeta.apache.startedAt = null
+    }
+    if (t === "all" || t === "php-fpm") {
+      await stopByPidFile(getPidFilePath(p, "php-fpm"))
+      serviceRuntimeMeta["php-fpm"].startedAt = null
+    }
+    if (t === "all" || t === "mariadb") {
+      await stopByPidFile(getPidFilePath(p, "mariadb"))
+      serviceRuntimeMeta.mariadb.startedAt = null
+    }
+    if (t === "all" || t === "lite") {
+      await stopByPidFile(getPidFilePath(p, "lite"))
+      serviceRuntimeMeta.lite.startedAt = null
+    }
   }
 
   const startApache = async () => {
-    if (!httpdBin) return "Apache2 is not installed."
+    if (!httpdBin) {
+      serviceRuntimeMeta.apache.lastError = "Apache2 is not installed."
+      return serviceRuntimeMeta.apache.lastError
+    }
     if (readLivePid(getPidFilePath(p, "apache"))) return ""
+    if (await isPortInUse(bindHost, config.defaultPort)) {
+      const msg = `Port ${config.defaultPort} is already in use by another process.`
+      serviceRuntimeMeta.apache.lastError = msg
+      return msg
+    }
+    const logPath = join(p, "var", "log", "apache2", "error.log")
     const res = await runExec(httpdBin, ["-f", join(p, "etc", "apache2", "httpd.conf"), "-k", "start"], 10_000)
-    return res.ok ? "" : res.stderr || res.stdout || "Failed to start Apache2"
+    if (!res.ok) {
+      const tail = readLogTail(logPath, 10)
+      const msg = [res.stderr || res.stdout || "Failed to start Apache2", tail].filter(Boolean).join("\n")
+      serviceRuntimeMeta.apache.lastError = msg
+      return msg
+    }
+    const ready = await waitForServiceReady({
+      name: "Apache2",
+      pidFile: getPidFilePath(p, "apache"),
+      host: bindHost,
+      port: config.defaultPort,
+      logPath,
+      timeoutMs: 5000,
+    })
+    if (!ready.ok) {
+      serviceRuntimeMeta.apache.lastError = ready.error || "Apache2 failed readiness check."
+      return serviceRuntimeMeta.apache.lastError
+    }
+    serviceRuntimeMeta.apache.startedAt = Date.now()
+    serviceRuntimeMeta.apache.lastError = null
+    return ""
   }
 
   const startFpm = async () => {
-    if (!fpmBin) return "PHP-FPM is not installed."
+    if (!fpmBin) {
+      serviceRuntimeMeta["php-fpm"].lastError = "PHP-FPM is not installed."
+      return serviceRuntimeMeta["php-fpm"].lastError
+    }
     if (readLivePid(getPidFilePath(p, "php-fpm"))) return ""
+    const logPath = join(p, "var", "log", "php-fpm.log")
+    const fpmSock = join(p, "var", "run", "php-fpm.sock")
     const res = await runExec(
       fpmBin,
       ["-y", join(p, "etc", "php-fpm.d", "freecode.conf"), "-c", join(p, "etc", "php", "php.ini")],
       10_000,
     )
-    return res.ok ? "" : res.stderr || res.stdout || "Failed to start PHP-FPM"
+    if (!res.ok) {
+      const tail = readLogTail(logPath, 10)
+      const msg = [res.stderr || res.stdout || "Failed to start PHP-FPM", tail].filter(Boolean).join("\n")
+      serviceRuntimeMeta["php-fpm"].lastError = msg
+      return msg
+    }
+    const ready = await waitForServiceReady({
+      name: "PHP-FPM",
+      pidFile: getPidFilePath(p, "php-fpm"),
+      socketPath: fpmSock,
+      logPath,
+      timeoutMs: 5000,
+    })
+    if (!ready.ok) {
+      serviceRuntimeMeta["php-fpm"].lastError = ready.error || "PHP-FPM failed readiness check."
+      return serviceRuntimeMeta["php-fpm"].lastError
+    }
+    serviceRuntimeMeta["php-fpm"].startedAt = Date.now()
+    serviceRuntimeMeta["php-fpm"].lastError = null
+    return ""
   }
 
   const startMariaDb = async () => {
-    if (!mariaBin) return "MariaDB is not installed."
+    if (!mariaBin) {
+      serviceRuntimeMeta.mariadb.lastError = "MariaDB is not installed."
+      return serviceRuntimeMeta.mariadb.lastError
+    }
     if (readLivePid(getPidFilePath(p, "mariadb"))) return ""
     const dataDir = join(p, "var", "lib", "mysql")
+    const logPath = join(p, "var", "log", "mariadb.log")
+    const mariaSock = join(p, "var", "run", "mysqld.sock")
     mkdirSync(dataDir, { recursive: true })
-    if (!existsSync(join(dataDir, "mysql")) && mariaInitBin) {
-      await runExec(mariaInitBin, [`--datadir=${dataDir}`], 60_000)
+    if (!existsSync(join(dataDir, "mysql"))) {
+      if (!mariaInitBin) {
+        const msg = "mariadb-install-db binary missing; cannot initialize MariaDB data directory."
+        serviceRuntimeMeta.mariadb.lastError = msg
+        return msg
+      }
+      const initRes = await runExec(mariaInitBin, [`--datadir=${dataDir}`], 60_000)
+      if (!initRes.ok) {
+        const msg = `MariaDB initialization failed: ${initRes.stderr || initRes.stdout || "unknown error"}`
+        serviceRuntimeMeta.mariadb.lastError = msg
+        return msg
+      }
     }
+    const logFd = openServiceLogFd(logPath)
+    let exited = false
+    let exitCode: number | null = null
+    let exitSignal: string | null = null
+    let spawnErr = ""
     const child = spawn(
       mariaBin,
       [`--defaults-extra-file=${join(p, "etc", "my.cnf.d", "freecode.cnf")}`],
-      { detached: true, stdio: "ignore", env: process.env },
+      {
+        detached: true,
+        stdio: logFd !== null ? ["ignore", logFd, logFd] : "ignore",
+        env: process.env,
+      },
     )
+    if (logFd !== null) {
+      try {
+        closeSync(logFd)
+      } catch {}
+    }
+    child.once("error", (err) => {
+      exited = true
+      spawnErr = err.message
+    })
+    child.once("exit", (code, signal) => {
+      exited = true
+      exitCode = code
+      exitSignal = signal
+    })
     child.unref()
+
+    const ready = await waitForServiceReady({
+      name: "MariaDB",
+      pidFile: getPidFilePath(p, "mariadb"),
+      socketPath: mariaSock,
+      logPath,
+      getExitInfo: () => ({ exited, code: exitCode, signal: exitSignal }),
+      timeoutMs: 6000,
+    })
+    if (!ready.ok) {
+      const msg = spawnErr ? `MariaDB failed to spawn: ${spawnErr}` : ready.error || "MariaDB failed to start."
+      serviceRuntimeMeta.mariadb.lastError = msg
+      return msg
+    }
+    serviceRuntimeMeta.mariadb.startedAt = Date.now()
+    serviceRuntimeMeta.mariadb.lastError = null
     return ""
   }
 
   const startLite = async () => {
-    if (!phpBin) return "PHP is not installed."
+    if (!phpBin) {
+      serviceRuntimeMeta.lite.lastError = "PHP is not installed."
+      return serviceRuntimeMeta.lite.lastError
+    }
     if (readLivePid(getPidFilePath(p, "lite"))) return ""
+    if (await isPortInUse(bindHost, config.defaultPort)) {
+      const msg = `Port ${config.defaultPort} is already in use by another process.`
+      serviceRuntimeMeta.lite.lastError = msg
+      return msg
+    }
     const defaultHost = config.hosts.find((h) => h.name === "default") ?? config.hosts[0]
     const { docRoot } = resolveEffectiveDocRoot(defaultHost)
+    const logPath = join(p, "var", "log", "php-lite.log")
+    const pidFile = getPidFilePath(p, "lite")
     mkdirSync(docRoot, { recursive: true })
-    const bindHost = getBindAddress(config.bindMode)
+    const logFd = openServiceLogFd(logPath)
+    let exited = false
+    let exitCode: number | null = null
+    let exitSignal: string | null = null
+    let spawnErr = ""
     const child = spawn(phpBin, ["-S", `${bindHost}:${config.defaultPort}`, "-t", docRoot], {
       detached: true,
-      stdio: "ignore",
+      stdio: logFd !== null ? ["ignore", logFd, logFd] : "ignore",
       env: process.env,
     })
-    if (child.pid) {
-      atomicWriteFile(getPidFilePath(p, "lite"), `${child.pid}\n`, 0o644)
+    if (logFd !== null) {
+      try {
+        closeSync(logFd)
+      } catch {}
     }
+    if (child.pid) {
+      atomicWriteFile(pidFile, `${child.pid}\n`, 0o644)
+    }
+    child.once("error", (err) => {
+      exited = true
+      spawnErr = err.message
+    })
+    child.once("exit", (code, signal) => {
+      exited = true
+      exitCode = code
+      exitSignal = signal
+    })
     child.unref()
+
+    const ready = await waitForServiceReady({
+      name: "PHP Lite",
+      pidFile,
+      host: bindHost,
+      port: config.defaultPort,
+      logPath,
+      getExitInfo: () => ({ exited, code: exitCode, signal: exitSignal }),
+      timeoutMs: 5000,
+    })
+    if (!ready.ok) {
+      try {
+        unlinkSync(pidFile)
+      } catch {}
+      const msg = spawnErr ? `PHP Lite failed to spawn: ${spawnErr}` : ready.error || "PHP Lite failed to start."
+      serviceRuntimeMeta.lite.lastError = msg
+      return msg
+    }
+    serviceRuntimeMeta.lite.startedAt = Date.now()
+    serviceRuntimeMeta.lite.lastError = null
     return ""
   }
 
   const errors: string[] = []
   if (action === "stop") {
     await stopTarget(target)
+    lastActionErrorState = null
   } else if (action === "reload") {
     writeAllDevServerConfigs(p, config)
     if (httpdBin && readLivePid(getPidFilePath(p, "apache"))) {
@@ -1048,12 +1440,24 @@ export async function controlDevServerService(
     }
   }
 
+  const errorDetail = errors.length > 0 ? errors.join("\n\n").slice(-4000) : undefined
+  lastActionErrorState = errorDetail || null
   const status = await getDevServerStatus(p)
-  emitUpdated({ action, target, ok: errors.length === 0 })
+  const summaryMessage =
+    errors.length === 0
+      ? action === "stop"
+        ? `Stopped (${target})`
+        : target === "lite" || (target === "all" && config.mode === "lite")
+          ? `PHP Lite ready at http://${bindHost === "0.0.0.0" ? "localhost" : "127.0.0.1"}:${config.defaultPort}/`
+          : `${action} (${target}) ready`
+      : errors[0].split(/\r?\n/)[0] || "Service action failed"
+
+  emitUpdated({ action, target, ok: errors.length === 0, message: summaryMessage, errorDetail })
   return {
     ok: errors.length === 0,
     status,
-    message: errors.length === 0 ? `${action} (${target}) completed` : errors.join("; "),
+    message: summaryMessage,
+    ...(errorDetail ? { errorDetail } : {}),
   }
 }
 
@@ -1360,10 +1764,122 @@ export function clearDevServerLogs(
   return { ok: true, path: basename(resolvedFile) }
 }
 
+function pushInstallLine(line: string): void {
+  const trimmed = line.replace(/\r/g, "").trim()
+  if (!trimmed) return
+  const clipped = trimmed.length > 300 ? trimmed.slice(0, 297) + "..." : trimmed
+  lastInstallState.lines.push(clipped)
+  if (lastInstallState.lines.length > 120) {
+    lastInstallState.lines = lastInstallState.lines.slice(-120)
+  }
+}
+
+function estimateInstallPercent(line: string, current: number, maxCap: number): number {
+  const pctMatch = line.match(/\b(\d{1,3})%/)
+  if (pctMatch) {
+    const raw = Number.parseInt(pctMatch[1], 10)
+    if (Number.isFinite(raw) && raw >= 0 && raw <= 100) {
+      const scaled = 10 + Math.round((raw / 100) * Math.max(10, maxCap - 10))
+      return Math.max(current, Math.min(maxCap, scaled))
+    }
+  }
+  if (/^(Get:|Fetch|Downloading)/i.test(line)) return Math.max(current, Math.min(maxCap, 25))
+  if (/^Unpacking\s/i.test(line)) return Math.max(current, Math.min(maxCap, 60))
+  if (/^Setting up\s/i.test(line)) return Math.max(current, Math.min(maxCap, 80))
+  if (/^Processing triggers/i.test(line)) return Math.max(current, Math.min(maxCap, Math.max(85, maxCap - 2)))
+  return current
+}
+
+function runStreamingInstall(
+  bin: string,
+  args: string[],
+  maxPct: number,
+  timeoutMs: number,
+  onProgress: (line: string) => void,
+): Promise<{ ok: boolean; output: string; error?: string }> {
+  return new Promise((resolvePromise) => {
+    const collected: string[] = []
+    let remainder = ""
+    let finished = false
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+
+    const finish = (ok: boolean, error?: string) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
+      if (remainder.trim()) {
+        collected.push(remainder.trim())
+        onProgress(remainder.trim())
+      }
+      resolvePromise({
+        ok,
+        output: collected.join("\n").slice(-8000),
+        error,
+      })
+    }
+
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(bin, args, { env: process.env, stdio: ["ignore", "pipe", "pipe"] })
+    } catch (err) {
+      const msg = (err as Error).message || `Failed to spawn ${bin}`
+      onProgress(msg)
+      finish(false, msg)
+      return
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM")
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL")
+        } catch {}
+      }, 3000)
+      finish(false, `Install timed out after ${Math.round(timeoutMs / 1000)}s`)
+    }, timeoutMs)
+
+    const onChunk = (chunk: Buffer) => {
+      const text = remainder + chunk.toString("utf8")
+      const parts = text.split(/\r?\n|\r/)
+      remainder = parts.pop() ?? ""
+      for (const rawLine of parts) {
+        const clean = rawLine.trim()
+        if (!clean) continue
+        collected.push(clean)
+        lastInstallState.percent = estimateInstallPercent(clean, lastInstallState.percent, maxPct)
+        onProgress(clean)
+      }
+    }
+
+    child.stdout?.on("data", onChunk)
+    child.stderr?.on("data", onChunk)
+    child.on("error", (err) => {
+      const msg = `Process error (${bin}): ${err.message}`
+      collected.push(msg)
+      onProgress(msg)
+      finish(false, msg)
+    })
+    child.on("close", (code, signal) => {
+      if (code === 0) {
+        finish(true)
+      } else {
+        const tailErr = [...collected].reverse().find((l) => l.length > 0)
+        const msg = signal
+          ? `Installer terminated by signal ${signal}`
+          : tailErr || `Installer exited with code ${String(code)}`
+        finish(false, msg)
+      }
+    })
+  })
+}
+
 export async function installDevServerPackages(
   packages: string[],
   prefix = getDevServerPrefix(),
-): Promise<{ ok: boolean; installed: string[]; output: string }> {
+): Promise<{ ok: boolean; installed: string[]; output: string; error?: string }> {
   const pkgAllow = new Set<string>(["apache2", "php", "php-fpm", "php-gd", "mariadb", "composer", "openssl-tool"])
   const dbUiAllow = new Set<string>(["adminer", "phpmyadmin"])
   const requested = packages.map((x) => String(x || "").trim().toLowerCase())
@@ -1373,10 +1889,41 @@ export async function installDevServerPackages(
     throw new Error("No valid allowlisted Dev Server packages requested.")
   }
 
-  emitUpdated({ action: "install.started", packages: [...cleanPkgs, ...cleanDbUi] })
+  const totalSteps = (cleanPkgs.length > 0 ? 1 : 0) + cleanDbUi.length
+  let completedSteps = 0
+  lastInstallState = {
+    running: true,
+    percent: 5,
+    step: cleanPkgs.length > 0 ? `Installing ${cleanPkgs.join(", ")}` : `Installing ${cleanDbUi[0]}`,
+    total: totalSteps,
+    lines: [],
+    error: null,
+    ok: null,
+    updatedAt: Date.now(),
+  }
+
+  let lastEmitAt = 0
+  const emitProgress = (force = false) => {
+    lastInstallState.updatedAt = Date.now()
+    const now = lastInstallState.updatedAt
+    if (!force && now - lastEmitAt < 150) return
+    lastEmitAt = now
+    emitUpdated({
+      action: "install.progress",
+      packages: [...cleanPkgs, ...cleanDbUi],
+      lastInstall: snapshotInstallState(),
+    })
+  }
+
+  emitUpdated({
+    action: "install.started",
+    packages: [...cleanPkgs, ...cleanDbUi],
+    lastInstall: snapshotInstallState(),
+  })
   const installed: string[] = []
   const logs: string[] = []
   let allOk = true
+  let lastError: string | null = null
 
   if (cleanPkgs.length > 0) {
     const rt = readRuntimeModeState()
@@ -1386,28 +1933,77 @@ export async function installDevServerPackages(
         : existsSync(join(prefix, "bin", "pkg"))
           ? join(prefix, "bin", "pkg")
           : "pkg"
-    const res = await runExec(pkgBin, ["install", "-y", ...cleanPkgs], 300_000)
-    if (res.ok) installed.push(...cleanPkgs)
-    else allOk = false
-    if (res.stdout || res.stderr) logs.push([res.stdout, res.stderr].filter(Boolean).join("\n"))
+    const maxPct = cleanDbUi.length > 0 ? 75 : 95
+    pushInstallLine(`Running: ${pkgBin} install -y ${cleanPkgs.join(" ")}`)
+    emitProgress(true)
+    const res = await runStreamingInstall(
+      pkgBin,
+      ["install", "-y", ...cleanPkgs],
+      maxPct,
+      300_000,
+      (line) => {
+        pushInstallLine(line)
+        emitProgress(false)
+      },
+    )
+    completedSteps++
+    if (res.ok) {
+      installed.push(...cleanPkgs)
+      lastInstallState.percent = Math.max(lastInstallState.percent, maxPct)
+    } else {
+      allOk = false
+      lastError = res.error || "Package installation failed."
+      pushInstallLine(`ERROR: ${lastError}`)
+    }
+    if (res.output) logs.push(res.output)
+    emitProgress(true)
   }
 
   for (const ui of cleanDbUi) {
+    lastInstallState.step = `Downloading ${ui}`
+    pushInstallLine(`Installing ${ui}...`)
+    emitProgress(true)
     try {
       const label = await installDbUiAsset(ui, prefix)
       installed.push(ui)
-      logs.push(`Installed ${label}`)
+      completedSteps++
+      const msg = `Installed ${label}`
+      logs.push(msg)
+      pushInstallLine(msg)
+      lastInstallState.percent = Math.max(
+        lastInstallState.percent,
+        Math.min(98, Math.round((completedSteps / Math.max(1, totalSteps)) * 95)),
+      )
     } catch (err) {
       allOk = false
-      logs.push(`Failed ${ui}: ${(err as Error).message}`)
+      completedSteps++
+      const msg = `Failed ${ui}: ${(err as Error).message}`
+      lastError = msg
+      logs.push(msg)
+      pushInstallLine(`ERROR: ${msg}`)
     }
+    emitProgress(true)
   }
 
-  emitUpdated({ action: "install.finished", packages: installed, ok: allOk })
+  lastInstallState.running = false
+  lastInstallState.percent = allOk ? 100 : Math.max(lastInstallState.percent, 5)
+  lastInstallState.step = allOk ? "Install complete" : "Install failed"
+  lastInstallState.ok = allOk
+  lastInstallState.error = allOk ? null : lastError
+  lastInstallState.updatedAt = Date.now()
+
+  emitUpdated({
+    action: "install.finished",
+    packages: installed,
+    ok: allOk,
+    error: lastError || undefined,
+    lastInstall: snapshotInstallState(),
+  })
   return {
     ok: allOk,
     installed,
     output: logs.join("\n").slice(-8000),
+    ...(lastError ? { error: lastError } : {}),
   }
 }
 
@@ -1556,7 +2152,42 @@ export function buildDdsCliScript(prefix: string): string {
     "(async () => {",
     "  let res;",
     '  if (cmd === "status") res = await call("GET", "/api/experimental/devserver/status");',
-    '  else if (cmd === "start" || cmd === "start-ssl" || cmd === "stop" || cmd === "restart") {',
+    '  else if (cmd === "overview") res = await call("GET", "/api/experimental/devserver/v2/overview");',
+    '  else if (cmd === "server") {',
+    '    const engine = args[1] || "apache2";',
+    '    const action = args[2] || "switch";',
+    '    res = await call("POST", "/api/experimental/devserver/webserver", { engine, action });',
+    '  } else if (cmd === "php") {',
+    '    const sub = args[1] || "list";',
+    '    const ver = args[2] || "8.5";',
+    '    if (sub === "list") res = await call("GET", "/api/experimental/devserver/php");',
+    '    else if (sub === "use") res = await call("POST", "/api/experimental/devserver/php/default", { version: ver });',
+    '    else if (sub === "install") res = await call("POST", "/api/experimental/devserver/php/install", { version: ver });',
+    '    else if (sub === "start") res = await call("POST", "/api/experimental/devserver/php/start", { version: ver });',
+    '    else if (sub === "stop") res = await call("POST", "/api/experimental/devserver/php/stop", { version: ver });',
+    '    else throw new Error("Usage: dds php <list|use|install|start|stop> [8.1..8.5]");',
+    '  } else if (cmd === "site") {',
+    '    const sub = args[1] || "list";',
+    '    if (sub === "list") res = await call("GET", "/api/experimental/devserver/sites");',
+    '    else if (sub === "detect") res = await call("POST", "/api/experimental/devserver/sites/detect", { dir: path.resolve(args[2] || ".") });',
+    '    else if (sub === "start" || sub === "stop" || sub === "restart") {',
+    '      res = await call("POST", "/api/experimental/devserver/sites/" + encodeURIComponent(args[2] || "default") + "/process", { action: sub });',
+    '    } else if (sub === "rm") {',
+    '      res = await call("DELETE", "/api/experimental/devserver/sites/" + encodeURIComponent(args[2] || ""));',
+    '    } else if (sub === "add") {',
+    '      res = await call("POST", "/api/experimental/devserver/sites", { name: args[2], kind: args[3] || "php", port: Number(args[4] || 8081), root: path.resolve(args[5] || ".") });',
+    '    } else throw new Error("Usage: dds site <list|add|detect|start|stop|restart|rm>");',
+    '  } else if (cmd === "db") {',
+    '    const engine = args[1];',
+    '    if (!engine || engine === "list") res = await call("GET", "/api/experimental/devserver/databases");',
+    '    else res = await call("POST", "/api/experimental/devserver/databases/" + encodeURIComponent(engine) + "/control", { action: args[2] || "start" });',
+    '  } else if (cmd === "playwright") {',
+    '    const sub = args[1] || "status";',
+    '    if (sub === "status") res = await call("GET", "/api/experimental/devserver/playwright/status");',
+    '    else if (sub === "install") res = await call("POST", "/api/experimental/devserver/playwright/install", {});',
+    '    else if (sub === "close") res = await call("POST", "/api/experimental/devserver/playwright/close", {});',
+    '    else throw new Error("Usage: dds playwright <status|install|close>");',
+    '  } else if (cmd === "start" || cmd === "start-ssl" || cmd === "stop" || cmd === "restart") {',
     '    res = await call("POST", "/api/experimental/devserver/service", { action: cmd, target: args[1] || "all" });',
     '  } else if (cmd === "hosts") res = await call("GET", "/api/experimental/devserver/hosts");',
     '  else if (cmd === "root") {',
@@ -1567,7 +2198,7 @@ export function buildDdsCliScript(prefix: string): string {
     '    const lines = encodeURIComponent(args[2] || "80");',
     '    res = await call("GET", "/api/experimental/devserver/logs?service=" + svc + "&lines=" + lines);',
     "  } else {",
-    '    console.log("Usage: dds <status|start|start-ssl|stop|restart|hosts|root <path>|logs [apache|php-fpm|mariadb]>");',
+    '    console.log("Usage: dds <status|overview|server <engine> <action>|php <list|use|install|start|stop>|site <list|add|detect|start|stop|rm>|db [engine] [action]|playwright <status|install|close>|start|start-ssl|stop|restart|hosts|root <path>|logs [svc]>");',
     "    process.exit(0);",
     "  }",
     "  console.log(JSON.stringify(res.json, null, 2));",

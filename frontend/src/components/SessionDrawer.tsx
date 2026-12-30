@@ -29,6 +29,10 @@ import { BrandMark } from "./ui/BrandMark";
 import { ActivityRail, type SidebarPanelView } from "./sidebar/ActivityRail";
 import { GitHubPanel } from "./github/GitHubPanel";
 
+const DevServerSidebarPanel = React.lazy(() =>
+  import("./devserver/DevServerSidebarPanel").then((m) => ({ default: m.DevServerSidebarPanel })),
+);
+
 interface SessionDrawerProps {
   openMobile: boolean;
   onCloseMobile: () => void;
@@ -91,6 +95,7 @@ const VIEW_TITLES: Record<SidebarPanelView, string> = {
   chats: "Chats",
   files: "Files & Workspace",
   github: "GitHub",
+  devserver: "Dev Server",
   studio: "Studio & Inspector",
   security: "Security & Rules",
 };
@@ -254,14 +259,6 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           onOpenTerminal
             ? () => {
                 onOpenTerminal();
-                if (isMobileDrawer) onCloseMobile();
-              }
-            : undefined
-        }
-        onOpenDevServer={
-          onOpenDevServer
-            ? () => {
-                onOpenDevServer();
                 if (isMobileDrawer) onCloseMobile();
               }
             : undefined
@@ -577,6 +574,31 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
               isMobileDrawer,
             )}
           </div>
+        )}
+
+        {/* Dev Server Inline Panel (next24.md Phase 8: GitHub-style sidebar + Expand Full View) */}
+        {activeView === "devserver" && (
+          <React.Suspense
+            fallback={
+              <div className="p-3 text-[11.5px] text-[var(--fc-text-muted)]">Loading Dev Server...</div>
+            }
+          >
+            <DevServerSidebarPanel
+              onExpandFull={
+                onOpenDevServer
+                  ? () => {
+                      onOpenDevServer();
+                      if (isMobileDrawer) onCloseMobile();
+                    }
+                  : undefined
+              }
+              onAskAi={(prompt) => {
+                onAskAiPrompt?.(prompt);
+                if (isMobileDrawer) onCloseMobile();
+              }}
+              onToast={onToast}
+            />
+          </React.Suspense>
         )}
 
         {/* Studio & Inspector Panel */}

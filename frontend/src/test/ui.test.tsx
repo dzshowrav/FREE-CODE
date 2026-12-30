@@ -206,8 +206,11 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(screen.getAllByText(/opencode process launched/).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole("button", { name: "Refresh provider and daemon state" }));
     expect(onRefreshData).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Re-run Bootstrap" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Repair / Sync Runtime" })[0]);
     expect(onRebootstrap).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getAllByRole("button", { name: "Full Clean Reset" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Clean Reset & Re-download" }));
+    expect(onRebootstrap).toHaveBeenCalledTimes(2);
   });
 
   it("renders ModelPickerSheet with provider filter pills and zero nested modal clipping", () => {
@@ -5830,9 +5833,48 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(onRunning).toHaveBeenCalledWith(true);
     await waitFor(() => expect(view.getByText(/sample apache warning/)).toBeInTheDocument());
 
+    // Live Running URL strip with Open & Copy
+    expect(view.getAllByText(/Running/i).length).toBeGreaterThanOrEqual(2);
+    expect(view.getByRole("button", { name: /^Open$/i })).toBeInTheDocument();
+    expect(view.getAllByRole("button", { name: /^Copy$/i }).length).toBeGreaterThanOrEqual(2);
+
+    // Persistent red error card renders when start fails (never toast-only)
+    const ctrlSpy = vi.spyOn(opencodeClient, "controlDevServerService").mockResolvedValueOnce({
+      ok: false,
+      message: "Port 8080 is already in use",
+      errorDetail: "Port 8080 is already in use by another process.\nAddress already in use",
+      status: { ...statusPayload, lastActionError: "Port 8080 is already in use by another process." },
+    });
+    fireEvent.click(view.getByRole("button", { name: /^Start$/i }));
+    await waitFor(() => expect(view.getByText(/Server failed to start/i)).toBeInTheDocument());
+    expect(view.getByRole("button", { name: /Ask AI to Fix/i })).toBeInTheDocument();
+    ctrlSpy.mockRestore();
+
     // Live SSE event triggers immediate zero-reload refresh
     window.dispatchEvent(new CustomEvent("freecode:devserver-updated", { detail: { action: "start" } }));
     await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+
+    // Live streaming install.progress event updates progress box without spamming /status
+    window.dispatchEvent(
+      new CustomEvent("freecode:devserver-updated", {
+        detail: {
+          action: "install.progress",
+          lastInstall: {
+            running: true,
+            percent: 45,
+            step: "Installing mariadb",
+            total: 1,
+            lines: ["Unpacking mariadb (2:13.1.2-2) ..."],
+            error: null,
+            ok: null,
+            updatedAt: Date.now(),
+          },
+        },
+      }),
+    );
+    await waitFor(() => expect(view.getByText(/Unpacking mariadb/i)).toBeInTheDocument());
+    expect(view.getByRole("button", { name: /Installing\.\.\. 45%/i })).toBeInTheDocument();
+    expect(statusSpy).toHaveBeenCalledTimes(2);
 
     fireEvent.click(view.getByRole("button", { name: /Send to AI to Debug/i }));
     expect(sendToAi).toHaveBeenCalledTimes(1);
@@ -5847,5 +5889,116 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     expect(appSrc).toContain('import("./components/devserver/DevServerPanel")');
     expect(appSrc).toContain('evType === "freecode.devserver.updated"');
     expect(appSrc).toContain('window.dispatchEvent(new CustomEvent("freecode:devserver-updated"');
+  });
+
+  it("renders GitHub-style inline DevServerSidebarPanel with 4 tabs, 4 web servers, 5x PHP, 8 DBs & Expand Full View (next24.md Phase 8)", async () => {
+    const { DevServerSidebarPanel } = await import("../components/devserver/DevServerSidebarPanel");
+    const statusSpy = vi.spyOn(opencodeClient, "getDevServerStatus").mockResolvedValue({
+      config: {
+        version: 1,
+        mode: "lamp",
+        bindMode: "localhost",
+        phpProfile: "laravel-dev",
+        defaultPort: 8080,
+        defaultSslPort: 8443,
+        defaultRoot: "/workspace/htdocs",
+        sslAutoRenew: true,
+        mariadbRootPasswordSet: false,
+        hasBlowfishSecret: true,
+        hosts: [],
+        updatedAt: Date.now(),
+      },
+      prefix: "/usr",
+      bindHost: "127.0.0.1",
+      services: {
+        apache: { id: "apache", installed: true, running: true, ready: true, pid: 101, port: 8080, sslPort: 8443, version: "2.4.72" },
+        "php-fpm": { id: "php-fpm", installed: true, running: true, ready: true, pid: 102, port: null, sslPort: null, version: "8.5.14" },
+        mariadb: { id: "mariadb", installed: true, running: true, ready: true, pid: 103, port: null, sslPort: null, version: "13.1.2" },
+        lite: { id: "lite", installed: true, running: false, ready: false, pid: null, port: 8080, sslPort: null, version: "8.5.14" },
+      },
+      composerVersion: "2.11.4",
+      ssl: { exists: false, expiresSoon: true, certPath: "", keyPath: "" },
+      dbUi: { adminerInstalled: true, phpmyadminInstalled: true, adminerUrl: "", phpmyadminUrl: "" },
+      pack: { edition: "full", bundled: [], dbUi: [], missingPackages: [] },
+      effectiveHosts: [],
+    });
+    const v2Spy = vi.spyOn(opencodeClient, "getStackV2Overview").mockResolvedValue({
+      data: {
+        config: {
+          version: 2,
+          activeWebServer: "nginx",
+          bindMode: "localhost",
+          defaultPhpVersion: "8.2",
+          phpProfile: "laravel-dev",
+          defaultPort: 8080,
+          defaultSslPort: 8443,
+          sites: [
+            { name: "shop", kind: "php", port: 8080, sslPort: 8443, ssl: false, root: "/w/shop", framework: "laravel", phpVersion: "8.2", upstreamUrl: "", command: "" },
+            { name: "api", kind: "proxy", port: 8081, sslPort: 8444, ssl: false, root: "/w/api", framework: "fastapi", phpVersion: "8.5", upstreamUrl: "http://127.0.0.1:8000", command: "" },
+          ],
+        },
+        phpVersions: ["8.5", "8.4", "8.3", "8.2", "8.1"].map((m) => ({
+          minor: m,
+          installed: m === "8.5" || m === "8.2",
+          native: m === "8.5",
+          fullVersion: `${m}.0`,
+          running: false,
+          pid: null,
+          isDefault: m === "8.2",
+        })),
+        databases: ["mariadb", "postgresql", "sqlite", "redis", "valkey", "memcached", "mongodb", "surreal"].map((id) => ({
+          id,
+          label: id,
+          repo: "termux-main",
+          installed: id !== "mongodb" && id !== "surreal",
+          running: id === "mariadb",
+          port: id === "redis" ? 6379 : null,
+          version: "1.0",
+          webUiIds: [],
+          lastError: null,
+        })),
+        dbUis: [
+          { id: "phpmyadmin", label: "phpMyAdmin", engines: ["mariadb"], mode: "static-php", installed: true, running: true, url: "http://127.0.0.1:8080/db/phpmyadmin/" },
+          { id: "pgweb", label: "pgweb", engines: ["postgresql"], mode: "daemon", installed: true, running: false, url: "http://127.0.0.1:8080/db/pgweb/" },
+        ],
+        playwright: { state: "stopped", probe: { chromiumInstalled: false, playwrightInstalled: true, ready: false }, openTabs: 0, maxTabs: 3, lastError: null },
+        siteProcesses: [],
+      },
+    });
+    const onExpand = vi.fn();
+    const view = render(<DevServerSidebarPanel onExpandFull={onExpand} onAskAi={vi.fn()} onToast={vi.fn()} />);
+
+    await waitFor(() => expect(view.getByText("Nginx")).toBeInTheDocument());
+    expect(view.getByText("Apache")).toBeInTheDocument();
+    expect(view.getByText("Lighttpd")).toBeInTheDocument();
+    expect(view.getByText("Caddy")).toBeInTheDocument();
+    expect(view.getByText("8.2")).toBeInTheDocument();
+    expect(view.getByText("8.1")).toBeInTheDocument();
+    // Playwright MCP belongs inside Library -> MCP, NOT Dev Server sidebar
+    expect(view.queryByText(/Playwright MCP/i)).not.toBeInTheDocument();
+    expect(view.getByRole("button", { name: /Expand full Dev Server view/i })).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: /Expand full Dev Server view/i }));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+
+    // Sites tab
+    fireEvent.click(view.getByRole("tab", { name: /Sites \(2\)/i }));
+    await waitFor(() => expect(view.getByText("proxy -> http://127.0.0.1:8000")).toBeInTheDocument());
+
+    // DB tab (DB list row + Quick Explorer chip)
+    fireEvent.click(view.getByRole("tab", { name: /^DB$/i }));
+    await waitFor(() => expect(view.getAllByText("postgresql").length).toBeGreaterThanOrEqual(2));
+    expect(view.getAllByText("surreal").length).toBeGreaterThanOrEqual(2);
+    expect(view.getByRole("button", { name: /pgweb/i })).toBeInTheDocument();
+    expect(view.getByLabelText("DB Explorer query")).toBeInTheDocument();
+
+    assertZeroNativeStockChrome(view.baseElement);
+    view.unmount();
+    statusSpy.mockRestore();
+    v2Spy.mockRestore();
+
+    // Confirm SessionDrawer keeps DevServerSidebarPanel lazy
+    const drawerSrc = fs.readFileSync(path.resolve(__dirname, "../components/SessionDrawer.tsx"), "utf8");
+    expect(drawerSrc).toContain('import("./devserver/DevServerSidebarPanel")');
+    expect(drawerSrc).toContain('activeView === "devserver"');
   });
 });

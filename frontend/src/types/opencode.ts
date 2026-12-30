@@ -600,11 +600,25 @@ export interface DevServerServiceStatus {
   id: "apache" | "php-fpm" | "mariadb" | "lite";
   installed: boolean;
   running: boolean;
+  ready?: boolean;
   pid: number | null;
+  startedAt?: number | null;
   port: number | null;
   sslPort: number | null;
   version: string;
   socket?: string;
+  lastError?: string | null;
+}
+
+export interface DevServerInstallState {
+  running: boolean;
+  percent: number;
+  step: string;
+  total: number;
+  lines: string[];
+  error: string | null;
+  ok: boolean | null;
+  updatedAt: number;
 }
 
 export interface DevServerStatusSnapshot {
@@ -644,6 +658,8 @@ export interface DevServerStatusSnapshot {
     dbUi: string[];
     missingPackages: string[];
   };
+  lastInstall?: DevServerInstallState;
+  lastActionError?: string | null;
   effectiveHosts: DevServerEffectiveHost[];
 }
 

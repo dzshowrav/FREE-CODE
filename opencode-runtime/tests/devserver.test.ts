@@ -8,6 +8,7 @@ import {
   createDefaultDevServerConfig,
   createDevServerHost,
   deleteDevServerHost,
+  detectApacheMpmModule,
   dropDevServerDatabase,
   ensureDdsCliWrapper,
   generateHttpdConf,
@@ -17,14 +18,19 @@ import {
   generatePhpIni,
   generatePhpMyAdminConfig,
   generateVhostsConf,
+  getDevServerStatus,
+  isPortInUse,
+  isTcpPortOpen,
   loadDevServerConfig,
   normalizeAndValidateRoot,
   readDevServerLogs,
+  readLogTail,
   updateDevServerHost,
   updateDevServerSettings,
   validateDatabaseName,
   validateHostSlug,
   validatePort,
+  waitForServiceReady,
 } from "../src/freecode-devserver"
 
 const origXdg = process.env.XDG_CONFIG_HOME
@@ -111,7 +117,31 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
 
     // Auto-Laravel public/ docroot detection
     expect(vhosts).toContain(`DocumentRoot "${join(laravelDir, "public")}"`)
-    expect(ssl).toContain("TLSv1.2 +TLSv1.3")
+
+    // SSL config must NOT reference missing cert files (breaks plain HTTP httpd -t)
+    expect(ssl).toContain("SSL disabled until server.crt and server.key are generated")
+    expect(ssl).not.toContain("SSLCertificateFile")
+
+    // When cert & key exist, emit full TLS 1.2/1.3 config
+    const { prefix: realTmpPrefix } = setupTmp()
+    const sslDir = join(realTmpPrefix, "etc", "apache2")
+    mkdirSync(sslDir, { recursive: true })
+    writeFileSync(join(sslDir, "server.crt"), "dummy-cert")
+    writeFileSync(join(sslDir, "server.key"), "dummy-key")
+    const sslActive = generateHttpdSslConf(realTmpPrefix, cfg)
+    expect(sslActive).toContain("TLSv1.2 +TLSv1.3")
+    expect(sslActive).toContain(`SSLCertificateFile "${join(sslDir, "server.crt")}"`)
+    expect(sslActive).toContain(`SSLCertificateKeyFile "${join(sslDir, "server.key")}"`)
+
+    // Apache MPM auto-detection: prefer prefork, fall back to worker / event
+    const modDir = join(realTmpPrefix, "libexec", "apache2")
+    mkdirSync(modDir, { recursive: true })
+    expect(detectApacheMpmModule(realTmpPrefix).fileName).toBe("mod_mpm_prefork.so")
+    writeFileSync(join(modDir, "mod_mpm_worker.so"), "")
+    expect(detectApacheMpmModule(realTmpPrefix).fileName).toBe("mod_mpm_worker.so")
+    writeFileSync(join(modDir, "mod_mpm_prefork.so"), "")
+    expect(detectApacheMpmModule(realTmpPrefix).fileName).toBe("mod_mpm_prefork.so")
+    expect(generateHttpdConf(realTmpPrefix, cfg)).toContain("LoadModule mpm_prefork_module libexec/apache2/mod_mpm_prefork.so")
 
     // PHP profiles (Bug #3 fix)
     expect(phpDev).toContain("allow_url_fopen = On")
@@ -128,7 +158,7 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     expect(pma).not.toContain("fbd91d09")
   })
 
-  it("validates slugs, ports, paths, host CRUD and blocks log traversal", () => {
+  it("validates slugs, ports, paths, host CRUD and blocks log traversal", async () => {
     const { prefix, home } = setupTmp()
     expect(validateHostSlug("My_App-1")).toBe("my_app-1")
     expect(() => validateHostSlug("../evil")).toThrow()
@@ -147,6 +177,13 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     const rotated = updateDevServerSettings({ bindMode: "lan", rotateBlowfishSecret: true }, prefix)
     expect(rotated.bindMode).toBe("lan")
     expect(rotated.blowfishSecret).toMatch(/^[0-9a-f]{64}$/)
+
+    const statusSnap = await getDevServerStatus(prefix)
+    expect(statusSnap.lastInstall).toBeDefined()
+    expect(statusSnap.lastInstall.running).toBe(false)
+    expect(Array.isArray(statusSnap.lastInstall.lines)).toBe(true)
+    expect(statusSnap.services.lite.ready).toBe(false)
+    expect(statusSnap.lastActionError).toBeNull()
 
     const afterDel = deleteDevServerHost("site-a", prefix)
     expect(afterDel.hosts.some((h) => h.name === "site-a")).toBe(false)
@@ -203,5 +240,51 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     }
     const extSrc = readFileSync(join(import.meta.dir, "../src/freecode-extensions.ts"), "utf8")
     expect(extSrc).toContain("ensureDdsCliWrapper()")
+  })
+  it("catches early-exit crashes with log tail and detects busy TCP ports (next24.md Phase 0.5)", async () => {
+    const { prefix } = setupTmp()
+    const logFile = join(prefix, "var", "log", "php-lite.log")
+    const pidFile = join(prefix, "var", "run", "php-lite.pid")
+    mkdirSync(join(prefix, "var", "log"), { recursive: true })
+    mkdirSync(join(prefix, "var", "run"), { recursive: true })
+    writeFileSync(logFile, "line-a\nFatal error: address already in use\n")
+
+    expect(readLogTail(logFile, 1)).toBe("Fatal error: address already in use")
+
+    const early = await waitForServiceReady({
+      name: "PHP Lite",
+      pidFile,
+      host: "127.0.0.1",
+      port: 19999,
+      logPath: logFile,
+      getExitInfo: () => ({ exited: true, code: 1, signal: null }),
+      timeoutMs: 3000,
+    })
+    expect(early.ok).toBe(false)
+    expect(early.error).toContain("exited immediately")
+    expect(early.error).toContain("address already in use")
+
+    // Verify real TCP busy-port detection & readiness probe
+    const { createServer } = await import("node:net")
+    const srv = createServer()
+    await new Promise<void>((res) => srv.listen(0, "127.0.0.1", res))
+    const addr = srv.address() as { port: number }
+    try {
+      expect(await isPortInUse("127.0.0.1", addr.port)).toBe(true)
+      expect(await isTcpPortOpen("127.0.0.1", addr.port, 300)).toBe(true)
+      writeFileSync(pidFile, `${process.pid}\n`)
+      const ready = await waitForServiceReady({
+        name: "Test HTTP",
+        pidFile,
+        host: "127.0.0.1",
+        port: addr.port,
+        timeoutMs: 1000,
+      })
+      expect(ready.ok).toBe(true)
+      expect(ready.pid).toBe(process.pid)
+    } finally {
+      await new Promise<void>((res) => srv.close(() => res()))
+    }
+    expect(await isPortInUse("127.0.0.1", addr.port)).toBe(false)
   })
 })

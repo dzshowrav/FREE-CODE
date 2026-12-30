@@ -732,9 +732,14 @@ class OpencodeAgentService : Service() {
             s.soTimeout = 3000
             val input = s.getInputStream()
             val out = s.getOutputStream()
-            fun reply(code: Int, status: String, body: String = "") {
+            fun reply(
+                code: Int,
+                status: String,
+                body: String = "",
+                contentType: String = "text/plain; charset=utf-8"
+            ) {
                 val bytes = body.toByteArray(Charsets.UTF_8)
-                val header = "HTTP/1.1 $code $status\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                val header = "HTTP/1.1 $code $status\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
                 runCatching {
                     out.write(header.toByteArray(Charsets.US_ASCII))
                     if (bytes.isNotEmpty()) out.write(bytes)
@@ -867,6 +872,28 @@ class OpencodeAgentService : Service() {
                         val noSec = if (reqJson.has("noSeccomp")) reqJson.optBoolean("noSeccomp") else null
                         val updated = bootstrapManager.setRuntimeMode(requested, noSec)
                         reply(200, "OK", updated.toString())
+                    }
+                    method == "GET" && path == "/devserver/components" -> {
+                        val snap = bootstrapManager.getOfflineComponentsSnapshot()
+                        reply(200, "OK", snap.toString(), "application/json; charset=utf-8")
+                    }
+                    method == "POST" && path == "/devserver/components/extract" -> {
+                        val reqJson = runCatching { org.json.JSONObject(bodyText.ifBlank { "{}" }) }
+                            .getOrElse { org.json.JSONObject() }
+                        val cid = reqJson.optString("id", "").trim().lowercase()
+                        val res = bootstrapManager.extractOfflineComponent(cid)
+                        val code = if (res.optBoolean("ok", false)) 200 else 400
+                        val statusText = if (code == 200) "OK" else "Bad Request"
+                        reply(code, statusText, res.toString(), "application/json; charset=utf-8")
+                    }
+                    method == "POST" && path == "/devserver/components/remove" -> {
+                        val reqJson = runCatching { org.json.JSONObject(bodyText.ifBlank { "{}" }) }
+                            .getOrElse { org.json.JSONObject() }
+                        val cid = reqJson.optString("id", "").trim().lowercase()
+                        val res = bootstrapManager.removeOfflineComponent(cid)
+                        val code = if (res.optBoolean("ok", false)) 200 else 400
+                        val statusText = if (code == 200) "OK" else "Bad Request"
+                        reply(code, statusText, res.toString(), "application/json; charset=utf-8")
                     }
                     else -> reply(404, "Not Found", "Unknown endpoint")
                 }
