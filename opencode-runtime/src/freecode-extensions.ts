@@ -3796,7 +3796,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         res,
         method,
         urlPath,
-        url,
+        url: new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`),
         isAuthorized: () => isAuthorized(req, opts.password),
         sendJson,
         readJsonBody,
