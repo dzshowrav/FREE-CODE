@@ -56,6 +56,7 @@ ALLOWED_HOSTS = {
     "github.com",
     "api.github.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
     "www.phpmyadmin.net",
     "files.phpmyadmin.net",
 }
