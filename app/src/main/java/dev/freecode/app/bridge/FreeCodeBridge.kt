@@ -95,7 +95,7 @@ class FreeCodeBridge(
     fun repairRuntime(): String {
         return try {
             val updated = bootstrapManager.repairRuntimePreservingPackages()
-            serviceProvider()?.restartAgentServer()
+            serviceProvider()?.restartAgent()
             JSONObject().apply {
                 put("ok", true)
                 put("updatedCount", updated)
