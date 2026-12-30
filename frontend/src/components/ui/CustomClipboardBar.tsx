@@ -11,11 +11,34 @@ function isInsideTerminal(el: EventTarget | null): boolean {
 
 interface MenuState {
   open: boolean;
+  anchorX: number;
+  anchorY: number;
   x: number;
   y: number;
   maxWidth: number;
   target: HTMLInputElement | HTMLTextAreaElement | null;
   selectedText: string;
+}
+
+const CLIPBOARD_BAR_MARGIN = 8;
+
+function computeClampedLeftTop(
+  anchorX: number,
+  anchorY: number,
+  width: number,
+  height: number,
+): { x: number; y: number; maxWidth: number } {
+  const vp = getVisualViewportBounds();
+  const maxAllowed = Math.max(120, Math.floor(vp.width - CLIPBOARD_BAR_MARGIN * 2));
+  const effW = Math.min(Math.max(0, width), maxAllowed);
+  return clampToVisualViewport({
+    x: anchorX - effW / 2,
+    y: anchorY,
+    width: effW,
+    height,
+    margin: CLIPBOARD_BAR_MARGIN,
+    centeredX: false,
+  });
 }
 
 /**
@@ -26,6 +49,8 @@ export const CustomClipboardBar: React.FC = () => {
   const barRef = useRef<HTMLDivElement | null>(null);
   const [menu, setMenu] = useState<MenuState>({
     open: false,
+    anchorX: 0,
+    anchorY: 0,
     x: 0,
     y: 0,
     maxWidth: 344,
@@ -34,18 +59,12 @@ export const CustomClipboardBar: React.FC = () => {
   });
 
   // Clamp toolbar strictly inside visible viewport (including soft keyboard & safe-area insets)
+  // using exact pixel `left` (no `translateX(-50%)`, which `.fc-animate-enter` keyframes override).
   useLayoutEffect(() => {
     if (!menu.open || !barRef.current) return;
-    const width = barRef.current.offsetWidth || 220;
+    const width = barRef.current.offsetWidth || 280;
     const height = barRef.current.offsetHeight || 38;
-    const clamped = clampToVisualViewport({
-      x: menu.x,
-      y: menu.y,
-      width,
-      height,
-      margin: 8,
-      centeredX: true,
-    });
+    const clamped = computeClampedLeftTop(menu.anchorX, menu.anchorY, width, height);
     if (
       Math.abs(clamped.x - menu.x) > 0.5 ||
       Math.abs(clamped.y - menu.y) > 0.5 ||
@@ -53,7 +72,7 @@ export const CustomClipboardBar: React.FC = () => {
     ) {
       setMenu((prev) => ({ ...prev, x: clamped.x, y: clamped.y, maxWidth: clamped.maxWidth }));
     }
-  }, [menu.open, menu.x, menu.y, menu.maxWidth, menu.target]);
+  }, [menu.open, menu.anchorX, menu.anchorY, menu.x, menu.y, menu.maxWidth, menu.target]);
 
   useEffect(() => {
     if (!menu.open) return;
@@ -62,14 +81,12 @@ export const CustomClipboardBar: React.FC = () => {
       if (!bar) return;
       setMenu((prev) => {
         if (!prev.open) return prev;
-        const clamped = clampToVisualViewport({
-          x: prev.x,
-          y: prev.y,
-          width: bar.offsetWidth || 220,
-          height: bar.offsetHeight || 38,
-          margin: 8,
-          centeredX: true,
-        });
+        const clamped = computeClampedLeftTop(
+          prev.anchorX,
+          prev.anchorY,
+          bar.offsetWidth || 280,
+          bar.offsetHeight || 38,
+        );
         if (
           Math.abs(clamped.x - prev.x) <= 0.5 &&
           Math.abs(clamped.y - prev.y) <= 0.5 &&
@@ -108,16 +125,11 @@ export const CustomClipboardBar: React.FC = () => {
       const rect = editable?.getBoundingClientRect();
       const rawX = clientX ?? (rect ? rect.left + rect.width / 2 : vp.left + vp.width / 2);
       const rawY = (clientY ?? (rect ? rect.top : vp.top + vp.height / 2)) - 48;
-      const clamped = clampToVisualViewport({
-        x: rawX,
-        y: rawY,
-        width: 240,
-        height: 40,
-        margin: 8,
-        centeredX: true,
-      });
+      const clamped = computeClampedLeftTop(rawX, rawY, 280, 40);
       setMenu({
         open: true,
+        anchorX: rawX,
+        anchorY: rawY,
         x: clamped.x,
         y: clamped.y,
         maxWidth: clamped.maxWidth,
@@ -255,7 +267,6 @@ export const CustomClipboardBar: React.FC = () => {
       style={{
         left: menu.x,
         top: menu.y,
-        transform: "translateX(-50%)",
         maxWidth: `${menu.maxWidth}px`,
       }}
       className="fixed z-[90] inline-flex items-center gap-0.5 px-1 py-1 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border-strong)] shadow-[var(--fc-shadow-lg)] overflow-x-auto fc-scroll-x fc-animate-enter"

@@ -1012,6 +1012,7 @@ export const App: React.FC = () => {
     [persistMcpToConfig, pushToast, storageStatus.homeDir, storageStatus.workspaceDir],
   );
 
+  const capabilitiesFollowupRef = useRef<number | null>(null);
   const loadCapabilities = useCallback(async () => {
     const sid = activeSessionRef.current;
     const [agList, cmdList, skList, mcpList, mcpRes, plList, limits, toolList] = await Promise.all([
@@ -1041,6 +1042,18 @@ export const App: React.FC = () => {
     }
     void syncMcpJsonConfigs(mcpList, false);
   }, [syncMcpJsonConfigs]);
+
+  // Follow-up refresh catches async OpenCode location reloads without manual restart
+  const refreshCapabilitiesLive = useCallback(() => {
+    void loadCapabilities();
+    if (capabilitiesFollowupRef.current !== null) {
+      window.clearTimeout(capabilitiesFollowupRef.current);
+    }
+    capabilitiesFollowupRef.current = window.setTimeout(() => {
+      capabilitiesFollowupRef.current = null;
+      void loadCapabilities();
+    }, 850);
+  }, [loadCapabilities]);
 
   const loadSessionMessages = useCallback(
     async (sessionId: string, options?: { silent?: boolean }) => {
@@ -1719,17 +1732,19 @@ export const App: React.FC = () => {
           }
         } else if (evType === "freecode.mcp.updated") {
           void loadComposerMeta();
+          refreshCapabilitiesLive();
+          window.dispatchEvent(new CustomEvent("freecode:mcp-updated", { detail: ev.data }));
         } else if (evType === "freecode.skills.updated") {
-          void loadCapabilities();
+          refreshCapabilitiesLive();
           window.dispatchEvent(new CustomEvent("freecode:skills-updated", { detail: ev.data }));
         } else if (evType === "freecode.plugins.updated") {
-          void loadCapabilities();
+          refreshCapabilitiesLive();
           window.dispatchEvent(new CustomEvent("freecode:plugins-updated", { detail: ev.data }));
         } else if (evType === "freecode.agents.updated") {
-          void loadCapabilities();
+          refreshCapabilitiesLive();
           window.dispatchEvent(new CustomEvent("freecode:agents-updated", { detail: ev.data }));
         } else if (evType === "freecode.tools.updated") {
-          void loadCapabilities();
+          refreshCapabilitiesLive();
           window.dispatchEvent(new CustomEvent("freecode:tools-updated", { detail: ev.data }));
         } else if (evType === "freecode.library.index.updated") {
           window.dispatchEvent(new CustomEvent("freecode:library-index-updated", { detail: ev.data }));
@@ -1777,6 +1792,31 @@ export const App: React.FC = () => {
         }
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent(evType, { detail: ev.data }));
+        }
+        return;
+      }
+
+      // Global OpenCode native capability events (have no sessionID — handle before session filter!)
+      if (
+        evType === "mcp.status.changed" ||
+        evType === "mcp.resources.changed" ||
+        evType === "skill.updated" ||
+        evType === "plugin.updated" ||
+        evType === "agent.updated" ||
+        evType === "config.updated"
+      ) {
+        refreshCapabilitiesLive();
+        if (evType === "mcp.status.changed" || evType === "mcp.resources.changed") {
+          void loadComposerMeta();
+          window.dispatchEvent(new CustomEvent("freecode:mcp-updated", { detail: ev.data }));
+        } else if (evType === "skill.updated") {
+          window.dispatchEvent(new CustomEvent("freecode:skills-updated", { detail: ev.data }));
+        } else if (evType === "plugin.updated") {
+          window.dispatchEvent(new CustomEvent("freecode:plugins-updated", { detail: ev.data }));
+        } else if (evType === "agent.updated") {
+          window.dispatchEvent(new CustomEvent("freecode:agents-updated", { detail: ev.data }));
+        } else if (evType === "config.updated") {
+          void loadComposerMeta();
         }
         return;
       }
@@ -1999,6 +2039,7 @@ export const App: React.FC = () => {
       activeAgentId,
       applyWorkspaceUpdate,
       loadCapabilities,
+      refreshCapabilitiesLive,
       loadSessionMessages,
       loadWorkspaceArtifacts,
       pushToast,
@@ -2025,6 +2066,10 @@ export const App: React.FC = () => {
     await loadWorkspaceArtifacts(id);
   };
 
+  const handlePrefillConsumed = useCallback((nonce: number) => {
+    setPrefillDraft((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
+
   const handleNewSession = async () => {
     try {
       const modelParsed = parseModelRef(activeModelRef, activeVariant);
@@ -2041,6 +2086,7 @@ export const App: React.FC = () => {
       setSessionPrompts([]);
       setSessionSuggestions([]);
       setContextUsage(null);
+      setPrefillDraft(null);
       setActiveTab("chat");
       pushToast("Created new session", "success");
     } catch (err) {
@@ -3350,8 +3396,12 @@ export const App: React.FC = () => {
                   setStorageStatus(nativeBridge.getStorageStatus());
                   setAttachSheetOpen(true);
                 }}
-                onSend={(text) => void handleSend(text)}
+                onSend={(text) => {
+                  setPrefillDraft(null);
+                  void handleSend(text);
+                }}
                 prefillDraft={prefillDraft}
+                onPrefillConsumed={handlePrefillConsumed}
                 onRunSlashCommand={(cmd, args) => void handleRunSlashCommand(cmd, args)}
                 onInterrupt={() => void handleInterrupt()}
                 onOpenDiffPanel={() => {

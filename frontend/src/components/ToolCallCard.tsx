@@ -128,11 +128,23 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
     <div ref={trackRef} className="fc-card-track" data-fc-distance="0">
       <div
         ref={cardRef}
-        className="fc-card relative rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] overflow-hidden"
-        style={{ touchAction: "pan-y" }}
+        className={`fc-card relative rounded-[var(--fc-radius-md)] border ${
+          isWorking
+            ? "bg-transparent border-transparent"
+            : "bg-[var(--fc-bg-tool)] border-[var(--fc-border)] overflow-hidden"
+        }`}
+        style={{
+          touchAction: "pan-y",
+          ["--fc-work-radius" as string]: "var(--fc-radius-md)",
+          ["--fc-work-inner-bg" as string]: "var(--fc-bg-tool)",
+        }}
       >
-        {isWorking && <span className="fc-work-ring is-working" aria-hidden="true" />}
-        <div className="flex items-center">
+        {isWorking && <span className="fc-work-ring fc-work-ring-inset is-working" aria-hidden="true" />}
+        <div
+          className={`relative z-[1] flex items-center ${
+            isWorking ? "rounded-[calc(var(--fc-radius-md)-1px)] overflow-hidden" : ""
+          }`}
+        >
           <button
             type="button"
             aria-expanded={expanded}
@@ -205,7 +217,13 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
           )}
         </div>
 
-        <div ref={viewRef} hidden={!expanded} className="fc-card-view border-t border-[var(--fc-border-subtle)]">
+        <div
+          ref={viewRef}
+          hidden={!expanded}
+          className={`relative z-[1] fc-card-view border-t border-[var(--fc-border-subtle)] ${
+            isWorking ? "rounded-b-[calc(var(--fc-radius-md)-1px)]" : ""
+          }`}
+        >
           <div ref={bodyRef} className="fc-card-body px-3.5 py-3 space-y-3">
             {expanded && tool.state.input !== undefined && (
               <div>

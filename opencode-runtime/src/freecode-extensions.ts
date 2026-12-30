@@ -339,12 +339,16 @@ const getGlobalPermissionMode = (): "full" | "ask" | "readonly" => {
     return "ask"
   }
 }
+let activeGatewayOpts: ExtensionServerOptions | null = null
 registerGithubMcpTools({ getPermissionMode: getGlobalPermissionMode })
 registerLibraryMcpTools({
   getPermissionMode: getGlobalPermissionMode,
   readConfig: readGlobalConfig,
   writeConfig: writeGlobalConfig,
   openDb: openSqlite,
+  triggerReload: async () => {
+    if (activeGatewayOpts) await triggerUpstreamReload(activeGatewayOpts)
+  },
 })
 
 const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
@@ -978,12 +982,17 @@ function triggerUpstreamReload(opts: ExtensionServerOptions): Promise<void> {
         path: "/api/location/reload",
         method: "POST",
         headers: { Authorization: `Basic ${auth}` },
+        timeout: 5_000,
       },
       (res) => {
         res.resume()
         res.on("end", () => resolve())
       },
     )
+    req.on("timeout", () => {
+      req.destroy()
+      resolve()
+    })
     req.on("error", () => resolve())
     req.end()
   })
@@ -1120,6 +1129,7 @@ export function findFreePort(hostname: string): Promise<number> {
 }
 
 export function startExtensionGateway(opts: ExtensionServerOptions): http.Server {
+  activeGatewayOpts = opts
   setLibraryIndexEventEmitter(emitCustomSseEvent)
   initMcpLibraryIndexer()
   initSkillsLibraryIndexer()
@@ -3312,6 +3322,11 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
               nextData[field] = currentList
               writeGlobalConfig(cfgPath, nextData)
               await triggerUpstreamReload(opts)
+              emitCustomSseEvent("freecode.plugins.updated", {
+                action: "installed",
+                package: target,
+                restartRequired: true,
+              })
             }
             return sendJson(res, 200, {
               ok: true,
@@ -3371,6 +3386,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           mcpObj.servers = servers
           writeGlobalConfig(cfgPath, { ...data, mcp: mcpObj })
           await triggerUpstreamReload(opts)
+          emitCustomSseEvent("freecode.mcp.updated", { action: "removed", name: key })
           return sendJson(res, 200, { ok: true, removed: key })
         }
         return sendJson(res, 404, { error: "Installed MCP entry not found" })

@@ -896,6 +896,8 @@ button:not(:disabled):active,
 /* ================= ACTIVE WORKING CARD GLOW (purely additive, zero design change) ================= */
 :root,
 [data-theme="light"] {
+  --fc-work-radius: 16px;
+  --fc-work-inner-bg: var(--fc-bg-surface);
   --fc-work-ambient-opacity: 0.24;
   --fc-work-ambient-blur: 14px;
   --fc-work-wash-blue: rgba(66, 133, 244, 0.085);
@@ -910,6 +912,8 @@ button:not(:disabled):active,
 }
 
 [data-theme="dark"] {
+  --fc-work-radius: 16px;
+  --fc-work-inner-bg: var(--fc-bg-surface);
   --fc-work-ambient-opacity: 0.42;
   --fc-work-ambient-blur: 16px;
   --fc-work-wash-blue: rgba(66, 133, 244, 0.12);
@@ -956,48 +960,70 @@ button:not(:disabled):active,
   100% { transform: scale(1.015); }
 }
 
+/* Pure GPU rotating conic-gradient comet beam (exact prototype structure: zero mask-composite, zero live blur) */
 .fc-work-ring {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
+  border-radius: var(--fc-work-radius, 16px);
   margin: 0 !important;
   pointer-events: none;
-  z-index: 3;
-  border: 1.5px solid rgba(66, 133, 244, 0.72);
-  box-shadow:
-    inset 0 0 0 0.5px rgba(52, 168, 83, 0.35),
-    0 0 8px rgba(66, 133, 244, 0.28);
+  z-index: 1;
+  overflow: hidden;
+  background: var(--fc-border);
   opacity: 0;
   transition: opacity 0.45s ease;
-  will-change: opacity, border-color, box-shadow;
+  contain: layout paint;
+}
+
+.fc-work-ring-inset {
+  inset: -1px;
+  z-index: 0;
 }
 
 .fc-work-ring::before {
-  content: none;
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 220%;
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(66, 133, 244, 0.95) 40deg,
+    rgba(52, 168, 83, 0.9) 92deg,
+    rgba(251, 188, 5, 0.92) 142deg,
+    rgba(234, 67, 53, 0.92) 192deg,
+    var(--fc-work-beam-fade) 235deg,
+    transparent 275deg,
+    transparent 360deg
+  );
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+
+.fc-work-ring::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: max(0px, calc(var(--fc-work-radius, 16px) - 1.5px));
+  background: var(--fc-work-inner-bg, var(--fc-bg-surface));
+  pointer-events: none;
 }
 
 .fc-work-ring.is-working {
   opacity: 1;
-  animation: fcWorkRingCycle 4.2s linear infinite;
 }
 
-@keyframes fcWorkRingCycle {
-  0%, 100% {
-    border-color: rgba(66, 133, 244, 0.85);
-    box-shadow: inset 0 0 0 0.5px rgba(66, 133, 244, 0.35), 0 0 8px rgba(66, 133, 244, 0.32);
-  }
-  25% {
-    border-color: rgba(52, 168, 83, 0.82);
-    box-shadow: inset 0 0 0 0.5px rgba(52, 168, 83, 0.32), 0 0 8px rgba(52, 168, 83, 0.28);
-  }
-  50% {
-    border-color: rgba(251, 188, 5, 0.84);
-    box-shadow: inset 0 0 0 0.5px rgba(251, 188, 5, 0.32), 0 0 8px rgba(251, 188, 5, 0.28);
-  }
-  75% {
-    border-color: rgba(234, 67, 53, 0.82);
-    box-shadow: inset 0 0 0 0.5px rgba(234, 67, 53, 0.32), 0 0 8px rgba(234, 67, 53, 0.28);
-  }
+.fc-work-ring.is-working::before {
+  opacity: 1;
+  animation: fcWorkSpin 4.2s linear infinite;
+}
+
+.fc-work-ring-reverse.is-working::before {
+  animation-direction: reverse;
 }
 
 .fc-work-wash {

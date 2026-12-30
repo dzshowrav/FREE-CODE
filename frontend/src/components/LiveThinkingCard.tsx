@@ -70,14 +70,22 @@ export const LiveThinkingCard: React.FC<LiveThinkingCardProps> = ({
         : "Responded";
 
   return (
-    <div className="relative my-1.5" style={{ ["--fc-work-radius" as string]: "16px" }}>
+    <div
+      className="relative my-1.5"
+      style={{
+        ["--fc-work-radius" as string]: "16px",
+        ["--fc-work-inner-bg" as string]: "var(--fc-bg-surface)",
+      }}
+    >
       {running && <span className="fc-work-ambient is-working" aria-hidden="true" />}
+      {running && <span className="fc-work-ring is-working" aria-hidden="true" />}
       <div
-        className="relative z-[1] rounded-[16px] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] overflow-hidden"
+        className={`relative z-[2] rounded-[16px] border overflow-hidden ${
+          running ? "bg-transparent border-transparent" : "bg-[var(--fc-bg-surface)] border-[var(--fc-border)]"
+        }`}
         style={{ touchAction: "pan-y" }}
         aria-live={running ? "polite" : "off"}
       >
-        {running && <span className="fc-work-ring is-working" aria-hidden="true" />}
         {running && <span className="fc-work-wash is-working" aria-hidden="true" />}
         <button
           type="button"

@@ -4567,10 +4567,16 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     const chatSrc = fs.readFileSync(path.join(root, "frontend/src/components/ChatThread.tsx"), "utf8");
     const tokensSrc = fs.readFileSync(path.join(root, "frontend/src/styles/tokens.css"), "utf8");
     expect(chatSrc).toContain('running && <span className="fc-work-ambient is-working"');
-    expect(chatSrc).toContain('running && <span className="fc-work-ring is-working"');
+    expect(chatSrc).toContain('running && <span className="fc-work-ring is-working fc-work-ring-reverse"');
     expect(chatSrc).not.toContain("fc-work-wash");
     expect(tokensSrc).toContain("prefers-reduced-motion: reduce");
     expect(tokensSrc).toContain(".fc-work-ring::before");
+    expect(tokensSrc).toContain(".fc-work-ring::after");
+    expect(tokensSrc).toContain(".fc-work-ring-reverse.is-working::before");
+    expect(tokensSrc).toContain("animation-direction: reverse;");
+    expect(tokensSrc).toContain("animation: fcWorkSpin 4.2s linear infinite;");
+    expect(tokensSrc).not.toContain("mask-composite: exclude");
+    expect(tokensSrc).not.toContain("fcWorkRingCycle");
   });
 
   it("enforces zero undefined --fc-* CSS variables and full light/dark theme parity", () => {
@@ -5435,5 +5441,134 @@ describe("FREE-CODE custom UI & DOM audit", () => {
     mcpCatSpy.mockRestore();
     indexStatusSpy.mockRestore();
     indexSyncSpy.mockRestore();
+  });
+
+  it("consumes single-use prefillDraft exactly once so tab switches / remounts never re-populate it", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    expect(appSrc).toContain("onPrefillConsumed={handlePrefillConsumed}");
+    expect(appSrc).toContain("setPrefillDraft((prev) => (prev && prev.nonce === nonce ? null : prev))");
+    expect(appSrc).toContain("setPrefillDraft(null);");
+
+    const onPrefillConsumed = vi.fn();
+    const baseProps = {
+      messages: [],
+      loading: false,
+      running: false,
+      activeModelLabel: "mock/model",
+      activeModelIsFree: true,
+      activeAgentId: "build",
+      agents: [],
+      availableVariants: [],
+      activeVariant: "",
+      onSelectVariant: vi.fn(),
+      webSearchEnabled: false,
+      onToggleWebSearch: vi.fn(),
+      onCycleAgent: vi.fn(),
+      onSelectAgent: vi.fn(),
+      contextUsed: 0,
+      contextLimit: 200000,
+      sessionTokens: 0,
+      sessionCost: 0,
+      activeSubagents: [],
+      serverCommands: [],
+      skills: [],
+      attachments: [],
+      onRemoveAttachment: vi.fn(),
+      onAttachFile: vi.fn(),
+      onSend: vi.fn(),
+      onRunSlashCommand: vi.fn(),
+      onInterrupt: vi.fn(),
+      onOpenDiffPanel: vi.fn(),
+      onOpenModelPicker: vi.fn(),
+      onOpenContextModal: vi.fn(),
+      onOpenHub: vi.fn(),
+      onOpenSubagent: vi.fn(),
+      onOpenCodeAsArtifact: vi.fn(),
+      onForkMessage: vi.fn(),
+      onUndoMessage: vi.fn(),
+      onEditMessage: vi.fn(),
+      onDeleteMessage: vi.fn(),
+      onPrefillConsumed,
+    };
+
+    const first = render(
+      <ChatThread
+        {...baseProps}
+        prefillDraft={{ nonce: 42, text: "Install and verify demo MCP" }}
+      />,
+    );
+    expect(screen.getByLabelText("Message prompt")).toHaveValue("Install and verify demo MCP");
+    expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
+    expect(onPrefillConsumed).toHaveBeenCalledWith(42);
+    first.unmount();
+
+    // Simulate switching away (e.g. Settings) and back to Chat after App cleared prefillDraft -> null
+    const second = render(<ChatThread {...baseProps} prefillDraft={null} />);
+    expect(screen.getByLabelText("Message prompt")).toHaveValue("");
+    expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
+    second.unmount();
+  });
+
+  it("keeps all 5 library ecosystems live-synced with zero manual reload or restart", () => {
+    const root = path.resolve(process.cwd(), "..");
+    const appSrc = fs.readFileSync(path.join(root, "frontend/src/App.tsx"), "utf8");
+    const marketSrc = fs.readFileSync(path.join(root, "frontend/src/components/MarketplaceView.tsx"), "utf8");
+    const clientSrc = fs.readFileSync(path.join(root, "frontend/src/api/opencodeClient.ts"), "utf8");
+    const extSrc = fs.readFileSync(path.join(root, "opencode-runtime/src/freecode-extensions.ts"), "utf8");
+
+    // 1. Backend AI tools trigger upstream reload + uninstall/plugin routes emit live SSE
+    expect(extSrc).toContain("activeGatewayOpts = opts");
+    expect(extSrc).toContain("if (activeGatewayOpts) await triggerUpstreamReload(activeGatewayOpts)");
+    expect(extSrc).toContain('emitCustomSseEvent("freecode.mcp.updated", { action: "removed", name: key })');
+    expect(extSrc).toContain("timeout: 5_000");
+
+    // 2. Client disables WebView GET caching so live refreshes never serve stale lists
+    expect(clientSrc).toContain('cache: "no-store"');
+
+    // 3. App.tsx refreshes capabilities on freecode.mcp.updated + native OpenCode global events
+    expect(appSrc).toContain('window.dispatchEvent(new CustomEvent("freecode:mcp-updated", { detail: ev.data }))');
+    for (const ev of ["mcp.status.changed", "mcp.resources.changed", "skill.updated", "plugin.updated", "agent.updated", "config.updated"]) {
+      expect(appSrc).toContain(`evType === "${ev}"`);
+    }
+    expect(appSrc.indexOf('evType === "skill.updated"')).toBeLessThan(appSrc.indexOf("if (sid !== activeSessionRef.current) return;"));
+
+    // 4. MarketplaceView refreshes dynamically on freecode:mcp-updated
+    expect(marketSrc).toContain('window.addEventListener("freecode:mcp-updated", handler)');
+  });
+
+  it("clamps CustomClipboardBar by exact left pixel without translateX(-50%) override from fc-animate-enter", () => {
+    const clipSrc = fs.readFileSync(
+      path.resolve(__dirname, "../components/ui/CustomClipboardBar.tsx"),
+      "utf8",
+    );
+    expect(clipSrc).not.toContain('transform: "translateX(-50%)"');
+    expect(clipSrc).toContain("centeredX: false");
+
+    const origWidth = window.innerWidth;
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 360 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
+    try {
+      const view = render(
+        <div>
+          <CustomClipboardBar />
+          <textarea aria-label="Edge input" defaultValue="hello" />
+        </div>,
+      );
+      const ta = view.getByLabelText("Edge input");
+      fireEvent.contextMenu(ta, { clientX: 340, clientY: 420 });
+      const bar = view.getByRole("toolbar", { name: "FREE-CODE clipboard actions" });
+      expect(bar.style.transform).toBe("");
+      const leftPx = parseFloat(bar.style.left);
+      expect(leftPx).toBeGreaterThanOrEqual(8);
+      // With 360px viewport and 280px initial width estimate, left must clamp to <= 72px
+      expect(leftPx).toBeLessThanOrEqual(72);
+      expect(parseFloat(bar.style.maxWidth)).toBe(344);
+      view.unmount();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origWidth });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origHeight });
+    }
   });
 });

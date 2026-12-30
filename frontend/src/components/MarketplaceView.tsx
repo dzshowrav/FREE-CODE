@@ -309,6 +309,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     return () => window.clearTimeout(t);
   }, [query, mcpFilter, loadCatalog]);
 
+  // Dynamic zero-reload sync on freecode.mcp.updated / mcp.status.changed
+  useEffect(() => {
+    const handler = () => {
+      void loadCatalog("mcp", query, mcpFilter);
+    };
+    window.addEventListener("freecode:mcp-updated", handler);
+    return () => window.removeEventListener("freecode:mcp-updated", handler);
+  }, [loadCatalog, query, mcpFilter]);
+
   const safeMcpServers = useMemo(
     () => (Array.isArray(mcpServers) ? mcpServers.filter((m) => m && typeof m === "object") : []),
     [mcpServers],

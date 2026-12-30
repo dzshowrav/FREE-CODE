@@ -70,6 +70,7 @@ export class OpencodeApiClient {
     }
 
     const res = await fetch(`${this.baseUrl}${path}`, {
+      cache: "no-store",
       ...init,
       headers,
     });

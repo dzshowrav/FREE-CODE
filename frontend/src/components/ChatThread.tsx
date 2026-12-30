@@ -76,6 +76,7 @@ interface ChatThreadProps {
   onAttachFile: () => void;
   onSend: (text: string) => void;
   prefillDraft?: { nonce: number; text: string } | null;
+  onPrefillConsumed?: (nonce: number) => void;
   onRunSlashCommand: (cmd: BuiltinSlashCommand, args: string) => void;
   onInterrupt: () => void;
   onOpenDiffPanel: () => void;
@@ -228,6 +229,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onMarketplaceInstalled,
   onOpenLibrary,
   prefillDraft = null,
+  onPrefillConsumed,
 }) => {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -255,8 +257,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     if (!prefillDraft || prefillDraft.nonce === lastPrefillNonceRef.current) return;
     lastPrefillNonceRef.current = prefillDraft.nonce;
     setDraft(prefillDraft.text);
+    onPrefillConsumed?.(prefillDraft.nonce);
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [prefillDraft]);
+  }, [prefillDraft, onPrefillConsumed]);
   const [chipMenu, setChipMenu] = useState<{
     kind: "agent" | "effort";
     bottom: number;
@@ -1154,10 +1157,22 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </div>
             )}
 
-            <div className="relative z-[2]" style={{ ["--fc-work-radius" as string]: "16px" }}>
+            <div
+              className="relative z-[2]"
+              style={{
+                ["--fc-work-radius" as string]: "16px",
+                ["--fc-work-inner-bg" as string]: "var(--fc-bg-surface)",
+              }}
+            >
               {running && <span className="fc-work-ambient is-working" aria-hidden="true" />}
-              <div className="relative z-[1] space-y-2 rounded-[var(--fc-radius-lg)] bg-[var(--fc-bg-surface)]/95 backdrop-blur-md border border-[var(--fc-border)] p-2 shadow-[var(--fc-shadow-md)] focus-within:border-[var(--fc-border-focus)] transition-colors">
-                {running && <span className="fc-work-ring is-working" aria-hidden="true" />}
+              {running && <span className="fc-work-ring is-working fc-work-ring-reverse" aria-hidden="true" />}
+              <div
+                className={`relative z-[2] space-y-2 rounded-[var(--fc-radius-lg)] border p-2 shadow-[var(--fc-shadow-md)] focus-within:border-[var(--fc-border-focus)] transition-colors ${
+                  running
+                    ? "bg-transparent border-transparent"
+                    : "bg-[var(--fc-bg-surface)]/95 backdrop-blur-md border-[var(--fc-border)]"
+                }`}
+              >
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {attachments.map((att, idx) => (

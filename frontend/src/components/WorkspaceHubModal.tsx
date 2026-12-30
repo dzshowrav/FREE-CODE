@@ -248,6 +248,9 @@ export const WorkspaceHubModal: React.FC<WorkspaceHubModalProps> = ({
   useEffect(() => {
     if (!open || tab !== "mcp") return;
     void refreshSecretCounts();
+    const onMcpUpdated = () => void refreshSecretCounts();
+    window.addEventListener("freecode:mcp-updated", onMcpUpdated);
+    return () => window.removeEventListener("freecode:mcp-updated", onMcpUpdated);
   }, [open, tab, mcpServers.length]);
 
   const handleStartOAuth = async (name: string) => {
