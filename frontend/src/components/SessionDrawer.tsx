@@ -74,6 +74,8 @@ interface SessionDrawerProps {
   onOpenFiles?: () => void;
   onOpenTerminal?: () => void;
   onOpenDevServer?: () => void;
+  onOpenSwitchEdition?: () => void;
+  onDevServerRunningChange?: (running: boolean) => void;
   devServerRunning?: boolean;
   onOpenInspector?: () => void;
   onOpenSecurity?: () => void;
@@ -146,6 +148,8 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onOpenFiles,
   onOpenTerminal,
   onOpenDevServer,
+  onOpenSwitchEdition,
+  onDevServerRunningChange,
   devServerRunning = false,
   onOpenInspector,
   onOpenSecurity,
@@ -259,6 +263,14 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           onOpenTerminal
             ? () => {
                 onOpenTerminal();
+                if (isMobileDrawer) onCloseMobile();
+              }
+            : undefined
+        }
+        onOpenDevServer={
+          onOpenDevServer
+            ? () => {
+                onOpenDevServer();
                 if (isMobileDrawer) onCloseMobile();
               }
             : undefined
@@ -576,29 +588,35 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
           </div>
         )}
 
-        {/* Dev Server Inline Panel (next24.md Phase 8: GitHub-style sidebar + Expand Full View) */}
+        {/* GitHub-style inline Dev Server Panel (next24.md Phase 4: parallel Apache2/Nginx/Lighttpd/Lite + auto free-port) */}
         {activeView === "devserver" && (
-          <React.Suspense
-            fallback={
-              <div className="p-3 text-[11.5px] text-[var(--fc-text-muted)]">Loading Dev Server...</div>
-            }
-          >
-            <DevServerSidebarPanel
-              onExpandFull={
-                onOpenDevServer
-                  ? () => {
-                      onOpenDevServer();
-                      if (isMobileDrawer) onCloseMobile();
-                    }
-                  : undefined
+          <div className="flex-1 overflow-y-auto fc-scroll">
+            <React.Suspense
+              fallback={
+                <div className="px-3 py-4 text-[11.5px] text-[var(--fc-text-muted)]">
+                  Loading Dev Server...
+                </div>
               }
-              onAskAi={(prompt) => {
-                onAskAiPrompt?.(prompt);
-                if (isMobileDrawer) onCloseMobile();
-              }}
-              onToast={onToast}
-            />
-          </React.Suspense>
+            >
+              <DevServerSidebarPanel
+                active={activeView === "devserver"}
+                onExpandFullView={() => {
+                  onOpenDevServer?.();
+                  if (isMobileDrawer) onCloseMobile();
+                }}
+                onOpenSwitchEdition={() => {
+                  onOpenSwitchEdition?.();
+                  if (isMobileDrawer) onCloseMobile();
+                }}
+                onAskAi={(prompt) => {
+                  onAskAiPrompt?.(prompt);
+                  if (isMobileDrawer) onCloseMobile();
+                }}
+                onStatusSummaryChange={onDevServerRunningChange}
+                onToast={onToast}
+              />
+            </React.Suspense>
+          </div>
         )}
 
         {/* Studio & Inspector Panel */}

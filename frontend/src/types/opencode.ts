@@ -573,15 +573,24 @@ export interface EditionInfoSnapshot {
 }
 
 export type DevServerMode = "lamp" | "lite";
+export type DevServerWebEngine = "apache" | "nginx" | "lighttpd" | "lite";
 export type DevServerBindMode = "localhost" | "lan";
 export type DevServerPhpProfile = "laravel-dev" | "hardened";
 export type DevServerFramework = "auto" | "laravel" | "php";
-export type DevServerServiceTarget = "all" | "apache" | "php-fpm" | "mariadb" | "lite";
+export type DevServerServiceTarget = "all" | "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb";
 export type DevServerServiceAction = "start" | "start-ssl" | "stop" | "restart" | "reload";
-export type DevServerLogService = "apache" | "php-fpm" | "mariadb" | "host";
+export type DevServerLogService = "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb" | "host";
+
+export interface DevServerEnginePorts {
+  apache: { http: number; ssl: number };
+  nginx: { http: number; ssl: number };
+  lighttpd: { http: number; ssl: number };
+  lite: { http: number };
+}
 
 export interface DevServerHost {
   name: string;
+  engine?: DevServerWebEngine;
   port: number;
   sslPort: number;
   root: string;
@@ -590,24 +599,30 @@ export interface DevServerHost {
 }
 
 export interface DevServerEffectiveHost extends DevServerHost {
+  engine: DevServerWebEngine;
   resolvedFramework: "laravel" | "php";
   docRoot: string;
+  activePort?: number;
+  autoFallback?: boolean;
   url: string;
   sslUrl: string;
 }
 
 export interface DevServerServiceStatus {
-  id: "apache" | "php-fpm" | "mariadb" | "lite";
+  id: "apache" | "nginx" | "lighttpd" | "php-fpm" | "mariadb" | "lite";
   installed: boolean;
   running: boolean;
-  ready?: boolean;
   pid: number | null;
-  startedAt?: number | null;
   port: number | null;
   sslPort: number | null;
+  preferredPort?: number | null;
+  activePort?: number | null;
+  autoFallback?: boolean;
+  reason?: string | null;
+  url?: string | null;
+  sslUrl?: string | null;
   version: string;
   socket?: string;
-  lastError?: string | null;
 }
 
 export interface DevServerInstallState {
@@ -625,6 +640,9 @@ export interface DevServerStatusSnapshot {
   config: {
     version: 1;
     mode: DevServerMode;
+    defaultEngine?: DevServerWebEngine;
+    autoPort?: boolean;
+    enginePorts?: DevServerEnginePorts;
     bindMode: DevServerBindMode;
     phpProfile: DevServerPhpProfile;
     defaultPort: number;
@@ -638,7 +656,14 @@ export interface DevServerStatusSnapshot {
   };
   prefix: string;
   bindHost: string;
-  services: Record<"apache" | "php-fpm" | "mariadb" | "lite", DevServerServiceStatus>;
+  services: {
+    apache: DevServerServiceStatus;
+    nginx?: DevServerServiceStatus;
+    lighttpd?: DevServerServiceStatus;
+    "php-fpm": DevServerServiceStatus;
+    mariadb: DevServerServiceStatus;
+    lite: DevServerServiceStatus;
+  };
   composerVersion: string;
   ssl: {
     exists: boolean;
@@ -659,7 +684,6 @@ export interface DevServerStatusSnapshot {
     missingPackages: string[];
   };
   lastInstall?: DevServerInstallState;
-  lastActionError?: string | null;
   effectiveHosts: DevServerEffectiveHost[];
 }
 

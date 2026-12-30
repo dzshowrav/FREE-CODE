@@ -27,17 +27,20 @@ import {
   getDevServerPrefix,
   getDevServerStatus,
   installDevServerPackages,
+  isWebEngine,
   listDevServerDatabases,
   readDevServerLogs,
   runDevServerSql,
   updateDevServerHost,
   updateDevServerSettings,
   type DevServerBindMode,
+  type DevServerEnginePorts,
   type DevServerFramework,
   type DevServerLogService,
   type DevServerMode,
   type DevServerPhpProfile,
   type DevServerServiceTarget,
+  type DevServerWebEngine,
 } from "./freecode-devserver"
 
 export type DevServerPermissionMode = "readonly" | "ask" | "full"
@@ -90,7 +93,9 @@ function jsonText<T>(payload: T): T {
 
 function safeTarget(raw: unknown): DevServerServiceTarget {
   const s = String(raw || "all").trim()
-  if (s === "apache" || s === "php-fpm" || s === "mariadb" || s === "lite") return s
+  if (s === "apache" || s === "nginx" || s === "lighttpd" || s === "php-fpm" || s === "mariadb" || s === "lite") {
+    return s
+  }
   return "all"
 }
 
@@ -107,7 +112,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
     {
       name: "devserver_status",
       description:
-        "Inspect live FREE-CODE Dev Server status (Apache, PHP-FPM, MariaDB, Lite php -S, versions, PIDs, ports, SSL expiry, edition pack, hosts & DB UI URLs).",
+        "Inspect live FREE-CODE Dev Server status (Apache2, Nginx, Lighttpd, Lite php -S, PHP-FPM, MariaDB, versions, PIDs, preferred/active ports, auto-fallback hints, SSL expiry, edition pack, hosts & DB UI URLs).",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     async () => jsonText(await getDevServerStatus()),
@@ -128,11 +133,11 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_read_logs",
-      description: "Read tail lines from Apache, PHP-FPM, MariaDB, or per-host error logs (strict allowlist).",
+      description: "Read tail lines from Apache, Nginx, Lighttpd, Lite, PHP-FPM, MariaDB, or per-host error logs (strict allowlist).",
       inputSchema: {
         type: "object",
         properties: {
-          service: { type: "string", enum: ["apache", "php-fpm", "mariadb", "host"] },
+          service: { type: "string", enum: ["apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb", "host"] },
           host: { type: "string", description: "Required when service is 'host'" },
           lines: { type: "number", description: "Max tail lines (10-500, default 120)" },
         },
@@ -162,7 +167,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_install_stack",
-      description: "Install or update allowlisted Dev Server packages (apache2, php, php-fpm, php-gd, mariadb, composer, openssl-tool).",
+      description: "Install or update allowlisted Dev Server packages (apache2, nginx, lighttpd, php, php-fpm, php-gd, mariadb, composer, openssl-tool, adminer, phpmyadmin).",
       inputSchema: {
         type: "object",
         properties: {
@@ -183,11 +188,11 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_start",
-      description: "Start Dev Server services (all, apache, php-fpm, mariadb, or lite). Optionally enable SSL.",
+      description: "Start Dev Server services in parallel (all, apache, nginx, lighttpd, php-fpm, mariadb, or lite). Automatically picks a free port when autoPort is enabled. Optionally enable SSL.",
       inputSchema: {
         type: "object",
         properties: {
-          target: { type: "string", enum: ["all", "apache", "php-fpm", "mariadb", "lite"] },
+          target: { type: "string", enum: ["all", "apache", "nginx", "lighttpd", "php-fpm", "mariadb", "lite"] },
           ssl: { type: "boolean" },
           confirm: { type: "boolean" },
         },
@@ -209,7 +214,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
       inputSchema: {
         type: "object",
         properties: {
-          target: { type: "string", enum: ["all", "apache", "php-fpm", "mariadb", "lite"] },
+          target: { type: "string", enum: ["all", "apache", "nginx", "lighttpd", "php-fpm", "mariadb", "lite"] },
           confirm: { type: "boolean" },
         },
         additionalProperties: false,
@@ -229,7 +234,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
       inputSchema: {
         type: "object",
         properties: {
-          target: { type: "string", enum: ["all", "apache", "php-fpm", "mariadb", "lite"] },
+          target: { type: "string", enum: ["all", "apache", "nginx", "lighttpd", "php-fpm", "mariadb", "lite"] },
           confirm: { type: "boolean" },
         },
         additionalProperties: false,
@@ -245,11 +250,12 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_create_host",
-      description: "Create a virtual host (auto-detects Laravel public/ when framework='auto') and reload Apache.",
+      description: "Create a virtual host assigned to apache, nginx, lighttpd, or lite (auto-detects Laravel public/ when framework='auto') and reload that engine.",
       inputSchema: {
         type: "object",
         properties: {
           name: { type: "string" },
+          engine: { type: "string", enum: ["apache", "nginx", "lighttpd", "lite"] },
           port: { type: "number" },
           sslPort: { type: "number" },
           root: { type: "string" },
@@ -257,22 +263,25 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
           framework: { type: "string", enum: ["auto", "laravel", "php"] },
           confirm: { type: "boolean" },
         },
-        required: ["name", "port", "root"],
+        required: ["name", "root"],
         additionalProperties: false,
       },
     },
     async (args) => {
       const name = String(args.name || "")
       checkWritePermission(getMode(), args.confirm, `create virtual host "${name}"`)
-      createDevServerHost({
+      const created = createDevServerHost({
         name,
-        port: Number(args.port),
+        engine: isWebEngine(args.engine) ? (args.engine as DevServerWebEngine) : undefined,
+        port: args.port !== undefined ? Number(args.port) : undefined,
         sslPort: args.sslPort !== undefined ? Number(args.sslPort) : undefined,
         root: String(args.root || ""),
         ssl: Boolean(args.ssl),
         framework: (args.framework === "laravel" || args.framework === "php" ? args.framework : "auto") as DevServerFramework,
       })
-      await controlDevServerService("reload", "apache").catch(() => {})
+      const createdHost = created.hosts[created.hosts.length - 1]
+      const reloadTarget = (createdHost?.engine && createdHost.engine !== "lite" ? createdHost.engine : "apache") as DevServerServiceTarget
+      await controlDevServerService("reload", reloadTarget).catch(() => {})
       return jsonText(await getDevServerStatus())
     },
   )
@@ -280,11 +289,12 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_update_host",
-      description: "Update port, SSL port, document root, SSL flag, or framework for an existing virtual host.",
+      description: "Update engine, port, SSL port, document root, SSL flag, or framework for an existing virtual host.",
       inputSchema: {
         type: "object",
         properties: {
           name: { type: "string" },
+          engine: { type: "string", enum: ["apache", "nginx", "lighttpd", "lite"] },
           port: { type: "number" },
           sslPort: { type: "number" },
           root: { type: "string" },
@@ -300,6 +310,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
       const name = String(args.name || "")
       checkWritePermission(getMode(), args.confirm, `update virtual host "${name}"`)
       updateDevServerHost(name, {
+        engine: isWebEngine(args.engine) ? (args.engine as DevServerWebEngine) : undefined,
         port: args.port !== undefined ? Number(args.port) : undefined,
         sslPort: args.sslPort !== undefined ? Number(args.sslPort) : undefined,
         root: typeof args.root === "string" ? args.root : undefined,
@@ -309,7 +320,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
             ? (args.framework as DevServerFramework)
             : undefined,
       })
-      await controlDevServerService("reload", "apache").catch(() => {})
+      await controlDevServerService("reload", "all").catch(() => {})
       return jsonText(await getDevServerStatus())
     },
   )
@@ -340,11 +351,14 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
   registerCoreMcpTool(
     {
       name: "devserver_set_settings",
-      description: "Update Dev Server mode ('lamp'|'lite'), bindMode ('localhost'|'lan'), phpProfile ('laravel-dev'|'hardened'), sslAutoRenew, or rotateBlowfishSecret.",
+      description: "Update Dev Server defaultEngine ('apache'|'nginx'|'lighttpd'|'lite'), autoPort, enginePorts, mode, bindMode ('localhost'|'lan'), phpProfile ('laravel-dev'|'hardened'), sslAutoRenew, or rotateBlowfishSecret.",
       inputSchema: {
         type: "object",
         properties: {
           mode: { type: "string", enum: ["lamp", "lite"] },
+          defaultEngine: { type: "string", enum: ["apache", "nginx", "lighttpd", "lite"] },
+          autoPort: { type: "boolean" },
+          enginePorts: { type: "object" },
           bindMode: { type: "string", enum: ["localhost", "lan"] },
           phpProfile: { type: "string", enum: ["laravel-dev", "hardened"] },
           sslAutoRenew: { type: "boolean" },
@@ -358,6 +372,12 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
       checkWritePermission(getMode(), args.confirm, "update Dev Server settings")
       updateDevServerSettings({
         mode: args.mode === "lite" || args.mode === "lamp" ? (args.mode as DevServerMode) : undefined,
+        defaultEngine: isWebEngine(args.defaultEngine) ? (args.defaultEngine as DevServerWebEngine) : undefined,
+        autoPort: typeof args.autoPort === "boolean" ? args.autoPort : undefined,
+        enginePorts:
+          args.enginePorts && typeof args.enginePorts === "object"
+            ? (args.enginePorts as Partial<DevServerEnginePorts>)
+            : undefined,
         bindMode:
           args.bindMode === "lan" || args.bindMode === "localhost"
             ? (args.bindMode as DevServerBindMode)
@@ -369,7 +389,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
         sslAutoRenew: typeof args.sslAutoRenew === "boolean" ? args.sslAutoRenew : undefined,
         rotateBlowfishSecret: Boolean(args.rotateBlowfishSecret),
       })
-      await controlDevServerService("reload", "apache").catch(() => {})
+      await controlDevServerService("reload", "all").catch(() => {})
       return jsonText(await getDevServerStatus())
     },
   )
@@ -387,7 +407,7 @@ export function registerDevServerMcpTools(opts: RegisterDevServerMcpOptions): vo
     async (args) => {
       checkWritePermission(getMode(), args.confirm, "generate/renew Dev Server SSL certificate")
       const res = await generateSelfSignedSsl()
-      if (res.ok) await controlDevServerService("reload", "apache").catch(() => {})
+      if (res.ok) await controlDevServerService("reload", "all").catch(() => {})
       return jsonText(res)
     },
   )

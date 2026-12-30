@@ -92,29 +92,6 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
-    fun repairRuntime(): String {
-        return try {
-            val updated = bootstrapManager.repairRuntimePreservingPackages()
-            serviceProvider()?.restartAgent()
-            JSONObject().apply {
-                put("ok", true)
-                put("updatedCount", updated)
-                put(
-                    "message",
-                    if (updated > 0) "Synced $updated runtime asset(s) (0 MB download). Restarting engine..."
-                    else "Runtime already healthy (0 MB download). Restarting engine..."
-                )
-            }.toString()
-        } catch (t: Throwable) {
-            JSONObject().apply {
-                put("ok", false)
-                put("updatedCount", 0)
-                put("message", t.message ?: "Runtime repair failed.")
-            }.toString()
-        }
-    }
-
-    @JavascriptInterface
     fun ensureAgentStarted() {
         val svc = serviceProvider()
         if (svc != null) {
@@ -918,47 +895,6 @@ class FreeCodeBridge(
                 put("ok", false)
                 put("extracted", false)
                 put("message", t.message ?: "Offline Dev Server pack extraction failed.")
-            }.toString()
-        }
-    }
-
-    @JavascriptInterface
-    fun listOfflineComponents(): String {
-        return try {
-            bootstrapManager.getOfflineComponentsSnapshot().toString()
-        } catch (t: Throwable) {
-            JSONObject().apply {
-                put("ok", false)
-                put("error", t.message ?: "Failed to list offline components.")
-                put("components", org.json.JSONArray())
-                put("totalInstalledBytes", 0L)
-            }.toString()
-        }
-    }
-
-    @JavascriptInterface
-    fun extractOfflineComponent(componentId: String): String {
-        return try {
-            bootstrapManager.extractOfflineComponent(componentId).toString()
-        } catch (t: Throwable) {
-            JSONObject().apply {
-                put("ok", false)
-                put("id", componentId)
-                put("error", t.message ?: "Offline component extraction failed.")
-            }.toString()
-        }
-    }
-
-    @JavascriptInterface
-    fun removeOfflineComponent(componentId: String): String {
-        return try {
-            bootstrapManager.removeOfflineComponent(componentId).toString()
-        } catch (t: Throwable) {
-            JSONObject().apply {
-                put("ok", false)
-                put("id", componentId)
-                put("removed", false)
-                put("error", t.message ?: "Offline component removal failed.")
             }.toString()
         }
     }

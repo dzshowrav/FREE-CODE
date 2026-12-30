@@ -21,7 +21,6 @@ interface ActivityRailProps {
   onOpenTerminal?: () => void;
   onOpenDevServer?: () => void;
   devServerRunning?: boolean;
-  devServerError?: boolean;
   onOpenSettings?: () => void;
   settingsActive?: boolean;
   hasRunningChat?: boolean;
@@ -104,7 +103,6 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
   onOpenTerminal,
   onOpenDevServer,
   devServerRunning = false,
-  devServerError = false,
   onOpenSettings,
   settingsActive = false,
   hasRunningChat = false,
@@ -174,13 +172,10 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
         label="Dev Server"
         Icon={Server}
         active={!settingsActive && activeView === "devserver"}
-        dotTone={devServerRunning ? "accent" : devServerError ? "danger" : "none"}
+        dotTone={devServerRunning ? "accent" : "none"}
         dotPulse={devServerRunning}
-        dotLabel={devServerRunning ? "Dev Server running" : devServerError ? "Dev Server needs attention" : undefined}
-        onClick={() => {
-          if (onOpenDevServer) onOpenDevServer();
-          else onSelectView("devserver");
-        }}
+        dotLabel="Dev Server running"
+        onClick={() => onSelectView("devserver")}
       />
 
       <RailButton

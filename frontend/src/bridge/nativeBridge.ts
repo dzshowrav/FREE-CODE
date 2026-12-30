@@ -11,55 +11,10 @@ import type {
   StorageStatusInfo,
 } from "../types/opencode";
 
-export interface OfflineComponentItem {
-  id: string;
-  label: string;
-  category: string;
-  archive: string;
-  compressedBytes: number;
-  uncompressedBytes: number;
-  dependsOn: string[];
-  requiredBinaries: string[];
-  hidden: boolean;
-  installed: boolean;
-  managed: boolean;
-  bundledInApk: boolean;
-  installedFiles: number;
-  installedBytes: number;
-  installedAt: number;
-  blockedBy: string[];
-}
-
-export interface OfflineComponentsSnapshot {
-  ok: boolean;
-  edition: string;
-  schemaVersion: number;
-  format: string;
-  totalInstalledBytes: number;
-  components: OfflineComponentItem[];
-  error?: string;
-}
-
-export interface OfflineComponentActionResult {
-  ok: boolean;
-  id: string;
-  alreadyInstalled?: boolean;
-  extracted?: string[];
-  extractedBytes?: number;
-  removed?: boolean;
-  removedFiles?: number;
-  freedBytes?: number;
-  skippedProtected?: number;
-  blockedBy?: string[];
-  totalInstalledBytes?: number;
-  error?: string;
-}
-
 interface NativeInterface {
   getBootstrapState(): string;
   startBootstrap(): void;
   rebootstrap?(): void;
-  repairRuntime?(): string;
   ensureAgentStarted?(): void;
   getServerConnectionInfo(): string;
   getServiceStatus(): string;
@@ -110,9 +65,6 @@ interface NativeInterface {
   getEditionInfo?(): string;
   switchAppEdition?(targetEdition: string): boolean;
   extractDevServerPack?(): string;
-  listOfflineComponents?(): string;
-  extractOfflineComponent?(componentId: string): string;
-  removeOfflineComponent?(componentId: string): string;
   syncGithubAuthMeta?(json: string): boolean;
   getGithubAuthMeta?(): string;
   clearGithubAuthMeta?(): boolean;
@@ -156,23 +108,6 @@ export const nativeBridge = {
 
   rebootstrap(): void {
     getNative()?.rebootstrap?.() ?? getNative()?.startBootstrap();
-  },
-
-  repairRuntime(): { ok: boolean; updatedCount: number; message: string } {
-    const raw = getNative()?.repairRuntime?.();
-    if (!raw) {
-      return { ok: false, updatedCount: 0, message: "Runtime repair is only available in the Android app." };
-    }
-    try {
-      const parsed = JSON.parse(raw) as Partial<{ ok: boolean; updatedCount: number; message: string }>;
-      return {
-        ok: Boolean(parsed.ok),
-        updatedCount: typeof parsed.updatedCount === "number" ? parsed.updatedCount : 0,
-        message: typeof parsed.message === "string" ? parsed.message : "Runtime synced.",
-      };
-    } catch {
-      return { ok: false, updatedCount: 0, message: "Invalid native response." };
-    }
   },
 
   ensureAgentStarted(): void {
@@ -742,49 +677,6 @@ export const nativeBridge = {
       };
     } catch {
       return { ok: false, extracted: false, message: "Invalid native response." };
-    }
-  },
-
-  listOfflineComponents(): OfflineComponentsSnapshot | null {
-    const raw = getNative()?.listOfflineComponents?.();
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw) as Partial<OfflineComponentsSnapshot>;
-      return {
-        ok: Boolean(parsed.ok),
-        edition: typeof parsed.edition === "string" ? parsed.edition : "lite",
-        schemaVersion: Number(parsed.schemaVersion ?? 0),
-        format: typeof parsed.format === "string" ? parsed.format : "tar.zst",
-        totalInstalledBytes: Number(parsed.totalInstalledBytes ?? 0),
-        components: Array.isArray(parsed.components) ? parsed.components : [],
-        error: typeof parsed.error === "string" ? parsed.error : undefined,
-      };
-    } catch {
-      return null;
-    }
-  },
-
-  extractOfflineComponent(componentId: string): OfflineComponentActionResult {
-    const raw = getNative()?.extractOfflineComponent?.(componentId);
-    if (!raw) {
-      return { ok: false, id: componentId, error: "Offline component extraction is only available in the Android app." };
-    }
-    try {
-      return JSON.parse(raw) as OfflineComponentActionResult;
-    } catch {
-      return { ok: false, id: componentId, error: "Invalid native response." };
-    }
-  },
-
-  removeOfflineComponent(componentId: string): OfflineComponentActionResult {
-    const raw = getNative()?.removeOfflineComponent?.(componentId);
-    if (!raw) {
-      return { ok: false, id: componentId, removed: false, error: "Offline component removal is only available in the Android app." };
-    }
-    try {
-      return JSON.parse(raw) as OfflineComponentActionResult;
-    } catch {
-      return { ok: false, id: componentId, removed: false, error: "Invalid native response." };
     }
   },
 

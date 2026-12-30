@@ -4599,7 +4599,6 @@ export class OpencodeApiClient {
   ): Promise<{
     ok: boolean;
     message: string;
-    errorDetail?: string;
     status: import("../types/opencode").DevServerStatusSnapshot;
   }> {
     return this.request("/api/experimental/devserver/service", {
@@ -4610,7 +4609,8 @@ export class OpencodeApiClient {
 
   async createDevServerHost(input: {
     name: string;
-    port: number;
+    engine?: import("../types/opencode").DevServerWebEngine;
+    port?: number;
     sslPort?: number;
     root: string;
     ssl?: boolean;
@@ -4625,6 +4625,7 @@ export class OpencodeApiClient {
   async updateDevServerHost(
     name: string,
     patch: Partial<{
+      engine: import("../types/opencode").DevServerWebEngine;
       port: number;
       sslPort: number;
       root: string;
@@ -4649,6 +4650,9 @@ export class OpencodeApiClient {
   async updateDevServerSettings(
     patch: Partial<{
       mode: import("../types/opencode").DevServerMode;
+      defaultEngine: import("../types/opencode").DevServerWebEngine;
+      autoPort: boolean;
+      enginePorts: Partial<import("../types/opencode").DevServerEnginePorts>;
       bindMode: import("../types/opencode").DevServerBindMode;
       phpProfile: import("../types/opencode").DevServerPhpProfile;
       defaultRoot: string;
@@ -4719,229 +4723,6 @@ export class OpencodeApiClient {
     return this.request("/api/experimental/devserver/db", {
       method: "DELETE",
       body: JSON.stringify({ name, confirm }),
-    });
-  }
-
-  // ===== Universal Stack v2, Multi-PHP, Multi-DB, DB UI & Playwright MCP (next24.md Phase 7) =====
-  async getStackV2Overview(): Promise<{
-    data: {
-      config: {
-        version: 2;
-        activeWebServer: "apache2" | "nginx" | "lighttpd" | "caddy";
-        bindMode: "localhost" | "lan";
-        defaultPhpVersion: string;
-        phpProfile: "laravel-dev" | "hardened";
-        defaultPort: number;
-        defaultSslPort: number;
-        sites: Array<{
-          name: string;
-          kind: "php" | "proxy" | "static";
-          port: number;
-          sslPort: number;
-          ssl: boolean;
-          root: string;
-          framework: string;
-          phpVersion: string;
-          upstreamUrl: string;
-          command: string;
-        }>;
-      };
-      phpVersions: Array<{
-        minor: string;
-        installed: boolean;
-        native: boolean;
-        fullVersion: string;
-        running: boolean;
-        pid: number | null;
-        isDefault: boolean;
-      }>;
-      databases: Array<{
-        id: string;
-        label: string;
-        repo: string;
-        installed: boolean;
-        running: boolean;
-        pid: number | null;
-        port: number | null;
-        version: string;
-        webUiIds: string[];
-        lastError: string | null;
-      }>;
-      dbUis: Array<{
-        id: string;
-        label: string;
-        engines: string[];
-        mode: "static-php" | "daemon";
-        installed: boolean;
-        running: boolean;
-        url: string;
-      }>;
-      playwright: {
-        state: string;
-        probe: {
-          chromiumInstalled: boolean;
-          playwrightInstalled: boolean;
-          ready: boolean;
-        };
-        openTabs: number;
-        maxTabs: number;
-        lastError: string | null;
-      };
-      siteProcesses: Array<{ name: string; pid: number | null }>;
-    };
-  }> {
-    return this.request("/api/experimental/devserver/v2/overview");
-  }
-
-  async switchWebServerEngine(
-    engine: "apache2" | "nginx" | "lighttpd" | "caddy",
-    action: "switch" | "start" | "stop" | "restart" | "reload" = "switch",
-  ): Promise<{
-    ok: boolean;
-    engine?: string;
-    output?: string;
-    error?: string;
-  }> {
-    return this.request("/api/experimental/devserver/webserver", {
-      method: "POST",
-      body: JSON.stringify({ engine, action }),
-    });
-  }
-
-  async detectStackProject(dir: string): Promise<{
-    data: {
-      kind: "php" | "proxy" | "static";
-      framework: string;
-      suggestedPhpVersion?: string;
-      suggestedUpstreamUrl?: string;
-      suggestedCommand?: string;
-      suggestedDatabases: string[];
-    };
-  }> {
-    return this.request("/api/experimental/devserver/sites/detect", {
-      method: "POST",
-      body: JSON.stringify({ dir }),
-    });
-  }
-
-  async controlSiteProcess(
-    siteName: string,
-    action: "start" | "stop" | "restart",
-  ): Promise<{ ok: boolean; pid?: number; error?: string }> {
-    return this.request(`/api/experimental/devserver/sites/${encodeURIComponent(siteName)}/process`, {
-      method: "POST",
-      body: JSON.stringify({ action }),
-    });
-  }
-
-  async setDefaultPhpVersion(version: string): Promise<{ ok: boolean; minor: string; shimPath: string }> {
-    return this.request("/api/experimental/devserver/php/default", {
-      method: "POST",
-      body: JSON.stringify({ version }),
-    });
-  }
-
-  async installPhpVersion(version: string): Promise<{ ok: boolean; minor: string; fullVersion: string; error?: string }> {
-    return this.request("/api/experimental/devserver/php/install", {
-      method: "POST",
-      body: JSON.stringify({ version }),
-    });
-  }
-
-  async controlDatabaseEngine(
-    engine: string,
-    action: "start" | "stop" | "restart" | "backup" | "install",
-    opts?: { dbName?: string; sqlitePath?: string },
-  ): Promise<{ ok: boolean; error?: string; backupPath?: string }> {
-    return this.request(`/api/experimental/devserver/databases/${encodeURIComponent(engine)}/control`, {
-      method: "POST",
-      body: JSON.stringify({ action, ...(opts || {}) }),
-    });
-  }
-
-  async queryDatabaseExplorer(
-    engine: string,
-    payload: { query?: string; args?: string[]; filePath?: string; allowedRoot?: string; confirm?: boolean },
-  ): Promise<{ ok: boolean; reply?: string; output?: string; error?: string }> {
-    return this.request(`/api/experimental/devserver/databases/${encodeURIComponent(engine)}/query`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
-  async controlDbUi(id: string, action: "open" | "stop"): Promise<{ ok: boolean; url?: string; error?: string }> {
-    return this.request(`/api/experimental/devserver/dbui/${encodeURIComponent(id)}/control`, {
-      method: "POST",
-      body: JSON.stringify({ action }),
-    });
-  }
-
-  async installPlaywrightChromium(): Promise<{ ok: boolean; error?: string; output?: string }> {
-    return this.request("/api/experimental/devserver/playwright/install", { method: "POST" });
-  }
-
-  async closePlaywrightBrowser(): Promise<{ ok: boolean }> {
-    return this.request("/api/experimental/devserver/playwright/close", { method: "POST" });
-  }
-
-  async getOfflineComponents(): Promise<{
-    ok: boolean;
-    edition: string;
-    schemaVersion: number;
-    format: string;
-    totalInstalledBytes: number;
-    components: Array<{
-      id: string;
-      label: string;
-      category: string;
-      archive: string;
-      compressedBytes: number;
-      uncompressedBytes: number;
-      dependsOn: string[];
-      requiredBinaries: string[];
-      hidden: boolean;
-      installed: boolean;
-      managed: boolean;
-      bundledInApk: boolean;
-      installedFiles: number;
-      installedBytes: number;
-      installedAt: number;
-      blockedBy: string[];
-    }>;
-    error?: string;
-  }> {
-    return this.request("/api/experimental/devserver/components");
-  }
-
-  async extractOfflineComponent(id: string): Promise<{
-    ok: boolean;
-    id: string;
-    alreadyInstalled?: boolean;
-    extracted?: string[];
-    extractedBytes?: number;
-    totalInstalledBytes?: number;
-    error?: string;
-  }> {
-    return this.request("/api/experimental/devserver/components/extract", {
-      method: "POST",
-      body: JSON.stringify({ id }),
-    });
-  }
-
-  async removeOfflineComponent(id: string): Promise<{
-    ok: boolean;
-    id: string;
-    removed?: boolean;
-    removedFiles?: number;
-    freedBytes?: number;
-    skippedProtected?: number;
-    blockedBy?: string[];
-    totalInstalledBytes?: number;
-    error?: string;
-  }> {
-    return this.request("/api/experimental/devserver/components/remove", {
-      method: "POST",
-      body: JSON.stringify({ id }),
     });
   }
 }

@@ -3158,6 +3158,11 @@ export const App: React.FC = () => {
         }}
         onOpenTerminal={() => setTerminalOpen(true)}
         onOpenDevServer={() => setDevServerOpen(true)}
+        onOpenSwitchEdition={() => {
+          setArtifactOpen(false);
+          setActiveTab("settings");
+        }}
+        onDevServerRunningChange={setDevServerRunning}
         devServerRunning={devServerRunning}
         onOpenInspector={() => setInspectorOpen(true)}
         onOpenSecurity={() => setSecurityOpen(true)}
@@ -3595,13 +3600,9 @@ export const App: React.FC = () => {
                   nativeBridge.restartAgentServer();
                   pushToast("Restarting FREE-CODE engine...", "info");
                 }}
-                onRepairRuntime={() => {
-                  const res = nativeBridge.repairRuntime();
-                  pushToast(res.message, res.ok ? "success" : "danger");
-                }}
                 onRebootstrap={() => {
                   nativeBridge.rebootstrap();
-                  pushToast("Starting full clean runtime reset...", "info");
+                  pushToast("Re-running FREE-CODE runtime bootstrap...", "info");
                 }}
                 onRequestStorageAccess={() => {
                   nativeBridge.requestStorageAccess();

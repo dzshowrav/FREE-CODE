@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { CORE_SSE_EVENTS } from "../src/freecode-core-mcp"
@@ -11,26 +12,26 @@ import {
   detectApacheMpmModule,
   dropDevServerDatabase,
   ensureDdsCliWrapper,
+  findFreePort,
   generateHttpdConf,
   generateHttpdSslConf,
+  generateLighttpdConf,
   generateMariaDbCnf,
+  generateNginxConf,
   generatePhpFpmConf,
   generatePhpIni,
   generatePhpMyAdminConfig,
   generateVhostsConf,
   getDevServerStatus,
-  isPortInUse,
-  isTcpPortOpen,
   loadDevServerConfig,
   normalizeAndValidateRoot,
   readDevServerLogs,
-  readLogTail,
   updateDevServerHost,
   updateDevServerSettings,
   validateDatabaseName,
   validateHostSlug,
   validatePort,
-  waitForServiceReady,
+  withPortAllocLock,
 } from "../src/freecode-devserver"
 
 const origXdg = process.env.XDG_CONFIG_HOME
@@ -86,6 +87,7 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     const cfg = createDefaultDevServerConfig("/data/data/dev.freecode.app/files/home/workspace/htdocs")
     cfg.hosts.push({
       name: "shop",
+      engine: "apache",
       port: 8081,
       sslPort: 8444,
       root: laravelDir,
@@ -182,8 +184,6 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     expect(statusSnap.lastInstall).toBeDefined()
     expect(statusSnap.lastInstall.running).toBe(false)
     expect(Array.isArray(statusSnap.lastInstall.lines)).toBe(true)
-    expect(statusSnap.services.lite.ready).toBe(false)
-    expect(statusSnap.lastActionError).toBeNull()
 
     const afterDel = deleteDevServerHost("site-a", prefix)
     expect(afterDel.hosts.some((h) => h.name === "site-a")).toBe(false)
@@ -235,56 +235,80 @@ describe("Core Dev Server Engine (next21.md Phase 3)", () => {
     expect(content.startsWith(`#!${join(cliPrefix, "bin", "node")}\n`)).toBe(true)
     expect(content).not.toContain("/usr/bin/env")
     expect(content.replaceAll(cliPrefix, "/fc")).not.toContain("com.termux")
-    for (const cmd of ["status", "start", "start-ssl", "stop", "restart", "hosts", "root", "logs"]) {
+    for (const cmd of ["status", "start", "start-ssl", "stop", "restart", "reload", "use", "port", "hosts", "root", "logs"]) {
       expect(content).toContain(`"${cmd}"`)
     }
     const extSrc = readFileSync(join(import.meta.dir, "../src/freecode-extensions.ts"), "utf8")
     expect(extSrc).toContain("ensureDdsCliWrapper()")
   })
-  it("catches early-exit crashes with log tail and detects busy TCP ports (next24.md Phase 0.5)", async () => {
-    const { prefix } = setupTmp()
-    const logFile = join(prefix, "var", "log", "php-lite.log")
-    const pidFile = join(prefix, "var", "run", "php-lite.pid")
-    mkdirSync(join(prefix, "var", "log"), { recursive: true })
-    mkdirSync(join(prefix, "var", "run"), { recursive: true })
-    writeFileSync(logFile, "line-a\nFatal error: address already in use\n")
 
-    expect(readLogTail(logFile, 1)).toBe("Fatal error: address already in use")
+  it("generates isolated Nginx & Lighttpd configs and auto-picks free parallel ports (next24.md Phase 2)", async () => {
+    const { home } = setupTmp()
+    const syntheticPrefix = "/data/data/dev.freecode.app/files/usr"
+    const laravelDir = join(home, "api-app")
+    mkdirSync(join(laravelDir, "public"), { recursive: true })
+    writeFileSync(join(laravelDir, "artisan"), "#!/usr/bin/env php\n")
+    writeFileSync(join(laravelDir, "public", "index.php"), "<?php echo 'ok';\n")
 
-    const early = await waitForServiceReady({
-      name: "PHP Lite",
-      pidFile,
-      host: "127.0.0.1",
-      port: 19999,
-      logPath: logFile,
-      getExitInfo: () => ({ exited: true, code: 1, signal: null }),
-      timeoutMs: 3000,
+    const cfg = createDefaultDevServerConfig("/data/data/dev.freecode.app/files/home/workspace/htdocs")
+    cfg.hosts.push({
+      name: "api",
+      engine: "nginx",
+      port: 8091,
+      sslPort: 8491,
+      root: laravelDir,
+      ssl: false,
+      framework: "auto",
     })
-    expect(early.ok).toBe(false)
-    expect(early.error).toContain("exited immediately")
-    expect(early.error).toContain("address already in use")
+    cfg.hosts.push({
+      name: "mini",
+      engine: "lighttpd",
+      port: 8092,
+      sslPort: 8492,
+      root: laravelDir,
+      ssl: false,
+      framework: "auto",
+    })
 
-    // Verify real TCP busy-port detection & readiness probe
-    const { createServer } = await import("node:net")
-    const srv = createServer()
-    await new Promise<void>((res) => srv.listen(0, "127.0.0.1", res))
-    const addr = srv.address() as { port: number }
+    const nginx = generateNginxConf(syntheticPrefix, cfg)
+    const light = generateLighttpdConf(syntheticPrefix, cfg)
+    const httpd = generateHttpdConf(syntheticPrefix, cfg)
+
+    // Zero hardcoded com.termux & zero root `user` directive
+    expect(nginx.replaceAll(laravelDir, "/app")).not.toContain("com.termux")
+    expect(light.replaceAll(laravelDir, "/app")).not.toContain("com.termux")
+    expect(nginx).not.toMatch(/^\s*user\s+/m)
+    expect(nginx).toContain(`client_body_temp_path "${join(syntheticPrefix, "tmp", "nginx", "body")}"`)
+    expect(nginx).toContain("try_files $uri $uri/ /index.php?$query_string;")
+    expect(nginx).toContain(`fastcgi_pass unix:${join(syntheticPrefix, "var", "run", "php-fpm.sock")};`)
+    expect(nginx).toContain("listen 127.0.0.1:8091;")
+    expect(nginx).not.toContain("listen 127.0.0.1:8092;")
+
+    // Apache only listens to apache hosts; Lighttpd skips mod_openssl without cert
+    expect(httpd).not.toContain("Listen 127.0.0.1:8091")
+    expect(httpd).not.toContain("Listen 127.0.0.1:8092")
+    expect(light).not.toContain("mod_openssl")
+    expect(light).toContain(`url.rewrite-if-not-file = ( "^/(.*)$" => "/index.php/$1" )`)
+    expect(light).toContain(`"socket" => "${join(syntheticPrefix, "var", "run", "php-fpm.sock")}"`)
+
+    // Real TCP probe + serialized mutex auto-fallback test
+    const blocker = createNetServer()
+    await new Promise<void>((res) => blocker.listen(0, "127.0.0.1", res))
+    const addr = blocker.address()
+    const busyPort = typeof addr === "object" && addr ? addr.port : 18080
     try {
-      expect(await isPortInUse("127.0.0.1", addr.port)).toBe(true)
-      expect(await isTcpPortOpen("127.0.0.1", addr.port, 300)).toBe(true)
-      writeFileSync(pidFile, `${process.pid}\n`)
-      const ready = await waitForServiceReady({
-        name: "Test HTTP",
-        pidFile,
-        host: "127.0.0.1",
-        port: addr.port,
-        timeoutMs: 1000,
-      })
-      expect(ready.ok).toBe(true)
-      expect(ready.pid).toBe(process.pid)
+      const [p1, p2] = await Promise.all([
+        withPortAllocLock(() => findFreePort(busyPort, "127.0.0.1", { autoPort: true })),
+        withPortAllocLock(() => findFreePort(busyPort, "127.0.0.1", { autoPort: true })),
+      ])
+      expect(p1.autoFallback).toBe(true)
+      expect(p1.port).toBeGreaterThan(busyPort)
+      expect(p1.reason).toContain("busy")
+      expect(p2.port).toBeGreaterThan(busyPort)
+
+      await expect(findFreePort(busyPort, "127.0.0.1", { autoPort: false })).rejects.toThrow(/already in use/i)
     } finally {
-      await new Promise<void>((res) => srv.close(() => res()))
+      await new Promise<void>((res) => blocker.close(() => res()))
     }
-    expect(await isPortInUse("127.0.0.1", addr.port)).toBe(false)
   })
 })

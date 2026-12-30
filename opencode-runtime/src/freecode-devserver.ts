@@ -15,11 +15,9 @@ import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import {
   chmodSync,
-  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -28,21 +26,48 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs"
-import { createConnection, createServer } from "node:net"
+import { createServer as createNetServer } from "node:net"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join, resolve, sep } from "node:path"
 import { readRuntimeModeState } from "./freecode-runtime-mode"
 
 export type DevServerMode = "lamp" | "lite"
+export type DevServerWebEngine = "apache" | "nginx" | "lighttpd" | "lite"
 export type DevServerBindMode = "localhost" | "lan"
 export type DevServerPhpProfile = "laravel-dev" | "hardened"
 export type DevServerFramework = "auto" | "laravel" | "php"
-export type DevServerServiceTarget = "all" | "apache" | "php-fpm" | "mariadb" | "lite"
+export type DevServerServiceTarget = "all" | "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb"
 export type DevServerServiceAction = "start" | "start-ssl" | "stop" | "restart" | "reload"
-export type DevServerLogService = "apache" | "php-fpm" | "mariadb" | "host"
+export type DevServerLogService = "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb" | "host"
+
+export const DEFAULT_ENGINE_PORTS = {
+  apache: { http: 8080, ssl: 8443 },
+  nginx: { http: 8081, ssl: 8444 },
+  lighttpd: { http: 8082, ssl: 8445 },
+  lite: { http: 8083 },
+} as const
+
+export interface DevServerEnginePorts {
+  apache: { http: number; ssl: number }
+  nginx: { http: number; ssl: number }
+  lighttpd: { http: number; ssl: number }
+  lite: { http: number }
+}
+
+export interface ActivePortRecord {
+  preferredPort: number
+  activePort: number
+  preferredSslPort: number | null
+  activeSslPort: number | null
+  autoFallback: boolean
+  reason: string | null
+  updatedAt: number
+}
 
 export const DEVSERVER_STACK_PACKAGES = [
   "apache2",
+  "nginx",
+  "lighttpd",
   "php-fpm",
   "php-gd",
   "mariadb",
@@ -54,6 +79,7 @@ export const DEVSERVER_STACK_PACKAGES = [
 
 export interface DevServerHost {
   name: string
+  engine: DevServerWebEngine
   port: number
   sslPort: number
   root: string
@@ -64,6 +90,9 @@ export interface DevServerHost {
 export interface DevServerConfig {
   version: 1
   mode: DevServerMode
+  defaultEngine: DevServerWebEngine
+  autoPort: boolean
+  enginePorts: DevServerEnginePorts
   bindMode: DevServerBindMode
   phpProfile: DevServerPhpProfile
   defaultPort: number
@@ -77,17 +106,20 @@ export interface DevServerConfig {
 }
 
 export interface DevServerServiceStatus {
-  id: "apache" | "php-fpm" | "mariadb" | "lite"
+  id: "apache" | "nginx" | "lighttpd" | "php-fpm" | "mariadb" | "lite"
   installed: boolean
   running: boolean
-  ready: boolean
   pid: number | null
-  startedAt: number | null
   port: number | null
   sslPort: number | null
+  preferredPort?: number | null
+  activePort?: number | null
+  autoFallback?: boolean
+  reason?: string | null
+  url?: string | null
+  sslUrl?: string | null
   version: string
   socket?: string
-  lastError: string | null
 }
 
 export interface DevServerInstallState {
@@ -105,7 +137,7 @@ export interface DevServerStatusSnapshot {
   config: Omit<DevServerConfig, "blowfishSecret"> & { hasBlowfishSecret: boolean }
   prefix: string
   bindHost: string
-  services: Record<"apache" | "php-fpm" | "mariadb" | "lite", DevServerServiceStatus>
+  services: Record<"apache" | "nginx" | "lighttpd" | "php-fpm" | "mariadb" | "lite", DevServerServiceStatus>
   composerVersion: string
   ssl: {
     exists: boolean
@@ -126,21 +158,17 @@ export interface DevServerStatusSnapshot {
     missingPackages: string[]
   }
   lastInstall: DevServerInstallState
-  lastActionError: string | null
-  effectiveHosts: Array<DevServerHost & { resolvedFramework: "laravel" | "php"; docRoot: string; url: string; sslUrl: string }>
+  effectiveHosts: Array<
+    DevServerHost & {
+      resolvedFramework: "laravel" | "php"
+      docRoot: string
+      activePort: number
+      autoFallback: boolean
+      url: string
+      sslUrl: string
+    }
+  >
 }
-
-const serviceRuntimeMeta: Record<
-  "apache" | "php-fpm" | "mariadb" | "lite",
-  { startedAt: number | null; lastError: string | null }
-> = {
-  apache: { startedAt: null, lastError: null },
-  "php-fpm": { startedAt: null, lastError: null },
-  mariadb: { startedAt: null, lastError: null },
-  lite: { startedAt: null, lastError: null },
-}
-
-let lastActionErrorState: string | null = null
 
 let lastInstallState: DevServerInstallState = {
   running: false,
@@ -274,14 +302,30 @@ function atomicWriteFile(filePath: string, content: string, mode = 0o600): void 
   }
 }
 
+function cloneDefaultEnginePorts(): DevServerEnginePorts {
+  return {
+    apache: { ...DEFAULT_ENGINE_PORTS.apache },
+    nginx: { ...DEFAULT_ENGINE_PORTS.nginx },
+    lighttpd: { ...DEFAULT_ENGINE_PORTS.lighttpd },
+    lite: { ...DEFAULT_ENGINE_PORTS.lite },
+  }
+}
+
+export function isWebEngine(raw: unknown): raw is DevServerWebEngine {
+  return raw === "apache" || raw === "nginx" || raw === "lighttpd" || raw === "lite"
+}
+
 export function createDefaultDevServerConfig(defaultRoot = getDefaultDocRoot()): DevServerConfig {
   return {
     version: 1,
     mode: "lamp",
+    defaultEngine: "apache",
+    autoPort: true,
+    enginePorts: cloneDefaultEnginePorts(),
     bindMode: "localhost",
     phpProfile: "laravel-dev",
-    defaultPort: 8080,
-    defaultSslPort: 8443,
+    defaultPort: DEFAULT_ENGINE_PORTS.apache.http,
+    defaultSslPort: DEFAULT_ENGINE_PORTS.apache.ssl,
     defaultRoot: resolve(defaultRoot),
     blowfishSecret: randomBytes(32).toString("hex"),
     sslAutoRenew: true,
@@ -289,8 +333,9 @@ export function createDefaultDevServerConfig(defaultRoot = getDefaultDocRoot()):
     hosts: [
       {
         name: "default",
-        port: 8080,
-        sslPort: 8443,
+        engine: "apache",
+        port: DEFAULT_ENGINE_PORTS.apache.http,
+        sslPort: DEFAULT_ENGINE_PORTS.apache.ssl,
         root: resolve(defaultRoot),
         ssl: false,
         framework: "auto",
@@ -306,16 +351,48 @@ function sanitizeConfig(raw: unknown): DevServerConfig {
   const obj = raw as Record<string, unknown>
 
   const mode: DevServerMode = obj.mode === "lite" ? "lite" : "lamp"
+  const defaultEngine: DevServerWebEngine = isWebEngine(obj.defaultEngine)
+    ? obj.defaultEngine
+    : mode === "lite"
+      ? "lite"
+      : "apache"
+  const autoPort = obj.autoPort !== false
+  const enginePorts = cloneDefaultEnginePorts()
+  if (obj.enginePorts && typeof obj.enginePorts === "object") {
+    const ep = obj.enginePorts as Record<string, Record<string, unknown> | undefined>
+    try {
+      if (ep.apache?.http !== undefined) enginePorts.apache.http = validatePort(ep.apache.http)
+    } catch {}
+    try {
+      if (ep.apache?.ssl !== undefined) enginePorts.apache.ssl = validatePort(ep.apache.ssl)
+    } catch {}
+    try {
+      if (ep.nginx?.http !== undefined) enginePorts.nginx.http = validatePort(ep.nginx.http)
+    } catch {}
+    try {
+      if (ep.nginx?.ssl !== undefined) enginePorts.nginx.ssl = validatePort(ep.nginx.ssl)
+    } catch {}
+    try {
+      if (ep.lighttpd?.http !== undefined) enginePorts.lighttpd.http = validatePort(ep.lighttpd.http)
+    } catch {}
+    try {
+      if (ep.lighttpd?.ssl !== undefined) enginePorts.lighttpd.ssl = validatePort(ep.lighttpd.ssl)
+    } catch {}
+    try {
+      if (ep.lite?.http !== undefined) enginePorts.lite.http = validatePort(ep.lite.http)
+    } catch {}
+  }
+
   const bindMode: DevServerBindMode = obj.bindMode === "lan" ? "lan" : "localhost"
   const phpProfile: DevServerPhpProfile = obj.phpProfile === "hardened" ? "hardened" : "laravel-dev"
-  let defaultPort = 8080
-  let defaultSslPort = 8443
+  let defaultPort = enginePorts.apache.http
+  let defaultSslPort = enginePorts.apache.ssl
   let defaultRoot = base.defaultRoot
   try {
-    defaultPort = validatePort(obj.defaultPort, 8080)
+    defaultPort = validatePort(obj.defaultPort, enginePorts.apache.http)
   } catch {}
   try {
-    defaultSslPort = validatePort(obj.defaultSslPort, 8443)
+    defaultSslPort = validatePort(obj.defaultSslPort, enginePorts.apache.ssl)
   } catch {}
   if (typeof obj.defaultRoot === "string") {
     try {
@@ -338,6 +415,7 @@ function sanitizeConfig(raw: unknown): DevServerConfig {
       const h = entry as Record<string, unknown>
       try {
         const name = validateHostSlug(String(h.name || ""))
+        const engine: DevServerWebEngine = isWebEngine(h.engine) ? h.engine : defaultEngine === "lite" ? "apache" : defaultEngine
         const port = validatePort(h.port)
         const sslPort = validatePort(h.sslPort, Math.min(65535, port + 363))
         const root = normalizeAndValidateRoot(String(h.root || defaultRoot))
@@ -348,6 +426,7 @@ function sanitizeConfig(raw: unknown): DevServerConfig {
         seenPorts.add(port)
         hosts.push({
           name,
+          engine,
           port,
           sslPort,
           root,
@@ -364,6 +443,7 @@ function sanitizeConfig(raw: unknown): DevServerConfig {
     const port = seenPorts.has(defaultPort) ? 8080 : defaultPort
     hosts.unshift({
       name: "default",
+      engine: "apache",
       port,
       sslPort: defaultSslPort,
       root: defaultRoot,
@@ -375,6 +455,9 @@ function sanitizeConfig(raw: unknown): DevServerConfig {
   return {
     version: 1,
     mode,
+    defaultEngine,
+    autoPort,
+    enginePorts,
     bindMode,
     phpProfile,
     defaultPort,
@@ -419,6 +502,135 @@ export function publicConfigSnapshot(
   return { ...rest, hasBlowfishSecret: Boolean(blowfishSecret) }
 }
 
+// ================= ANDROID-SAFE MULTI-PORT PROBE & MUTEX (next24.md Phase 2) =================
+
+type RuntimePortsMap = Partial<Record<DevServerWebEngine, ActivePortRecord>>
+
+function getRuntimePortsPath(prefix: string): string {
+  return join(resolve(prefix), "var", "run", "freecode-ports.json")
+}
+
+export function readRuntimePorts(prefix: string): RuntimePortsMap {
+  const filePath = getRuntimePortsPath(prefix)
+  if (!existsSync(filePath)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(filePath, "utf8")) as unknown
+    if (!raw || typeof raw !== "object") return {}
+    return raw as RuntimePortsMap
+  } catch {
+    return {}
+  }
+}
+
+function writeRuntimePorts(prefix: string, map: RuntimePortsMap): void {
+  atomicWriteFile(getRuntimePortsPath(prefix), JSON.stringify(map, null, 2) + "\n", 0o600)
+}
+
+function getGatewayReservedPort(): number {
+  const raw = Number(process.env.FREECODE_GATEWAY_PORT || process.env.OPENCODE_PORT || 4096)
+  return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 4096
+}
+
+/**
+ * Android 10+ blocks /proc/net/tcp, lsof, and ss for non-root apps via SELinux.
+ * A real net.createServer() loopback/bind probe is 100% reliable without root.
+ */
+export function isPortFree(port: number, bindHost = "127.0.0.1"): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      resolvePromise(false)
+      return
+    }
+    const server = createNetServer()
+    let settled = false
+    const done = (free: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        server.close()
+      } catch {}
+      resolvePromise(free)
+    }
+    const timer = setTimeout(() => done(false), 500)
+    server.once("error", () => done(false))
+    server.listen({ port, host: bindHost, exclusive: true }, () => {
+      server.close(() => done(true))
+    })
+  })
+}
+
+let portAllocChain: Promise<unknown> = Promise.resolve()
+
+export function withPortAllocLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = portAllocChain.then(fn, fn)
+  portAllocChain = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  return run
+}
+
+export async function findFreePort(
+  preferredPort: number,
+  bindHost: string,
+  options: { autoPort?: boolean; reserved?: Set<number>; maxScan?: number } = {},
+): Promise<{ port: number; autoFallback: boolean; reason: string | null }> {
+  const autoPort = options.autoPort !== false
+  const reserved = options.reserved ?? new Set<number>()
+  const maxScan = Math.min(200, Math.max(1, options.maxScan ?? 50))
+  const start = Math.max(1024, Math.min(65535, Math.floor(preferredPort)))
+
+  const check = async (candidate: number) => {
+    if (candidate < 1024 || candidate > 65535 || reserved.has(candidate)) return false
+    return isPortFree(candidate, bindHost)
+  }
+
+  if (await check(start)) {
+    return { port: start, autoFallback: false, reason: null }
+  }
+  if (!autoPort) {
+    throw new Error(`Port ${start} is already in use (enable Auto Port or pick another port).`)
+  }
+  for (let offset = 1; offset <= maxScan; offset++) {
+    const candidate = start + offset
+    if (candidate > 65535) break
+    if (await check(candidate)) {
+      return {
+        port: candidate,
+        autoFallback: true,
+        reason: `${start} busy -> auto-selected ${candidate}`,
+      }
+    }
+  }
+  throw new Error(`No free port found near ${start} (scanned +${maxScan}).`)
+}
+
+function getEnginePreferredPorts(state: DevServerConfig, engine: DevServerWebEngine): { http: number; ssl: number | null } {
+  if (engine === "apache") return { http: state.enginePorts.apache.http, ssl: state.enginePorts.apache.ssl }
+  if (engine === "nginx") return { http: state.enginePorts.nginx.http, ssl: state.enginePorts.nginx.ssl }
+  if (engine === "lighttpd") return { http: state.enginePorts.lighttpd.http, ssl: state.enginePorts.lighttpd.ssl }
+  return { http: state.enginePorts.lite.http, ssl: null }
+}
+
+function getEffectiveEnginePort(
+  state: DevServerConfig,
+  engine: DevServerWebEngine,
+  runtimePorts: RuntimePortsMap,
+): { http: number; ssl: number | null; autoFallback: boolean; reason: string | null } {
+  const pref = getEnginePreferredPorts(state, engine)
+  const rec = runtimePorts[engine]
+  if (rec && Number.isInteger(rec.activePort)) {
+    return {
+      http: rec.activePort,
+      ssl: rec.activeSslPort ?? pref.ssl,
+      autoFallback: Boolean(rec.autoFallback),
+      reason: rec.reason ?? null,
+    }
+  }
+  return { http: pref.http, ssl: pref.ssl, autoFallback: false, reason: null }
+}
+
 // ================= DYNAMIC CONFIG GENERATORS (ZERO HARDCODED TERMUX PATHS) =================
 
 export function detectApacheMpmModule(prefix: string): { moduleName: string; fileName: string } {
@@ -436,11 +648,17 @@ export function detectApacheMpmModule(prefix: string): { moduleName: string; fil
   return { moduleName: "mpm_prefork_module", fileName: "mod_mpm_prefork.so" }
 }
 
-export function generateHttpdConf(prefix: string, state: DevServerConfig): string {
+export function generateHttpdConf(
+  prefix: string,
+  state: DevServerConfig,
+  runtimePorts: RuntimePortsMap = {},
+): string {
   const p = resolve(prefix)
   const bindHost = getBindAddress(state.bindMode)
-  const listenPorts = new Set<number>([state.defaultPort])
+  const apachePort = getEffectiveEnginePort(state, "apache", runtimePorts).http
+  const listenPorts = new Set<number>([apachePort])
   for (const h of state.hosts) {
+    if ((h.engine || "apache") !== "apache") continue
     if (h.port >= 1024 && h.port <= 65535) listenPorts.add(h.port)
   }
   const listenLines = Array.from(listenPorts)
@@ -458,7 +676,7 @@ export function generateHttpdConf(prefix: string, state: DevServerConfig): strin
   return [
     "# Managed by FREE-CODE Dev Server — do not hardcode Termux paths",
     `ServerRoot "${safePrefix}"`,
-    `ServerName localhost:${state.defaultPort}`,
+    `ServerName localhost:${apachePort}`,
     `PidFile "${safePrefix}/var/run/apache2.pid"`,
     "",
     listenLines,
@@ -480,6 +698,13 @@ export function generateHttpdConf(prefix: string, state: DevServerConfig): strin
     "LoadModule proxy_fcgi_module libexec/apache2/mod_proxy_fcgi.so",
     "LoadModule socache_shmcb_module libexec/apache2/mod_socache_shmcb.so",
     "LoadModule ssl_module libexec/apache2/mod_ssl.so",
+    "",
+    "<IfModule mpm_prefork_module>",
+    "    StartServers 1",
+    "    MinSpareServers 1",
+    "    MaxSpareServers 2",
+    "    MaxRequestWorkers 8",
+    "</IfModule>",
     "",
     `DocumentRoot "${safeDocRoot}"`,
     `<Directory "${safeDocRoot}">`,
@@ -504,13 +729,19 @@ export function generateHttpdConf(prefix: string, state: DevServerConfig): strin
   ].join("\n")
 }
 
-export function generateHttpdSslConf(prefix: string, state: DevServerConfig): string {
+export function generateHttpdSslConf(
+  prefix: string,
+  state: DevServerConfig,
+  runtimePorts: RuntimePortsMap = {},
+): string {
   const p = resolve(prefix)
   const bindHost = getBindAddress(state.bindMode)
+  const apacheSslPort = getEffectiveEnginePort(state, "apache", runtimePorts).ssl ?? state.enginePorts.apache.ssl
+  const apacheHosts = state.hosts.filter((h) => (h.engine || "apache") === "apache")
   const sslPorts = new Set<number>()
-  if (state.hosts.some((h) => h.ssl)) {
-    sslPorts.add(state.defaultSslPort)
-    for (const h of state.hosts) {
+  if (apacheHosts.some((h) => h.ssl)) {
+    sslPorts.add(apacheSslPort)
+    for (const h of apacheHosts) {
       if (h.ssl && h.sslPort >= 1024 && h.sslPort <= 65535) sslPorts.add(h.sslPort)
     }
   }
@@ -551,18 +782,25 @@ export function generateHttpdSslConf(prefix: string, state: DevServerConfig): st
   ].join("\n")
 }
 
-export function generateVhostsConf(prefix: string, state: DevServerConfig): string {
+export function generateVhostsConf(
+  prefix: string,
+  state: DevServerConfig,
+  runtimePorts: RuntimePortsMap = {},
+): string {
   const p = resolve(prefix)
   const safePrefix = escapeApacheQuoted(p)
   const fpmSock = escapeApacheQuoted(join(p, "var", "run", "php-fpm.sock"))
   const adminerDir = join(p, "share", "freecode-devserver", "dbui", "adminer")
   const pmaDir = join(p, "share", "freecode-devserver", "dbui", "phpmyadmin")
-  const blocks: string[] = ["# Managed by FREE-CODE Dev Server — Virtual Hosts"]
+  const blocks: string[] = ["# Managed by FREE-CODE Dev Server — Apache Virtual Hosts"]
   const usedPorts = new Set<number>()
+  const certExists = existsSync(join(p, "etc", "apache2", "server.crt")) && existsSync(join(p, "etc", "apache2", "server.key"))
+  const apacheEff = getEffectiveEnginePort(state, "apache", runtimePorts)
 
   for (const rawHost of state.hosts) {
+    if ((rawHost.engine || "apache") !== "apache") continue
     const name = validateHostSlug(rawHost.name)
-    const port = validatePort(rawHost.port)
+    const port = name === "default" ? apacheEff.http : validatePort(rawHost.port)
     if (usedPorts.has(port)) continue
     usedPorts.add(port)
     const root = normalizeAndValidateRoot(rawHost.root)
@@ -604,7 +842,7 @@ export function generateVhostsConf(prefix: string, state: DevServerConfig): stri
       ].join("\n"),
     )
 
-    if (rawHost.ssl) {
+    if (rawHost.ssl && certExists) {
       const sslPort = validatePort(rawHost.sslPort, state.defaultSslPort)
       blocks.push(
         [
@@ -724,25 +962,305 @@ export function generatePhpMyAdminConfig(prefix: string, state: DevServerConfig)
   ].join("\n")
 }
 
-export function writeAllDevServerConfigs(prefix: string, state: DevServerConfig): void {
+export function generateNginxConf(
+  prefix: string,
+  state: DevServerConfig,
+  runtimePorts: RuntimePortsMap = {},
+): string {
+  const p = resolve(prefix)
+  const bindHost = getBindAddress(state.bindMode)
+  const fpmSock = join(p, "var", "run", "php-fpm.sock")
+  const tmpNginx = join(p, "tmp", "nginx")
+  const mimePath = join(p, "etc", "nginx", "mime.types")
+  const adminerDir = join(p, "share", "freecode-devserver", "dbui", "adminer")
+  const pmaDir = join(p, "share", "freecode-devserver", "dbui", "phpmyadmin")
+  const certPath = join(p, "etc", "apache2", "server.crt")
+  const keyPath = join(p, "etc", "apache2", "server.key")
+  const certExists = existsSync(certPath) && existsSync(keyPath)
+  const nginxEff = getEffectiveEnginePort(state, "nginx", runtimePorts)
+
+  const defaultHost = state.hosts.find((h) => h.name === "default") ?? state.hosts[0]
+  const nginxHosts = state.hosts.filter((h) => h.engine === "nginx")
+  const serverEntries: Array<{
+    name: string
+    port: number
+    sslPort: number | null
+    root: string
+    framework: DevServerFramework
+    ssl: boolean
+  }> = []
+  const usedPorts = new Set<number>()
+
+  if (!nginxHosts.some((h) => h.port === nginxEff.http)) {
+    serverEntries.push({
+      name: "nginx-default",
+      port: nginxEff.http,
+      sslPort: nginxEff.ssl,
+      root: defaultHost.root,
+      framework: defaultHost.framework,
+      ssl: Boolean(defaultHost.ssl && certExists),
+    })
+    usedPorts.add(nginxEff.http)
+  }
+  for (const h of nginxHosts) {
+    if (usedPorts.has(h.port)) continue
+    usedPorts.add(h.port)
+    serverEntries.push({
+      name: validateHostSlug(h.name),
+      port: h.port,
+      sslPort: h.sslPort,
+      root: h.root,
+      framework: h.framework,
+      ssl: Boolean(h.ssl && certExists),
+    })
+  }
+
+  const serverBlocks = serverEntries.map((entry) => {
+    const { resolvedFramework, docRoot } = resolveEffectiveDocRoot({
+      root: entry.root,
+      framework: entry.framework,
+    })
+    const tryFiles =
+      resolvedFramework === "laravel"
+        ? "try_files $uri $uri/ /index.php?$query_string;"
+        : "try_files $uri $uri/ /index.php?$args;"
+    const listenSsl =
+      entry.ssl && entry.sslPort
+        ? [
+            `        listen ${bindHost}:${entry.sslPort} ssl;`,
+            `        ssl_certificate "${certPath}";`,
+            `        ssl_certificate_key "${keyPath}";`,
+            "        ssl_protocols TLSv1.2 TLSv1.3;",
+          ]
+        : []
+    return [
+      "    server {",
+      `        listen ${bindHost}:${entry.port};`,
+      ...listenSsl,
+      `        server_name ${entry.name}.localhost localhost;`,
+      `        root "${docRoot}";`,
+      "        index index.php index.html index.htm;",
+      "",
+      "        location / {",
+      `            ${tryFiles}`,
+      "        }",
+      "",
+      "        location /adminer {",
+      `            alias "${adminerDir}";`,
+      "            index index.php;",
+      "            location ~ \\.php$ {",
+      `                fastcgi_pass unix:${fpmSock};`,
+      "                fastcgi_param SCRIPT_FILENAME $request_filename;",
+      "                fastcgi_param QUERY_STRING $query_string;",
+      "                fastcgi_param REQUEST_METHOD $request_method;",
+      "                fastcgi_param CONTENT_TYPE $content_type;",
+      "                fastcgi_param CONTENT_LENGTH $content_length;",
+      "                fastcgi_param REQUEST_URI $request_uri;",
+      "                fastcgi_param DOCUMENT_URI $document_uri;",
+      "                fastcgi_param SERVER_PROTOCOL $server_protocol;",
+      "            }",
+      "        }",
+      "",
+      "        location /phpmyadmin {",
+      `            alias "${pmaDir}";`,
+      "            index index.php;",
+      "            location ~ \\.php$ {",
+      `                fastcgi_pass unix:${fpmSock};`,
+      "                fastcgi_param SCRIPT_FILENAME $request_filename;",
+      "                fastcgi_param QUERY_STRING $query_string;",
+      "                fastcgi_param REQUEST_METHOD $request_method;",
+      "                fastcgi_param CONTENT_TYPE $content_type;",
+      "                fastcgi_param CONTENT_LENGTH $content_length;",
+      "                fastcgi_param REQUEST_URI $request_uri;",
+      "                fastcgi_param DOCUMENT_URI $document_uri;",
+      "                fastcgi_param SERVER_PROTOCOL $server_protocol;",
+      "            }",
+      "        }",
+      "",
+      "        location ~ \\.php$ {",
+      `            fastcgi_pass unix:${fpmSock};`,
+      "            fastcgi_index index.php;",
+      "            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;",
+      "            fastcgi_param QUERY_STRING $query_string;",
+      "            fastcgi_param REQUEST_METHOD $request_method;",
+      "            fastcgi_param CONTENT_TYPE $content_type;",
+      "            fastcgi_param CONTENT_LENGTH $content_length;",
+      "            fastcgi_param SCRIPT_NAME $fastcgi_script_name;",
+      "            fastcgi_param REQUEST_URI $request_uri;",
+      "            fastcgi_param DOCUMENT_URI $document_uri;",
+      "            fastcgi_param DOCUMENT_ROOT $document_root;",
+      "            fastcgi_param SERVER_PROTOCOL $server_protocol;",
+      "            fastcgi_param HTTPS $https if_not_empty;",
+      "            fastcgi_param SERVER_NAME $server_name;",
+      "            fastcgi_param SERVER_PORT $server_port;",
+      "        }",
+      "",
+      "        location ~ /\\.(?!well-known).* {",
+      "            deny all;",
+      "        }",
+      "    }",
+    ].join("\n")
+  })
+
+  const mimeLine = existsSync(mimePath)
+    ? `    include "${mimePath}";`
+    : "    types { text/html html htm; text/css css; application/javascript js; application/json json; image/svg+xml svg; image/png png; image/jpeg jpg jpeg; }"
+
+  return [
+    "# Managed by FREE-CODE Dev Server — Nginx (Android non-root safe, zero hardcoded Termux paths)",
+    "worker_processes 1;",
+    `pid "${join(p, "var", "run", "nginx.pid")}";`,
+    `error_log "${join(p, "var", "log", "nginx", "error.log")}" warn;`,
+    "",
+    "events {",
+    "    worker_connections 256;",
+    "}",
+    "",
+    "http {",
+    mimeLine,
+    "    default_type application/octet-stream;",
+    `    access_log "${join(p, "var", "log", "nginx", "access.log")}";`,
+    `    client_body_temp_path "${join(tmpNginx, "body")}";`,
+    `    proxy_temp_path "${join(tmpNginx, "proxy")}";`,
+    `    fastcgi_temp_path "${join(tmpNginx, "fastcgi")}";`,
+    `    uwsgi_temp_path "${join(tmpNginx, "uwsgi")}";`,
+    `    scgi_temp_path "${join(tmpNginx, "scgi")}";`,
+    "    sendfile on;",
+    "    keepalive_timeout 30;",
+    "    client_max_body_size 64M;",
+    "",
+    serverBlocks.join("\n\n"),
+    "}",
+    "",
+  ].join("\n")
+}
+
+export function generateLighttpdConf(
+  prefix: string,
+  state: DevServerConfig,
+  runtimePorts: RuntimePortsMap = {},
+): string {
+  const p = resolve(prefix)
+  const bindHost = getBindAddress(state.bindMode)
+  const fpmSock = join(p, "var", "run", "php-fpm.sock")
+  const adminerDir = join(p, "share", "freecode-devserver", "dbui", "adminer")
+  const pmaDir = join(p, "share", "freecode-devserver", "dbui", "phpmyadmin")
+  const certPath = join(p, "etc", "apache2", "server.crt")
+  const keyPath = join(p, "etc", "apache2", "server.key")
+  const certExists = existsSync(certPath) && existsSync(keyPath)
+  const lightEff = getEffectiveEnginePort(state, "lighttpd", runtimePorts)
+
+  const defaultHost = state.hosts.find((h) => h.name === "default") ?? state.hosts[0]
+  const { resolvedFramework: defFw, docRoot: defDocRoot } = resolveEffectiveDocRoot(defaultHost)
+  const lightHosts = state.hosts.filter((h) => h.engine === "lighttpd")
+  const enableSsl = certExists && (defaultHost.ssl || lightHosts.some((h) => h.ssl))
+
+  const modules = ["\"mod_access\"", "\"mod_alias\"", "\"mod_fastcgi\"", "\"mod_rewrite\""]
+  if (enableSsl) modules.push("\"mod_openssl\"")
+
+  const hostBlocks: string[] = []
+  for (const h of lightHosts) {
+    const { resolvedFramework, docRoot } = resolveEffectiveDocRoot(h)
+    const rewriteRule =
+      resolvedFramework === "laravel"
+        ? `    url.rewrite-if-not-file = ( "^/(.*)$" => "/index.php/$1" )`
+        : `    url.rewrite-if-not-file = ( "^/([^?]+)(\\?.*)?$" => "/index.php$2" )`
+    hostBlocks.push(
+      [
+        `$SERVER["socket"] == "${bindHost}:${h.port}" {`,
+        `    server.document-root = "${escapeApacheQuoted(docRoot)}"`,
+        rewriteRule,
+        "}",
+      ].join("\n"),
+    )
+    if (h.ssl && certExists) {
+      hostBlocks.push(
+        [
+          `$SERVER["socket"] == "${bindHost}:${h.sslPort}" {`,
+          "    ssl.engine = \"enable\"",
+          `    ssl.pemfile = "${escapeApacheQuoted(certPath)}"`,
+          `    ssl.privkey = "${escapeApacheQuoted(keyPath)}"`,
+          `    server.document-root = "${escapeApacheQuoted(docRoot)}"`,
+          rewriteRule,
+          "}",
+        ].join("\n"),
+      )
+    }
+  }
+
+  return [
+    "# Managed by FREE-CODE Dev Server — Lighttpd (ultra low-RAM, Android safe)",
+    `server.modules = ( ${modules.join(", ")} )`,
+    `server.bind = "${bindHost}"`,
+    `server.port = ${lightEff.http}`,
+    `server.document-root = "${escapeApacheQuoted(defDocRoot)}"`,
+    `server.pid-file = "${escapeApacheQuoted(join(p, "var", "run", "lighttpd.pid"))}"`,
+    `server.errorlog = "${escapeApacheQuoted(join(p, "var", "log", "lighttpd", "error.log"))}"`,
+    `server.upload-dirs = ( "${escapeApacheQuoted(join(p, "tmp", "lighttpd"))}" )`,
+    "index-file.names = ( \"index.php\", \"index.html\", \"index.htm\" )",
+    "static-file.exclude-extensions = ( \".php\", \".pl\", \".fcgi\" )",
+    "mimetype.assign = ( \".html\" => \"text/html\", \".htm\" => \"text/html\", \".css\" => \"text/css\", \".js\" => \"application/javascript\", \".json\" => \"application/json\", \".svg\" => \"image/svg+xml\", \".png\" => \"image/png\", \".jpg\" => \"image/jpeg\" )",
+    `alias.url = ( "/adminer" => "${escapeApacheQuoted(adminerDir)}", "/phpmyadmin" => "${escapeApacheQuoted(pmaDir)}" )`,
+    "fastcgi.server = ( \".php\" => ( ( \"socket\" => \"" + escapeApacheQuoted(fpmSock) + "\", \"broken-scriptfilename\" => \"enable\" ) ) )",
+    defFw === "laravel"
+      ? `url.rewrite-if-not-file = ( "^/(.*)$" => "/index.php/$1" )`
+      : "# Default plain PHP routing",
+    "",
+    ...hostBlocks,
+    "",
+  ].join("\n")
+}
+
+export function writeAllDevServerConfigs(
+  prefix: string,
+  state: DevServerConfig,
+  runtimePorts: RuntimePortsMap = readRuntimePorts(prefix),
+): void {
   const p = resolve(prefix)
   const apacheEtc = join(p, "etc", "apache2")
   const confD = join(apacheEtc, "conf.d")
+  const nginxEtc = join(p, "etc", "nginx")
+  const lightEtc = join(p, "etc", "lighttpd")
   const phpConfDir = join(p, "etc", "php")
   const fpmPoolDir = join(p, "etc", "php-fpm.d")
   const mariaEtc = join(p, "etc", "my.cnf.d")
   const pmaDir = join(p, "share", "freecode-devserver", "dbui", "phpmyadmin")
   const runDir = join(p, "var", "run")
-  const logDir = join(p, "var", "log", "apache2")
+  const apacheLogDir = join(p, "var", "log", "apache2")
+  const nginxLogDir = join(p, "var", "log", "nginx")
+  const lightLogDir = join(p, "var", "log", "lighttpd")
   const tmpDir = join(p, "tmp")
+  const nginxTmp = join(tmpDir, "nginx")
+  const lightTmp = join(tmpDir, "lighttpd")
 
-  for (const dir of [apacheEtc, confD, phpConfDir, fpmPoolDir, mariaEtc, runDir, logDir, tmpDir]) {
+  for (const dir of [
+    apacheEtc,
+    confD,
+    nginxEtc,
+    lightEtc,
+    phpConfDir,
+    fpmPoolDir,
+    mariaEtc,
+    runDir,
+    apacheLogDir,
+    nginxLogDir,
+    lightLogDir,
+    tmpDir,
+    lightTmp,
+    join(nginxTmp, "body"),
+    join(nginxTmp, "proxy"),
+    join(nginxTmp, "fastcgi"),
+    join(nginxTmp, "uwsgi"),
+    join(nginxTmp, "scgi"),
+  ]) {
     mkdirSync(dir, { recursive: true })
   }
 
-  atomicWriteFile(join(apacheEtc, "httpd.conf"), generateHttpdConf(p, state), 0o644)
-  atomicWriteFile(join(confD, "freecode-ssl.conf"), generateHttpdSslConf(p, state), 0o644)
-  atomicWriteFile(join(confD, "dds-vhosts.conf"), generateVhostsConf(p, state), 0o644)
+  atomicWriteFile(join(apacheEtc, "httpd.conf"), generateHttpdConf(p, state, runtimePorts), 0o644)
+  atomicWriteFile(join(confD, "freecode-ssl.conf"), generateHttpdSslConf(p, state, runtimePorts), 0o644)
+  atomicWriteFile(join(confD, "dds-vhosts.conf"), generateVhostsConf(p, state, runtimePorts), 0o644)
+  atomicWriteFile(join(nginxEtc, "freecode-nginx.conf"), generateNginxConf(p, state, runtimePorts), 0o644)
+  atomicWriteFile(join(lightEtc, "freecode-lighttpd.conf"), generateLighttpdConf(p, state, runtimePorts), 0o644)
   atomicWriteFile(join(phpConfDir, "php.ini"), generatePhpIni(p, state), 0o644)
   atomicWriteFile(join(fpmPoolDir, "freecode.conf"), generatePhpFpmConf(p), 0o644)
   atomicWriteFile(join(mariaEtc, "freecode.cnf"), generateMariaDbCnf(p), 0o644)
@@ -767,15 +1285,22 @@ function runExec(bin: string, args: string[], timeoutMs = 10_000): Promise<{ ok:
   })
 }
 
-function getPidFilePath(prefix: string, service: "apache" | "php-fpm" | "mariadb" | "lite"): string {
+function getPidFilePath(
+  prefix: string,
+  service: "apache" | "nginx" | "lighttpd" | "php-fpm" | "mariadb" | "lite",
+): string {
   const name =
     service === "apache"
       ? "apache2.pid"
-      : service === "php-fpm"
-        ? "php-fpm.pid"
-        : service === "mariadb"
-          ? "mariadb.pid"
-          : "php-lite.pid"
+      : service === "nginx"
+        ? "nginx.pid"
+        : service === "lighttpd"
+          ? "lighttpd.pid"
+          : service === "php-fpm"
+            ? "php-fpm.pid"
+            : service === "mariadb"
+              ? "mariadb.pid"
+              : "php-lite.pid"
   return join(prefix, "var", "run", name)
 }
 
@@ -909,234 +1434,189 @@ function readBundledPackMeta(prefix: string): { edition: string; bundled: string
   return { edition: "lite", bundled: [], dbUi: [] }
 }
 
-// ================= REAL READINESS PROBES & LOG CAPTURE (next24.md Phase 0.5) =================
-
-export function readLogTail(logPath: string, maxLines = 12): string {
-  try {
-    if (!existsSync(logPath)) return ""
-    const lines = readFileSync(logPath, "utf8")
-      .split(/\r?\n/)
-      .map((l) => l.trimEnd())
-      .filter((l) => l.trim().length > 0)
-    return lines.slice(-maxLines).join("\n")
-  } catch {
-    return ""
-  }
-}
-
-export function isTcpPortOpen(host: string, port: number, timeoutMs = 300): Promise<boolean> {
-  const probeHost = host === "0.0.0.0" ? "127.0.0.1" : host
-  return new Promise((resolvePromise) => {
-    const sock = createConnection({ host: probeHost, port })
-    let settled = false
-    const done = (ok: boolean) => {
-      if (settled) return
-      settled = true
-      sock.destroy()
-      resolvePromise(ok)
-    }
-    sock.setTimeout(timeoutMs)
-    sock.once("connect", () => done(true))
-    sock.once("timeout", () => done(false))
-    sock.once("error", () => done(false))
-  })
-}
-
-export function isPortInUse(host: string, port: number): Promise<boolean> {
-  const probeHost = host === "0.0.0.0" ? "0.0.0.0" : host
-  return new Promise((resolvePromise) => {
-    const server = createServer()
-    server.once("error", (err: NodeJS.ErrnoException) => {
-      resolvePromise(err.code === "EADDRINUSE")
-    })
-    server.once("listening", () => {
-      server.close(() => resolvePromise(false))
-    })
-    server.listen(port, probeHost)
-  })
-}
-
-function openServiceLogFd(logPath: string): number | null {
-  try {
-    mkdirSync(join(logPath, ".."), { recursive: true })
-    return openSync(logPath, "a")
-  } catch {
-    return null
-  }
-}
-
-export async function waitForServiceReady(opts: {
-  name: string
-  pidFile: string
-  host?: string
-  port?: number
-  socketPath?: string
-  logPath?: string
-  getExitInfo?: () => { exited: boolean; code: number | null; signal: string | null }
-  timeoutMs?: number
-  pollMs?: number
-}): Promise<{ ok: boolean; pid: number | null; error?: string }> {
-  const timeoutMs = opts.timeoutMs ?? 5000
-  const pollMs = opts.pollMs ?? 150
-  const deadline = Date.now() + timeoutMs
-  const probeHost = opts.host || "127.0.0.1"
-
-  const withTail = (msg: string) => {
-    const tail = opts.logPath ? readLogTail(opts.logPath, 12) : ""
-    return tail ? `${msg}\n${tail}` : msg
-  }
-
-  while (Date.now() < deadline) {
-    const exitInfo = opts.getExitInfo?.()
-    if (exitInfo?.exited) {
-      const reason = exitInfo.signal
-        ? `signal ${exitInfo.signal}`
-        : `exit code ${String(exitInfo.code ?? "unknown")}`
-      return { ok: false, pid: null, error: withTail(`${opts.name} exited immediately (${reason}).`) }
-    }
-
-    const pid = readLivePid(opts.pidFile)
-    const portReady = opts.port ? await isTcpPortOpen(probeHost, opts.port, 250) : true
-    const sockReady = opts.socketPath ? existsSync(opts.socketPath) : true
-
-    if (pid !== null && portReady && sockReady) {
-      return { ok: true, pid }
-    }
-    if (pid === null && opts.port && portReady && !opts.getExitInfo) {
-      return { ok: true, pid: null }
-    }
-    await new Promise((r) => setTimeout(r, pollMs))
-  }
-
-  const finalPid = readLivePid(opts.pidFile)
-  if (finalPid === null) {
-    return {
-      ok: false,
-      pid: null,
-      error: withTail(`${opts.name} failed to start (no live PID after ${Math.round(timeoutMs / 1000)}s).`),
-    }
-  }
-  const targetDesc = opts.port ? `port ${probeHost}:${opts.port}` : opts.socketPath ? `socket ${opts.socketPath}` : "readiness"
-  return {
-    ok: false,
-    pid: finalPid,
-    error: withTail(`${opts.name} started (PID ${finalPid}) but ${targetDesc} did not become ready within ${Math.round(timeoutMs / 1000)}s.`),
-  }
-}
-
 export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise<DevServerStatusSnapshot> {
   const config = loadDevServerConfig()
-  const httpdBin = findBin(prefix, ["bin/httpd", "bin/apachectl"])
-  const fpmBin = findBin(prefix, ["bin/php-fpm", "sbin/php-fpm"])
-  const phpBin = findBin(prefix, ["bin/php"])
-  const mariaBin = findBin(prefix, ["bin/mariadbd", "bin/mysqld"])
-  const composerBin = findBin(prefix, ["bin/composer"])
+  const p = resolve(prefix)
+  const httpdBin = findBin(p, ["bin/httpd", "bin/apachectl"])
+  const nginxBin = findBin(p, ["bin/nginx", "sbin/nginx"])
+  const lightBin = findBin(p, ["bin/lighttpd", "sbin/lighttpd"])
+  const fpmBin = findBin(p, ["bin/php-fpm", "sbin/php-fpm"])
+  const phpBin = findBin(p, ["bin/php"])
+  const mariaBin = findBin(p, ["bin/mariadbd", "bin/mysqld"])
+  const composerBin = findBin(p, ["bin/composer"])
 
-  const [apacheVer, phpVer, mariaVer, composerVer, ssl] = await Promise.all([
+  const [apacheVer, nginxVer, lightVer, phpVer, mariaVer, composerVer, ssl] = await Promise.all([
     detectVersion(httpdBin, ["-v"]),
+    detectVersion(nginxBin, ["-v"]),
+    detectVersion(lightBin, ["-v"]),
     detectVersion(phpBin, ["-v"]),
     detectVersion(mariaBin, ["--version"]),
     detectVersion(composerBin, ["--version"]),
-    checkSslStatus(prefix),
+    checkSslStatus(p),
   ])
 
-  const apachePid = readLivePid(getPidFilePath(prefix, "apache"))
-  const fpmPid = readLivePid(getPidFilePath(prefix, "php-fpm"))
-  const mariaPid = readLivePid(getPidFilePath(prefix, "mariadb"))
-  const litePid = readLivePid(getPidFilePath(prefix, "lite"))
+  const apachePid = readLivePid(getPidFilePath(p, "apache"))
+  const nginxPid = readLivePid(getPidFilePath(p, "nginx"))
+  const lightPid = readLivePid(getPidFilePath(p, "lighttpd"))
+  const fpmPid = readLivePid(getPidFilePath(p, "php-fpm"))
+  const mariaPid = readLivePid(getPidFilePath(p, "mariadb"))
+  const litePid = readLivePid(getPidFilePath(p, "lite"))
 
-  const adminerInstalled = existsSync(join(prefix, "share", "freecode-devserver", "dbui", "adminer", "index.php"))
-  const phpmyadminInstalled = existsSync(join(prefix, "share", "freecode-devserver", "dbui", "phpmyadmin", "index.php"))
+  // Reconcile runtime port map against live PIDs (clear stale stopped entries)
+  const rawPorts = readRuntimePorts(p)
+  const liveMap: Record<DevServerWebEngine, number | null> = {
+    apache: apachePid,
+    nginx: nginxPid,
+    lighttpd: lightPid,
+    lite: litePid,
+  }
+  const runtimePorts: RuntimePortsMap = {}
+  let dirtyPorts = false
+  for (const eng of ["apache", "nginx", "lighttpd", "lite"] as DevServerWebEngine[]) {
+    if (liveMap[eng] && rawPorts[eng]) {
+      runtimePorts[eng] = rawPorts[eng]
+    } else if (rawPorts[eng]) {
+      dirtyPorts = true
+    }
+  }
+  if (dirtyPorts) {
+    try {
+      writeRuntimePorts(p, runtimePorts)
+    } catch {}
+  }
+
+  const adminerInstalled = existsSync(join(p, "share", "freecode-devserver", "dbui", "adminer", "index.php"))
+  const phpmyadminInstalled = existsSync(join(p, "share", "freecode-devserver", "dbui", "phpmyadmin", "index.php"))
   const bindHost = getBindAddress(config.bindMode)
   const displayHost = config.bindMode === "lan" ? "localhost" : "127.0.0.1"
 
-  const pack = readBundledPackMeta(prefix)
+  const pack = readBundledPackMeta(p)
   const missingPackages: string[] = []
   if (!httpdBin) missingPackages.push("apache2")
+  if (!nginxBin) missingPackages.push("nginx")
+  if (!lightBin) missingPackages.push("lighttpd")
   if (!fpmBin) missingPackages.push("php-fpm")
   if (!mariaBin) missingPackages.push("mariadb")
   if (!composerBin) missingPackages.push("composer")
-  if (!findBin(prefix, ["bin/openssl"])) missingPackages.push("openssl-tool")
+  if (!findBin(p, ["bin/openssl"])) missingPackages.push("openssl-tool")
   if (!adminerInstalled) missingPackages.push("adminer")
   if (!phpmyadminInstalled) missingPackages.push("phpmyadmin")
 
+  const apacheEff = getEffectiveEnginePort(config, "apache", runtimePorts)
+  const nginxEff = getEffectiveEnginePort(config, "nginx", runtimePorts)
+  const lightEff = getEffectiveEnginePort(config, "lighttpd", runtimePorts)
+  const liteEff = getEffectiveEnginePort(config, "lite", runtimePorts)
+
+  // DB UI URL uses whichever FPM-capable web server is currently live (or default engine)
+  const dbUiPort = apachePid
+    ? apacheEff.http
+    : nginxPid
+      ? nginxEff.http
+      : lightPid
+        ? lightEff.http
+        : getEffectiveEnginePort(config, config.defaultEngine === "lite" ? "apache" : config.defaultEngine, runtimePorts).http
+
   const effectiveHosts = config.hosts.map((h) => {
     const { resolvedFramework, docRoot } = resolveEffectiveDocRoot(h)
+    const eng = isWebEngine(h.engine) ? h.engine : "apache"
+    const eff = h.name === "default" && eng === "apache" ? apacheEff : null
+    const activePort = eff ? eff.http : h.port
     return {
       ...h,
+      engine: eng,
       resolvedFramework,
       docRoot,
-      url: `http://${displayHost}:${h.port}/`,
+      activePort,
+      autoFallback: eff ? eff.autoFallback : false,
+      url: `http://${displayHost}:${activePort}/`,
       sslUrl: `https://${displayHost}:${h.sslPort}/`,
     }
   })
 
-  const fpmSock = join(prefix, "var", "run", "php-fpm.sock")
-  const mariaSock = join(prefix, "var", "run", "mysqld.sock")
-  const [apachePortReady, litePortReady] = await Promise.all([
-    apachePid !== null ? isTcpPortOpen(bindHost, config.defaultPort, 200) : Promise.resolve(false),
-    litePid !== null ? isTcpPortOpen(bindHost, config.defaultPort, 200) : Promise.resolve(false),
-  ])
-
-  if (apachePid === null) serviceRuntimeMeta.apache.startedAt = null
-  if (fpmPid === null) serviceRuntimeMeta["php-fpm"].startedAt = null
-  if (mariaPid === null) serviceRuntimeMeta.mariadb.startedAt = null
-  if (litePid === null) serviceRuntimeMeta.lite.startedAt = null
-
   return {
     config: publicConfigSnapshot(config),
-    prefix,
+    prefix: p,
     bindHost,
     services: {
       apache: {
         id: "apache",
         installed: Boolean(httpdBin),
         running: apachePid !== null,
-        ready: apachePid !== null && apachePortReady,
         pid: apachePid,
-        startedAt: serviceRuntimeMeta.apache.startedAt,
-        port: config.defaultPort,
-        sslPort: config.defaultSslPort,
+        port: apacheEff.http,
+        sslPort: apacheEff.ssl,
+        preferredPort: config.enginePorts.apache.http,
+        activePort: apacheEff.http,
+        autoFallback: apacheEff.autoFallback,
+        reason: apacheEff.reason,
+        url: `http://${displayHost}:${apacheEff.http}/`,
+        sslUrl: apacheEff.ssl ? `https://${displayHost}:${apacheEff.ssl}/` : null,
         version: apacheVer,
-        lastError: serviceRuntimeMeta.apache.lastError,
+      },
+      nginx: {
+        id: "nginx",
+        installed: Boolean(nginxBin),
+        running: nginxPid !== null,
+        pid: nginxPid,
+        port: nginxEff.http,
+        sslPort: nginxEff.ssl,
+        preferredPort: config.enginePorts.nginx.http,
+        activePort: nginxEff.http,
+        autoFallback: nginxEff.autoFallback,
+        reason: nginxEff.reason,
+        url: `http://${displayHost}:${nginxEff.http}/`,
+        sslUrl: nginxEff.ssl ? `https://${displayHost}:${nginxEff.ssl}/` : null,
+        version: nginxVer,
+      },
+      lighttpd: {
+        id: "lighttpd",
+        installed: Boolean(lightBin),
+        running: lightPid !== null,
+        pid: lightPid,
+        port: lightEff.http,
+        sslPort: lightEff.ssl,
+        preferredPort: config.enginePorts.lighttpd.http,
+        activePort: lightEff.http,
+        autoFallback: lightEff.autoFallback,
+        reason: lightEff.reason,
+        url: `http://${displayHost}:${lightEff.http}/`,
+        sslUrl: lightEff.ssl ? `https://${displayHost}:${lightEff.ssl}/` : null,
+        version: lightVer,
       },
       "php-fpm": {
         id: "php-fpm",
         installed: Boolean(fpmBin),
         running: fpmPid !== null,
-        ready: fpmPid !== null && existsSync(fpmSock),
         pid: fpmPid,
-        startedAt: serviceRuntimeMeta["php-fpm"].startedAt,
         port: null,
         sslPort: null,
         version: phpVer,
-        socket: fpmSock,
-        lastError: serviceRuntimeMeta["php-fpm"].lastError,
+        socket: join(p, "var", "run", "php-fpm.sock"),
       },
       mariadb: {
         id: "mariadb",
         installed: Boolean(mariaBin),
         running: mariaPid !== null,
-        ready: mariaPid !== null && existsSync(mariaSock),
         pid: mariaPid,
-        startedAt: serviceRuntimeMeta.mariadb.startedAt,
         port: null,
         sslPort: null,
         version: mariaVer,
-        socket: mariaSock,
-        lastError: serviceRuntimeMeta.mariadb.lastError,
+        socket: join(p, "var", "run", "mysqld.sock"),
       },
       lite: {
         id: "lite",
         installed: Boolean(phpBin),
         running: litePid !== null,
-        ready: litePid !== null && litePortReady,
         pid: litePid,
-        startedAt: serviceRuntimeMeta.lite.startedAt,
-        port: config.defaultPort,
+        port: liteEff.http,
         sslPort: null,
+        preferredPort: config.enginePorts.lite.http,
+        activePort: liteEff.http,
+        autoFallback: liteEff.autoFallback,
+        reason: liteEff.reason,
+        url: `http://${displayHost}:${liteEff.http}/`,
+        sslUrl: null,
         version: phpVer,
-        lastError: serviceRuntimeMeta.lite.lastError,
       },
     },
     composerVersion: composerVer,
@@ -1144,270 +1624,262 @@ export async function getDevServerStatus(prefix = getDevServerPrefix()): Promise
     dbUi: {
       adminerInstalled,
       phpmyadminInstalled,
-      adminerUrl: `http://${displayHost}:${config.defaultPort}/adminer/`,
-      phpmyadminUrl: `http://${displayHost}:${config.defaultPort}/phpmyadmin/`,
+      adminerUrl: `http://${displayHost}:${dbUiPort}/adminer/`,
+      phpmyadminUrl: `http://${displayHost}:${dbUiPort}/phpmyadmin/`,
     },
     pack: {
       ...pack,
       missingPackages,
     },
     lastInstall: snapshotInstallState(),
-    lastActionError: lastActionErrorState,
     effectiveHosts,
   }
+}
+
+async function allocatePortForEngine(
+  prefix: string,
+  state: DevServerConfig,
+  engine: DevServerWebEngine,
+  runtimePorts: RuntimePortsMap,
+): Promise<ActivePortRecord> {
+  return withPortAllocLock(async () => {
+    const bindHost = getBindAddress(state.bindMode)
+    const pref = getEnginePreferredPorts(state, engine)
+    const reserved = new Set<number>([getGatewayReservedPort()])
+    // Reserve ports held by sibling live engines and their SSL ports
+    for (const eng of ["apache", "nginx", "lighttpd", "lite"] as DevServerWebEngine[]) {
+      if (eng === engine) continue
+      const livePid = readLivePid(getPidFilePath(prefix, eng))
+      const rec = runtimePorts[eng]
+      if (livePid && rec) {
+        reserved.add(rec.activePort)
+        if (rec.activeSslPort) reserved.add(rec.activeSslPort)
+      }
+    }
+    const httpRes = await findFreePort(pref.http, bindHost, { autoPort: state.autoPort, reserved })
+    reserved.add(httpRes.port)
+    let sslPort: number | null = null
+    if (pref.ssl) {
+      try {
+        const sslRes = await findFreePort(pref.ssl, bindHost, { autoPort: state.autoPort, reserved })
+        sslPort = sslRes.port
+      } catch {
+        sslPort = pref.ssl
+      }
+    }
+    const record: ActivePortRecord = {
+      preferredPort: pref.http,
+      activePort: httpRes.port,
+      preferredSslPort: pref.ssl,
+      activeSslPort: sslPort,
+      autoFallback: httpRes.autoFallback,
+      reason: httpRes.reason,
+      updatedAt: Date.now(),
+    }
+    runtimePorts[engine] = record
+    writeRuntimePorts(prefix, runtimePorts)
+    return record
+  })
+}
+
+async function testEngineConfig(
+  engine: "apache" | "nginx" | "lighttpd",
+  prefix: string,
+  bin: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const p = resolve(prefix)
+  const res =
+    engine === "apache"
+      ? await runExec(bin, ["-t", "-f", join(p, "etc", "apache2", "httpd.conf")], 8000)
+      : engine === "nginx"
+        ? await runExec(bin, ["-t", "-c", join(p, "etc", "nginx", "freecode-nginx.conf"), "-p", p], 8000)
+        : await runExec(bin, ["-tt", "-f", join(p, "etc", "lighttpd", "freecode-lighttpd.conf")], 8000)
+  return res.ok ? { ok: true } : { ok: false, error: res.stderr || res.stdout || `${engine} config test failed` }
 }
 
 export async function controlDevServerService(
   action: DevServerServiceAction,
   target: DevServerServiceTarget = "all",
   prefix = getDevServerPrefix(),
-): Promise<{ ok: boolean; status: DevServerStatusSnapshot; message: string; errorDetail?: string }> {
+): Promise<{ ok: boolean; status: DevServerStatusSnapshot; message: string }> {
   const config = loadDevServerConfig()
   const p = resolve(prefix)
-  const bindHost = getBindAddress(config.bindMode)
   const httpdBin = findBin(p, ["bin/httpd"])
+  const nginxBin = findBin(p, ["bin/nginx", "sbin/nginx"])
+  const lightBin = findBin(p, ["bin/lighttpd", "sbin/lighttpd"])
   const fpmBin = findBin(p, ["bin/php-fpm", "sbin/php-fpm"])
   const phpBin = findBin(p, ["bin/php"])
   const mariaBin = findBin(p, ["bin/mariadbd", "bin/mysqld"])
   const mariaInitBin = findBin(p, ["bin/mariadb-install-db", "bin/mysql_install_db"])
+  const runtimePorts = readRuntimePorts(p)
+
+  const clearEnginePort = (eng: DevServerWebEngine) => {
+    if (runtimePorts[eng]) {
+      delete runtimePorts[eng]
+      try {
+        writeRuntimePorts(p, runtimePorts)
+      } catch {}
+    }
+  }
 
   const stopTarget = async (t: DevServerServiceTarget) => {
     if (t === "all" || t === "apache") {
       await stopByPidFile(getPidFilePath(p, "apache"))
-      serviceRuntimeMeta.apache.startedAt = null
+      clearEnginePort("apache")
     }
-    if (t === "all" || t === "php-fpm") {
-      await stopByPidFile(getPidFilePath(p, "php-fpm"))
-      serviceRuntimeMeta["php-fpm"].startedAt = null
+    if (t === "all" || t === "nginx") {
+      await stopByPidFile(getPidFilePath(p, "nginx"))
+      clearEnginePort("nginx")
     }
-    if (t === "all" || t === "mariadb") {
-      await stopByPidFile(getPidFilePath(p, "mariadb"))
-      serviceRuntimeMeta.mariadb.startedAt = null
+    if (t === "all" || t === "lighttpd") {
+      await stopByPidFile(getPidFilePath(p, "lighttpd"))
+      clearEnginePort("lighttpd")
     }
     if (t === "all" || t === "lite") {
       await stopByPidFile(getPidFilePath(p, "lite"))
-      serviceRuntimeMeta.lite.startedAt = null
+      clearEnginePort("lite")
     }
-  }
-
-  const startApache = async () => {
-    if (!httpdBin) {
-      serviceRuntimeMeta.apache.lastError = "Apache2 is not installed."
-      return serviceRuntimeMeta.apache.lastError
-    }
-    if (readLivePid(getPidFilePath(p, "apache"))) return ""
-    if (await isPortInUse(bindHost, config.defaultPort)) {
-      const msg = `Port ${config.defaultPort} is already in use by another process.`
-      serviceRuntimeMeta.apache.lastError = msg
-      return msg
-    }
-    const logPath = join(p, "var", "log", "apache2", "error.log")
-    const res = await runExec(httpdBin, ["-f", join(p, "etc", "apache2", "httpd.conf"), "-k", "start"], 10_000)
-    if (!res.ok) {
-      const tail = readLogTail(logPath, 10)
-      const msg = [res.stderr || res.stdout || "Failed to start Apache2", tail].filter(Boolean).join("\n")
-      serviceRuntimeMeta.apache.lastError = msg
-      return msg
-    }
-    const ready = await waitForServiceReady({
-      name: "Apache2",
-      pidFile: getPidFilePath(p, "apache"),
-      host: bindHost,
-      port: config.defaultPort,
-      logPath,
-      timeoutMs: 5000,
-    })
-    if (!ready.ok) {
-      serviceRuntimeMeta.apache.lastError = ready.error || "Apache2 failed readiness check."
-      return serviceRuntimeMeta.apache.lastError
-    }
-    serviceRuntimeMeta.apache.startedAt = Date.now()
-    serviceRuntimeMeta.apache.lastError = null
-    return ""
+    if (t === "all" || t === "php-fpm") await stopByPidFile(getPidFilePath(p, "php-fpm"))
+    if (t === "all" || t === "mariadb") await stopByPidFile(getPidFilePath(p, "mariadb"))
   }
 
   const startFpm = async () => {
-    if (!fpmBin) {
-      serviceRuntimeMeta["php-fpm"].lastError = "PHP-FPM is not installed."
-      return serviceRuntimeMeta["php-fpm"].lastError
-    }
+    if (!fpmBin) return "PHP-FPM is not installed."
     if (readLivePid(getPidFilePath(p, "php-fpm"))) return ""
-    const logPath = join(p, "var", "log", "php-fpm.log")
-    const fpmSock = join(p, "var", "run", "php-fpm.sock")
     const res = await runExec(
       fpmBin,
       ["-y", join(p, "etc", "php-fpm.d", "freecode.conf"), "-c", join(p, "etc", "php", "php.ini")],
       10_000,
     )
+    return res.ok ? "" : res.stderr || res.stdout || "Failed to start PHP-FPM"
+  }
+
+  const startApache = async () => {
+    if (!httpdBin) return "Apache2 is not installed."
+    if (readLivePid(getPidFilePath(p, "apache"))) return ""
+    const fpmErr = await startFpm()
+    if (fpmErr && !readLivePid(getPidFilePath(p, "php-fpm"))) return fpmErr
+    await allocatePortForEngine(p, config, "apache", runtimePorts)
+    writeAllDevServerConfigs(p, config, runtimePorts)
+    const test = await testEngineConfig("apache", p, httpdBin)
+    if (!test.ok) {
+      clearEnginePort("apache")
+      return test.error || "Apache2 config test failed"
+    }
+    const res = await runExec(httpdBin, ["-f", join(p, "etc", "apache2", "httpd.conf"), "-k", "start"], 10_000)
     if (!res.ok) {
-      const tail = readLogTail(logPath, 10)
-      const msg = [res.stderr || res.stdout || "Failed to start PHP-FPM", tail].filter(Boolean).join("\n")
-      serviceRuntimeMeta["php-fpm"].lastError = msg
-      return msg
+      clearEnginePort("apache")
+      return res.stderr || res.stdout || "Failed to start Apache2"
     }
-    const ready = await waitForServiceReady({
-      name: "PHP-FPM",
-      pidFile: getPidFilePath(p, "php-fpm"),
-      socketPath: fpmSock,
-      logPath,
-      timeoutMs: 5000,
-    })
-    if (!ready.ok) {
-      serviceRuntimeMeta["php-fpm"].lastError = ready.error || "PHP-FPM failed readiness check."
-      return serviceRuntimeMeta["php-fpm"].lastError
+    return ""
+  }
+
+  const startNginx = async () => {
+    if (!nginxBin) return "Nginx is not installed."
+    if (readLivePid(getPidFilePath(p, "nginx"))) return ""
+    const fpmErr = await startFpm()
+    if (fpmErr && !readLivePid(getPidFilePath(p, "php-fpm"))) return fpmErr
+    await allocatePortForEngine(p, config, "nginx", runtimePorts)
+    writeAllDevServerConfigs(p, config, runtimePorts)
+    const test = await testEngineConfig("nginx", p, nginxBin)
+    if (!test.ok) {
+      clearEnginePort("nginx")
+      return test.error || "Nginx config test failed"
     }
-    serviceRuntimeMeta["php-fpm"].startedAt = Date.now()
-    serviceRuntimeMeta["php-fpm"].lastError = null
+    const res = await runExec(
+      nginxBin,
+      ["-c", join(p, "etc", "nginx", "freecode-nginx.conf"), "-p", p],
+      10_000,
+    )
+    if (!res.ok) {
+      clearEnginePort("nginx")
+      return res.stderr || res.stdout || "Failed to start Nginx"
+    }
+    return ""
+  }
+
+  const startLighttpd = async () => {
+    if (!lightBin) return "Lighttpd is not installed."
+    if (readLivePid(getPidFilePath(p, "lighttpd"))) return ""
+    const fpmErr = await startFpm()
+    if (fpmErr && !readLivePid(getPidFilePath(p, "php-fpm"))) return fpmErr
+    await allocatePortForEngine(p, config, "lighttpd", runtimePorts)
+    writeAllDevServerConfigs(p, config, runtimePorts)
+    const test = await testEngineConfig("lighttpd", p, lightBin)
+    if (!test.ok) {
+      clearEnginePort("lighttpd")
+      return test.error || "Lighttpd config test failed"
+    }
+    const res = await runExec(
+      lightBin,
+      ["-f", join(p, "etc", "lighttpd", "freecode-lighttpd.conf")],
+      10_000,
+    )
+    if (!res.ok) {
+      clearEnginePort("lighttpd")
+      return res.stderr || res.stdout || "Failed to start Lighttpd"
+    }
     return ""
   }
 
   const startMariaDb = async () => {
-    if (!mariaBin) {
-      serviceRuntimeMeta.mariadb.lastError = "MariaDB is not installed."
-      return serviceRuntimeMeta.mariadb.lastError
-    }
+    if (!mariaBin) return "MariaDB is not installed."
     if (readLivePid(getPidFilePath(p, "mariadb"))) return ""
     const dataDir = join(p, "var", "lib", "mysql")
-    const logPath = join(p, "var", "log", "mariadb.log")
-    const mariaSock = join(p, "var", "run", "mysqld.sock")
     mkdirSync(dataDir, { recursive: true })
-    if (!existsSync(join(dataDir, "mysql"))) {
-      if (!mariaInitBin) {
-        const msg = "mariadb-install-db binary missing; cannot initialize MariaDB data directory."
-        serviceRuntimeMeta.mariadb.lastError = msg
-        return msg
-      }
-      const initRes = await runExec(mariaInitBin, [`--datadir=${dataDir}`], 60_000)
-      if (!initRes.ok) {
-        const msg = `MariaDB initialization failed: ${initRes.stderr || initRes.stdout || "unknown error"}`
-        serviceRuntimeMeta.mariadb.lastError = msg
-        return msg
-      }
+    if (!existsSync(join(dataDir, "mysql")) && mariaInitBin) {
+      await runExec(mariaInitBin, [`--datadir=${dataDir}`], 60_000)
     }
-    const logFd = openServiceLogFd(logPath)
-    let exited = false
-    let exitCode: number | null = null
-    let exitSignal: string | null = null
-    let spawnErr = ""
     const child = spawn(
       mariaBin,
       [`--defaults-extra-file=${join(p, "etc", "my.cnf.d", "freecode.cnf")}`],
-      {
-        detached: true,
-        stdio: logFd !== null ? ["ignore", logFd, logFd] : "ignore",
-        env: process.env,
-      },
+      { detached: true, stdio: "ignore", env: process.env },
     )
-    if (logFd !== null) {
-      try {
-        closeSync(logFd)
-      } catch {}
-    }
-    child.once("error", (err) => {
-      exited = true
-      spawnErr = err.message
-    })
-    child.once("exit", (code, signal) => {
-      exited = true
-      exitCode = code
-      exitSignal = signal
-    })
     child.unref()
-
-    const ready = await waitForServiceReady({
-      name: "MariaDB",
-      pidFile: getPidFilePath(p, "mariadb"),
-      socketPath: mariaSock,
-      logPath,
-      getExitInfo: () => ({ exited, code: exitCode, signal: exitSignal }),
-      timeoutMs: 6000,
-    })
-    if (!ready.ok) {
-      const msg = spawnErr ? `MariaDB failed to spawn: ${spawnErr}` : ready.error || "MariaDB failed to start."
-      serviceRuntimeMeta.mariadb.lastError = msg
-      return msg
-    }
-    serviceRuntimeMeta.mariadb.startedAt = Date.now()
-    serviceRuntimeMeta.mariadb.lastError = null
     return ""
   }
 
   const startLite = async () => {
-    if (!phpBin) {
-      serviceRuntimeMeta.lite.lastError = "PHP is not installed."
-      return serviceRuntimeMeta.lite.lastError
-    }
+    if (!phpBin) return "PHP is not installed."
     if (readLivePid(getPidFilePath(p, "lite"))) return ""
-    if (await isPortInUse(bindHost, config.defaultPort)) {
-      const msg = `Port ${config.defaultPort} is already in use by another process.`
-      serviceRuntimeMeta.lite.lastError = msg
-      return msg
-    }
     const defaultHost = config.hosts.find((h) => h.name === "default") ?? config.hosts[0]
     const { docRoot } = resolveEffectiveDocRoot(defaultHost)
-    const logPath = join(p, "var", "log", "php-lite.log")
-    const pidFile = getPidFilePath(p, "lite")
     mkdirSync(docRoot, { recursive: true })
-    const logFd = openServiceLogFd(logPath)
-    let exited = false
-    let exitCode: number | null = null
-    let exitSignal: string | null = null
-    let spawnErr = ""
-    const child = spawn(phpBin, ["-S", `${bindHost}:${config.defaultPort}`, "-t", docRoot], {
+    const bindHost = getBindAddress(config.bindMode)
+    const rec = await allocatePortForEngine(p, config, "lite", runtimePorts)
+    const child = spawn(phpBin, ["-S", `${bindHost}:${rec.activePort}`, "-t", docRoot], {
       detached: true,
-      stdio: logFd !== null ? ["ignore", logFd, logFd] : "ignore",
+      stdio: "ignore",
       env: process.env,
     })
-    if (logFd !== null) {
-      try {
-        closeSync(logFd)
-      } catch {}
-    }
     if (child.pid) {
-      atomicWriteFile(pidFile, `${child.pid}\n`, 0o644)
+      atomicWriteFile(getPidFilePath(p, "lite"), `${child.pid}\n`, 0o644)
     }
-    child.once("error", (err) => {
-      exited = true
-      spawnErr = err.message
-    })
-    child.once("exit", (code, signal) => {
-      exited = true
-      exitCode = code
-      exitSignal = signal
-    })
     child.unref()
-
-    const ready = await waitForServiceReady({
-      name: "PHP Lite",
-      pidFile,
-      host: bindHost,
-      port: config.defaultPort,
-      logPath,
-      getExitInfo: () => ({ exited, code: exitCode, signal: exitSignal }),
-      timeoutMs: 5000,
-    })
-    if (!ready.ok) {
-      try {
-        unlinkSync(pidFile)
-      } catch {}
-      const msg = spawnErr ? `PHP Lite failed to spawn: ${spawnErr}` : ready.error || "PHP Lite failed to start."
-      serviceRuntimeMeta.lite.lastError = msg
-      return msg
-    }
-    serviceRuntimeMeta.lite.startedAt = Date.now()
-    serviceRuntimeMeta.lite.lastError = null
     return ""
   }
 
   const errors: string[] = []
   if (action === "stop") {
     await stopTarget(target)
-    lastActionErrorState = null
   } else if (action === "reload") {
-    writeAllDevServerConfigs(p, config)
-    if (httpdBin && readLivePid(getPidFilePath(p, "apache"))) {
+    writeAllDevServerConfigs(p, config, runtimePorts)
+    if ((target === "all" || target === "apache") && httpdBin && readLivePid(getPidFilePath(p, "apache"))) {
       const res = await runExec(httpdBin, ["-f", join(p, "etc", "apache2", "httpd.conf"), "-k", "graceful"], 10_000)
       if (!res.ok) errors.push(res.stderr || res.stdout || "Apache reload failed")
+    }
+    if ((target === "all" || target === "nginx") && nginxBin && readLivePid(getPidFilePath(p, "nginx"))) {
+      const res = await runExec(
+        nginxBin,
+        ["-c", join(p, "etc", "nginx", "freecode-nginx.conf"), "-p", p, "-s", "reload"],
+        10_000,
+      )
+      if (!res.ok) errors.push(res.stderr || res.stdout || "Nginx reload failed")
+    }
+    if ((target === "all" || target === "lighttpd") && lightBin && readLivePid(getPidFilePath(p, "lighttpd"))) {
+      await stopTarget("lighttpd")
+      const e = await startLighttpd()
+      if (e) errors.push(e)
     }
   } else {
     if (action === "restart") await stopTarget(target)
@@ -1418,50 +1890,65 @@ export async function controlDevServerService(
         if (!sslRes.ok && action === "start-ssl") errors.push(sslRes.error || "SSL cert generation failed")
       }
     }
-    writeAllDevServerConfigs(p, config)
-    if (target === "lite" || (target === "all" && config.mode === "lite")) {
-      await stopTarget("apache")
+    writeAllDevServerConfigs(p, config, runtimePorts)
+    if (target === "all") {
+      // Safe parallel default: start shared backends + defaultEngine without stopping sibling engines
+      if (config.defaultEngine === "lite") {
+        const e = await startLite()
+        if (e) errors.push(e)
+      } else {
+        const fe = await startFpm()
+        if (fe) errors.push(fe)
+        if (mariaBin) {
+          const me = await startMariaDb()
+          if (me) errors.push(me)
+        }
+        const we =
+          config.defaultEngine === "nginx"
+            ? await startNginx()
+            : config.defaultEngine === "lighttpd"
+              ? await startLighttpd()
+              : await startApache()
+        if (we) errors.push(we)
+      }
+    } else if (target === "php-fpm") {
+      const e = await startFpm()
+      if (e) errors.push(e)
+    } else if (target === "mariadb") {
+      const e = await startMariaDb()
+      if (e) errors.push(e)
+    } else if (target === "apache") {
+      const e = await startApache()
+      if (e) errors.push(e)
+    } else if (target === "nginx") {
+      const e = await startNginx()
+      if (e) errors.push(e)
+    } else if (target === "lighttpd") {
+      const e = await startLighttpd()
+      if (e) errors.push(e)
+    } else if (target === "lite") {
       const e = await startLite()
       if (e) errors.push(e)
-    } else {
-      if (target === "all" || target === "php-fpm") {
-        const e = await startFpm()
-        if (e) errors.push(e)
-      }
-      if (target === "all" || target === "mariadb") {
-        const e = await startMariaDb()
-        if (e) errors.push(e)
-      }
-      if (target === "all" || target === "apache") {
-        await stopTarget("lite")
-        const e = await startApache()
-        if (e) errors.push(e)
-      }
     }
   }
 
-  const errorDetail = errors.length > 0 ? errors.join("\n\n").slice(-4000) : undefined
-  lastActionErrorState = errorDetail || null
   const status = await getDevServerStatus(p)
-  const summaryMessage =
-    errors.length === 0
-      ? action === "stop"
-        ? `Stopped (${target})`
-        : target === "lite" || (target === "all" && config.mode === "lite")
-          ? `PHP Lite ready at http://${bindHost === "0.0.0.0" ? "localhost" : "127.0.0.1"}:${config.defaultPort}/`
-          : `${action} (${target}) ready`
-      : errors[0].split(/\r?\n/)[0] || "Service action failed"
-
-  emitUpdated({ action, target, ok: errors.length === 0, message: summaryMessage, errorDetail })
+  emitUpdated({ action, target, ok: errors.length === 0 })
   return {
     ok: errors.length === 0,
     status,
-    message: summaryMessage,
-    ...(errorDetail ? { errorDetail } : {}),
+    message: errors.length === 0 ? `${action} (${target}) completed` : errors.join("; "),
   }
 }
 
 // ================= VIRTUAL HOSTS & SETTINGS CRUD =================
+
+function nextAvailableHostPort(hosts: DevServerHost[], start = 8090): number {
+  const used = new Set(hosts.map((h) => h.port))
+  let p = start
+  while (used.has(p) && p < 65000) p++
+  return p
+}
 
 export function createDevServerHost(
   input: Partial<DevServerHost>,
@@ -1472,7 +1959,15 @@ export function createDevServerHost(
   if (cfg.hosts.some((h) => h.name === name)) {
     throw new Error(`Host "${name}" already exists.`)
   }
-  const port = validatePort(input.port)
+  const engine: DevServerWebEngine = isWebEngine(input.engine)
+    ? input.engine
+    : cfg.defaultEngine === "lite"
+      ? "apache"
+      : cfg.defaultEngine
+  const port =
+    input.port === undefined || input.port === null || String(input.port).trim() === ""
+      ? nextAvailableHostPort(cfg.hosts, 8090)
+      : validatePort(input.port)
   if (cfg.hosts.some((h) => h.port === port)) {
     throw new Error(`Port ${port} is already assigned to another host.`)
   }
@@ -1482,13 +1977,13 @@ export function createDevServerHost(
     input.framework === "laravel" || input.framework === "php" ? input.framework : "auto"
   const next: DevServerConfig = {
     ...cfg,
-    hosts: [...cfg.hosts, { name, port, sslPort, root, ssl: Boolean(input.ssl), framework }],
+    hosts: [...cfg.hosts, { name, engine, port, sslPort, root, ssl: Boolean(input.ssl), framework }],
   }
   const saved = saveDevServerConfig(next)
-  if (existsSync(join(prefix, "etc", "apache2"))) {
+  if (existsSync(join(prefix, "etc", "apache2")) || existsSync(join(prefix, "etc", "nginx"))) {
     writeAllDevServerConfigs(prefix, saved)
   }
-  emitUpdated({ action: "host.created", host: name })
+  emitUpdated({ action: "host.created", host: name, engine })
   return saved
 }
 
@@ -1507,6 +2002,7 @@ export function updateDevServerHost(
   const idx = cfg.hosts.findIndex((h) => h.name === name)
   if (idx < 0) throw new Error(`Host "${name}" not found.`)
   const cur = cfg.hosts[idx]
+  const nextEngine: DevServerWebEngine = isWebEngine(patch.engine) ? patch.engine : cur.engine || "apache"
   const nextPort = patch.port !== undefined ? validatePort(patch.port) : cur.port
   if (cfg.hosts.some((h, i) => i !== idx && h.port === nextPort)) {
     throw new Error(`Port ${nextPort} is already assigned to another host.`)
@@ -1521,6 +2017,7 @@ export function updateDevServerHost(
   const nextHosts = [...cfg.hosts]
   nextHosts[idx] = {
     ...cur,
+    engine: nextEngine,
     port: nextPort,
     sslPort: nextSslPort,
     root: nextRoot,
@@ -1535,10 +2032,10 @@ export function updateDevServerHost(
     hosts: nextHosts,
   }
   const saved = saveDevServerConfig(next)
-  if (existsSync(join(prefix, "etc", "apache2"))) {
+  if (existsSync(join(prefix, "etc", "apache2")) || existsSync(join(prefix, "etc", "nginx"))) {
     writeAllDevServerConfigs(prefix, saved)
   }
-  emitUpdated({ action: "host.updated", host: name })
+  emitUpdated({ action: "host.updated", host: name, engine: nextEngine })
   return saved
 }
 
@@ -1553,7 +2050,7 @@ export function deleteDevServerHost(nameRaw: string, prefix = getDevServerPrefix
     throw new Error(`Host "${name}" not found.`)
   }
   const saved = saveDevServerConfig({ ...cfg, hosts: nextHosts })
-  if (existsSync(join(prefix, "etc", "apache2"))) {
+  if (existsSync(join(prefix, "etc", "apache2")) || existsSync(join(prefix, "etc", "nginx"))) {
     writeAllDevServerConfigs(prefix, saved)
   }
   emitUpdated({ action: "host.deleted", host: name })
@@ -1563,6 +2060,9 @@ export function deleteDevServerHost(nameRaw: string, prefix = getDevServerPrefix
 export function updateDevServerSettings(
   patch: Partial<{
     mode: DevServerMode
+    defaultEngine: DevServerWebEngine
+    autoPort: boolean
+    enginePorts: Partial<DevServerEnginePorts>
     bindMode: DevServerBindMode
     phpProfile: DevServerPhpProfile
     defaultRoot: string
@@ -1574,9 +2074,55 @@ export function updateDevServerSettings(
   const cfg = loadDevServerConfig()
   const nextRoot = patch.defaultRoot !== undefined ? normalizeAndValidateRoot(patch.defaultRoot) : cfg.defaultRoot
   const nextHosts = cfg.hosts.map((h) => (h.name === "default" ? { ...h, root: nextRoot } : h))
+  const nextEnginePorts: DevServerEnginePorts = {
+    apache: {
+      http:
+        patch.enginePorts?.apache?.http !== undefined
+          ? validatePort(patch.enginePorts.apache.http)
+          : cfg.enginePorts.apache.http,
+      ssl:
+        patch.enginePorts?.apache?.ssl !== undefined
+          ? validatePort(patch.enginePorts.apache.ssl)
+          : cfg.enginePorts.apache.ssl,
+    },
+    nginx: {
+      http:
+        patch.enginePorts?.nginx?.http !== undefined
+          ? validatePort(patch.enginePorts.nginx.http)
+          : cfg.enginePorts.nginx.http,
+      ssl:
+        patch.enginePorts?.nginx?.ssl !== undefined
+          ? validatePort(patch.enginePorts.nginx.ssl)
+          : cfg.enginePorts.nginx.ssl,
+    },
+    lighttpd: {
+      http:
+        patch.enginePorts?.lighttpd?.http !== undefined
+          ? validatePort(patch.enginePorts.lighttpd.http)
+          : cfg.enginePorts.lighttpd.http,
+      ssl:
+        patch.enginePorts?.lighttpd?.ssl !== undefined
+          ? validatePort(patch.enginePorts.lighttpd.ssl)
+          : cfg.enginePorts.lighttpd.ssl,
+    },
+    lite: {
+      http:
+        patch.enginePorts?.lite?.http !== undefined
+          ? validatePort(patch.enginePorts.lite.http)
+          : cfg.enginePorts.lite.http,
+    },
+  }
+  const nextDefaultEngine: DevServerWebEngine = isWebEngine(patch.defaultEngine)
+    ? patch.defaultEngine
+    : patch.mode === "lite"
+      ? "lite"
+      : cfg.defaultEngine
   const next: DevServerConfig = {
     ...cfg,
     mode: patch.mode === "lite" || patch.mode === "lamp" ? patch.mode : cfg.mode,
+    defaultEngine: nextDefaultEngine,
+    autoPort: typeof patch.autoPort === "boolean" ? patch.autoPort : cfg.autoPort,
+    enginePorts: nextEnginePorts,
     bindMode: patch.bindMode === "lan" || patch.bindMode === "localhost" ? patch.bindMode : cfg.bindMode,
     phpProfile:
       patch.phpProfile === "hardened" || patch.phpProfile === "laravel-dev"
@@ -1588,7 +2134,7 @@ export function updateDevServerSettings(
     hosts: nextHosts,
   }
   const saved = saveDevServerConfig(next)
-  if (existsSync(join(prefix, "etc", "apache2"))) {
+  if (existsSync(join(prefix, "etc", "apache2")) || existsSync(join(prefix, "etc", "nginx"))) {
     writeAllDevServerConfigs(prefix, saved)
   }
   emitUpdated({ action: "settings.updated" })
@@ -1597,6 +2143,20 @@ export function updateDevServerSettings(
 
 // ================= SAFE LOG READER (STRICT ALLOWLIST — ZERO TRAVERSAL) =================
 
+function resolveLogFilePath(logRoot: string, service: DevServerLogService, host?: string): string {
+  if (service === "apache") return join(logRoot, "apache2", "error.log")
+  if (service === "nginx") return join(logRoot, "nginx", "error.log")
+  if (service === "lighttpd") return join(logRoot, "lighttpd", "error.log")
+  if (service === "lite") return join(logRoot, "php-lite.log")
+  if (service === "php-fpm") return join(logRoot, "php-fpm.log")
+  if (service === "mariadb") return join(logRoot, "mariadb.log")
+  if (service === "host") {
+    const slug = validateHostSlug(String(host || ""))
+    return join(logRoot, "apache2", `${slug}-error.log`)
+  }
+  throw new Error(`Unsupported log service: ${String(service)}`)
+}
+
 export function readDevServerLogs(
   service: DevServerLogService,
   options: { host?: string; lines?: number; prefix?: string } = {},
@@ -1604,20 +2164,7 @@ export function readDevServerLogs(
   const p = resolve(options.prefix || getDevServerPrefix())
   const logRoot = join(p, "var", "log")
   const maxLines = Math.min(500, Math.max(10, Math.floor(Number(options.lines) || 120)))
-
-  let filePath: string
-  if (service === "apache") {
-    filePath = join(logRoot, "apache2", "error.log")
-  } else if (service === "php-fpm") {
-    filePath = join(logRoot, "php-fpm.log")
-  } else if (service === "mariadb") {
-    filePath = join(logRoot, "mariadb.log")
-  } else if (service === "host") {
-    const slug = validateHostSlug(String(options.host || ""))
-    filePath = join(logRoot, "apache2", `${slug}-error.log`)
-  } else {
-    throw new Error(`Unsupported log service: ${String(service)}`)
-  }
+  const filePath = resolveLogFilePath(logRoot, service, options.host)
 
   const resolvedFile = resolve(filePath)
   if (!resolvedFile.startsWith(resolve(logRoot) + sep)) {
@@ -1743,16 +2290,7 @@ export function clearDevServerLogs(
 ): { ok: boolean; path: string } {
   const p = resolve(options.prefix || getDevServerPrefix())
   const logRoot = join(p, "var", "log")
-  let filePath: string
-  if (service === "apache") filePath = join(logRoot, "apache2", "error.log")
-  else if (service === "php-fpm") filePath = join(logRoot, "php-fpm.log")
-  else if (service === "mariadb") filePath = join(logRoot, "mariadb.log")
-  else if (service === "host") {
-    const slug = validateHostSlug(String(options.host || ""))
-    filePath = join(logRoot, "apache2", `${slug}-error.log`)
-  } else {
-    throw new Error(`Unsupported log service: ${String(service)}`)
-  }
+  const filePath = resolveLogFilePath(logRoot, service, options.host)
   const resolvedFile = resolve(filePath)
   if (!resolvedFile.startsWith(resolve(logRoot) + sep)) {
     throw new Error("Log path traversal blocked.")
@@ -1880,7 +2418,7 @@ export async function installDevServerPackages(
   packages: string[],
   prefix = getDevServerPrefix(),
 ): Promise<{ ok: boolean; installed: string[]; output: string; error?: string }> {
-  const pkgAllow = new Set<string>(["apache2", "php", "php-fpm", "php-gd", "mariadb", "composer", "openssl-tool"])
+  const pkgAllow = new Set<string>(["apache2", "nginx", "lighttpd", "php", "php-fpm", "php-gd", "mariadb", "composer", "openssl-tool"])
   const dbUiAllow = new Set<string>(["adminer", "phpmyadmin"])
   const requested = packages.map((x) => String(x || "").trim().toLowerCase())
   const cleanPkgs = requested.filter((x) => pkgAllow.has(x))
@@ -2152,43 +2690,16 @@ export function buildDdsCliScript(prefix: string): string {
     "(async () => {",
     "  let res;",
     '  if (cmd === "status") res = await call("GET", "/api/experimental/devserver/status");',
-    '  else if (cmd === "overview") res = await call("GET", "/api/experimental/devserver/v2/overview");',
-    '  else if (cmd === "server") {',
-    '    const engine = args[1] || "apache2";',
-    '    const action = args[2] || "switch";',
-    '    res = await call("POST", "/api/experimental/devserver/webserver", { engine, action });',
-    '  } else if (cmd === "php") {',
-    '    const sub = args[1] || "list";',
-    '    const ver = args[2] || "8.5";',
-    '    if (sub === "list") res = await call("GET", "/api/experimental/devserver/php");',
-    '    else if (sub === "use") res = await call("POST", "/api/experimental/devserver/php/default", { version: ver });',
-    '    else if (sub === "install") res = await call("POST", "/api/experimental/devserver/php/install", { version: ver });',
-    '    else if (sub === "start") res = await call("POST", "/api/experimental/devserver/php/start", { version: ver });',
-    '    else if (sub === "stop") res = await call("POST", "/api/experimental/devserver/php/stop", { version: ver });',
-    '    else throw new Error("Usage: dds php <list|use|install|start|stop> [8.1..8.5]");',
-    '  } else if (cmd === "site") {',
-    '    const sub = args[1] || "list";',
-    '    if (sub === "list") res = await call("GET", "/api/experimental/devserver/sites");',
-    '    else if (sub === "detect") res = await call("POST", "/api/experimental/devserver/sites/detect", { dir: path.resolve(args[2] || ".") });',
-    '    else if (sub === "start" || sub === "stop" || sub === "restart") {',
-    '      res = await call("POST", "/api/experimental/devserver/sites/" + encodeURIComponent(args[2] || "default") + "/process", { action: sub });',
-    '    } else if (sub === "rm") {',
-    '      res = await call("DELETE", "/api/experimental/devserver/sites/" + encodeURIComponent(args[2] || ""));',
-    '    } else if (sub === "add") {',
-    '      res = await call("POST", "/api/experimental/devserver/sites", { name: args[2], kind: args[3] || "php", port: Number(args[4] || 8081), root: path.resolve(args[5] || ".") });',
-    '    } else throw new Error("Usage: dds site <list|add|detect|start|stop|restart|rm>");',
-    '  } else if (cmd === "db") {',
-    '    const engine = args[1];',
-    '    if (!engine || engine === "list") res = await call("GET", "/api/experimental/devserver/databases");',
-    '    else res = await call("POST", "/api/experimental/devserver/databases/" + encodeURIComponent(engine) + "/control", { action: args[2] || "start" });',
-    '  } else if (cmd === "playwright") {',
-    '    const sub = args[1] || "status";',
-    '    if (sub === "status") res = await call("GET", "/api/experimental/devserver/playwright/status");',
-    '    else if (sub === "install") res = await call("POST", "/api/experimental/devserver/playwright/install", {});',
-    '    else if (sub === "close") res = await call("POST", "/api/experimental/devserver/playwright/close", {});',
-    '    else throw new Error("Usage: dds playwright <status|install|close>");',
-    '  } else if (cmd === "start" || cmd === "start-ssl" || cmd === "stop" || cmd === "restart") {',
+    '  else if (cmd === "start" || cmd === "start-ssl" || cmd === "stop" || cmd === "restart" || cmd === "reload") {',
     '    res = await call("POST", "/api/experimental/devserver/service", { action: cmd, target: args[1] || "all" });',
+    '  } else if (cmd === "use") {',
+    '    const eng = String(args[1] || "").toLowerCase();',
+    '    if (!["apache", "nginx", "lighttpd", "lite"].includes(eng)) throw new Error("Usage: dds use <apache|nginx|lighttpd|lite>");',
+    '    res = await call("PUT", "/api/experimental/devserver/settings", { defaultEngine: eng });',
+    '  } else if (cmd === "port" && String(args[1] || "").toLowerCase() === "auto") {',
+    '    const mode = String(args[2] || "").toLowerCase();',
+    '    if (mode !== "on" && mode !== "off") throw new Error("Usage: dds port auto <on|off>");',
+    '    res = await call("PUT", "/api/experimental/devserver/settings", { autoPort: mode === "on" });',
     '  } else if (cmd === "hosts") res = await call("GET", "/api/experimental/devserver/hosts");',
     '  else if (cmd === "root") {',
     '    if (!args[1]) throw new Error("Usage: dds root <path>");',
@@ -2198,7 +2709,7 @@ export function buildDdsCliScript(prefix: string): string {
     '    const lines = encodeURIComponent(args[2] || "80");',
     '    res = await call("GET", "/api/experimental/devserver/logs?service=" + svc + "&lines=" + lines);',
     "  } else {",
-    '    console.log("Usage: dds <status|overview|server <engine> <action>|php <list|use|install|start|stop>|site <list|add|detect|start|stop|rm>|db [engine] [action]|playwright <status|install|close>|start|start-ssl|stop|restart|hosts|root <path>|logs [svc]>");',
+    '    console.log("Usage: dds <status|start|start-ssl|stop|restart|reload [all|apache|nginx|lighttpd|lite|php-fpm|mariadb]|use <apache|nginx|lighttpd|lite>|port auto <on|off>|hosts|root <path>|logs [service] [lines]>");',
     "    process.exit(0);",
     "  }",
     "  console.log(JSON.stringify(res.json, null, 2));",

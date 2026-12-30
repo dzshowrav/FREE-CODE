@@ -50,10 +50,6 @@ android {
         }
     }
 
-    androidResources {
-        noCompress += ["zst", "xz"]
-    }
-
     flavorDimensions "edition"
     productFlavors {
         lite {

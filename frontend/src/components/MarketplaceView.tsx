@@ -25,7 +25,6 @@ import type { McpServerInfo } from "../types/opencode";
 import { Modal } from "./ui/Modal";
 import { diagnoseMcpUiError } from "../utils/mcpDiagnostics";
 import type { InstallByAiEntry } from "../utils/installByAiPrompt";
-import { PlaywrightMcpCard } from "./PlaywrightMcpCard";
 
 interface MarketplaceItem {
   id: string;
@@ -611,9 +610,6 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           ))}
         </div>
       </div>
-
-      {/* Termux-native built-in Playwright MCP (its proper home inside Library -> MCP) */}
-      <PlaywrightMcpCard onToast={onToast} />
 
       {/* Needs attention */}
       {needsAttention.length > 0 && (() => {

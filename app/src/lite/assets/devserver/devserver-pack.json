@@ -1,12 +1,10 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 1,
   "edition": "lite",
   "abi": "",
-  "format": "tar.zst",
-  "bundleSha256": "",
-  "totalCompressedBytes": 0,
-  "totalUncompressedBytes": 0,
   "bundled": [],
   "dbUi": [],
-  "components": []
+  "bundleSha256": "",
+  "packages": [],
+  "dbUiAssets": []
 }

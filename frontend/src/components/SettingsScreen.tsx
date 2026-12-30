@@ -40,7 +40,6 @@ import type {
 import { nativeBridge } from "../bridge/nativeBridge";
 import { SelectCombobox } from "./ui/SelectCombobox";
 import { CustomSwitch } from "./ui/CustomSwitch";
-import { ConfirmActionModal } from "./ui/ConfirmActionModal";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { CustomProviderDrawer } from "./CustomProviderDrawer";
 import { opencodeClient } from "../api/opencodeClient";
@@ -62,7 +61,6 @@ interface SettingsScreenProps {
   storageStatus: StorageStatusInfo;
   syncing: boolean;
   onRestartServer: () => void;
-  onRepairRuntime?: () => void;
   onRebootstrap: () => void;
   onRequestStorageAccess: () => void;
   activeWorkspaceName?: string;
@@ -103,7 +101,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   storageStatus,
   syncing,
   onRestartServer,
-  onRepairRuntime,
   onRebootstrap,
   onRequestStorageAccess,
   activeWorkspaceName,
@@ -138,7 +135,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [logsOpen, setLogsOpen] = useState(serviceStatus.status === "error");
-  const [confirmCleanReset, setConfirmCleanReset] = useState(false);
   const [crashOpen, setCrashOpen] = useState(false);
   const [pmStatus, setPmStatus] = useState(() => nativeBridge.getPackageManagerStatus());
   const [pmRepairing, setPmRepairing] = useState(false);
@@ -427,17 +423,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onRepairRuntime ?? onRebootstrap}
-                className="fc-tap-target fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/40 text-[12px] font-semibold text-[var(--fc-accent)]"
-              >
-                Repair / Sync Runtime
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmCleanReset(true)}
+                onClick={onRebootstrap}
                 className="fc-tap-target fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-surface)] border border-[var(--fc-border)] text-[12px] font-medium text-[var(--fc-text-primary)]"
               >
-                Full Clean Reset
+                Re-run Bootstrap
               </button>
             </div>
             {logs.length > 0 && (
@@ -1015,19 +1004,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={onRepairRuntime ?? onRebootstrap}
-              className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)] font-semibold text-[14px] hover:bg-[var(--fc-accent)]/15"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Repair / Sync Runtime
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmCleanReset(true)}
+              onClick={onRebootstrap}
               className="fc-tap-target fc-focus-ring w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[var(--fc-radius-md)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[var(--fc-text-primary)] font-medium text-[14px] hover:bg-[var(--fc-bg-hover)]"
             >
               <RotateCcw className="w-4 h-4" />
-              Full Clean Reset
+              Re-run bootstrap
             </button>
           </div>
 
@@ -1494,25 +1475,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           onCustomProvidersChanged?.();
         }}
         onToast={notify}
-      />
-
-      <ConfirmActionModal
-        open={confirmCleanReset}
-        title="Full clean runtime reset?"
-        description="This deletes .freecode-runtime-v4, bin/node, and bin/proot and re-downloads Node.js & proot. Your workspace files and $PREFIX/opt/ caches stay intact. Use Repair / Sync Runtime first for 0 MB fixes."
-        tone="caution"
-        primaryLabel="Clean Reset & Re-download"
-        primaryTone="caution"
-        onPrimary={() => {
-          setConfirmCleanReset(false);
-          onRebootstrap();
-        }}
-        secondaryLabel="Repair (0 MB)"
-        onSecondary={() => {
-          setConfirmCleanReset(false);
-          (onRepairRuntime ?? onRebootstrap)();
-        }}
-        onCancel={() => setConfirmCleanReset(false)}
       />
     </div>
   );

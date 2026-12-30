@@ -1,15 +1,17 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle,
-  Copy,
+  CheckCircle2,
   Database,
+  Download,
   ExternalLink,
   Globe,
-  HardDrive,
   Loader2,
   Lock,
   Maximize2,
+  Package,
   Play,
+  Plus,
   RefreshCw,
   RotateCw,
   ShieldCheck,
@@ -18,252 +20,278 @@ import {
   Trash2,
 } from "lucide-react";
 import { opencodeClient } from "../../api/opencodeClient";
-import { nativeBridge, type OfflineComponentsSnapshot } from "../../bridge/nativeBridge";
-import {
-  formatBytesCompact,
-  loadOfflineComponentsSnapshot,
-  OfflineComponentsSection,
-} from "./OfflineComponentsSection";
 import type {
-  DevServerInstallState,
   DevServerLogService,
-  DevServerStatusSnapshot,
+  DevServerPhpProfile,
+  DevServerServiceStatus,
+  DevServerWebEngine,
 } from "../../types/opencode";
 import { triggerHaptic } from "../../utils/haptics";
+import { ConfirmActionModal } from "../ui/ConfirmActionModal";
+import { CustomSwitch } from "../ui/CustomSwitch";
+import { Modal } from "../ui/Modal";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { useDevServer } from "./useDevServer";
 
-export type DevServerSidebarTab = "status" | "sites" | "db" | "logs";
-
-interface StackV2Overview {
-  config: {
-    activeWebServer: "apache2" | "nginx" | "lighttpd" | "caddy";
-    bindMode: "localhost" | "lan";
-    defaultPhpVersion: string;
-    defaultPort: number;
-    sites: Array<{
-      name: string;
-      kind: "php" | "proxy" | "static";
-      port: number;
-      ssl: boolean;
-      framework: string;
-      phpVersion: string;
-      upstreamUrl: string;
-    }>;
-  };
-  phpVersions: Array<{
-    minor: string;
-    installed: boolean;
-    native: boolean;
-    fullVersion: string;
-    running: boolean;
-    isDefault: boolean;
-  }>;
-  databases: Array<{
-    id: string;
-    label: string;
-    repo: string;
-    installed: boolean;
-    running: boolean;
-    port: number | null;
-    version: string;
-    lastError: string | null;
-  }>;
-  dbUis: Array<{
-    id: string;
-    label: string;
-    installed: boolean;
-    running: boolean;
-    url: string;
-  }>;
-}
+export type DevServerSidebarTab = "status" | "hosts" | "db" | "logs";
 
 interface DevServerSidebarPanelProps {
-  onExpandFull?: () => void;
+  active: boolean;
+  onExpandFullView: () => void;
+  onOpenSwitchEdition?: () => void;
   onAskAi?: (prompt: string) => void;
+  onStatusSummaryChange?: (anyRunning: boolean) => void;
   onToast?: (message: string, tone?: "info" | "success" | "caution" | "danger") => void;
 }
 
-const WEB_SERVERS: Array<{ id: "apache2" | "nginx" | "lighttpd" | "caddy"; label: string }> = [
-  { id: "apache2", label: "Apache" },
-  { id: "nginx", label: "Nginx" },
-  { id: "lighttpd", label: "Lighttpd" },
-  { id: "caddy", label: "Caddy" },
-];
+const ENGINE_LABELS: Record<DevServerWebEngine, string> = {
+  apache: "Apache2",
+  nginx: "Nginx",
+  lighttpd: "Lighttpd",
+  lite: "Lite (php -S)",
+};
 
 /**
- * GitHub-panel-style inline Dev Server sidebar (`next24.md` Phase 8).
- * Matches `GitHubPanel.tsx` layout: compact header strip + swipe-safe `Status | Sites | DB | Logs`.
+ * GitHub-style inline Dev Server sidebar panel (next24.md Phase 4).
+ * Matches GitHubPanel density & tokens: compact header strip + swipe-safe sub-tabs.
+ * Sub-tabs: Status | Hosts | DB | Logs (`Apps` slot reserved for next25.md Softaculous installer).
  */
 export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
-  onExpandFull,
+  active,
+  onExpandFullView,
+  onOpenSwitchEdition,
   onAskAi,
+  onStatusSummaryChange,
   onToast,
 }) => {
+  const ds = useDevServer({ active, onStatusSummaryChange, onToast });
+  const { status } = ds;
+
   const [tab, setTab] = useState<DevServerSidebarTab>("status");
-  const [status, setStatus] = useState<DevServerStatusSnapshot | null>(null);
-  const [v2, setV2] = useState<StackV2Overview | null>(null);
-  const [offlineSnap, setOfflineSnap] = useState<OfflineComponentsSnapshot | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [installState, setInstallState] = useState<DevServerInstallState | null>(null);
-  const [logService, setLogService] = useState<DevServerLogService>("apache");
-  const [logLines, setLogLines] = useState<string[]>([]);
-  const [explorerEngine, setExplorerEngine] = useState<"redis" | "valkey" | "memcached" | "postgresql" | "surreal">("redis");
-  const [explorerQuery, setExplorerQuery] = useState("PING");
-  const [explorerOutput, setExplorerOutput] = useState("");
+  const [hostModalOpen, setHostModalOpen] = useState(false);
+  const [hostName, setHostName] = useState("");
+  const [hostEngine, setHostEngine] = useState<DevServerWebEngine>("apache");
+  const [hostPort, setHostPort] = useState("");
+  const [hostRoot, setHostRoot] = useState("");
+  const [hostSsl, setHostSsl] = useState(false);
+  const [deleteHostTarget, setDeleteHostTarget] = useState<string | null>(null);
 
-  const notify = (msg: string, tone: "info" | "success" | "caution" | "danger" = "info") =>
-    onToast?.(msg, tone);
-
-  const loadAll = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const snap = await opencodeClient.getDevServerStatus();
-      setStatus(snap);
-      if (snap.lastInstall) setInstallState(snap.lastInstall);
-      setActionError(snap.lastActionError || null);
-    } catch {
-      // Keep UI usable even while backend initializes
-    }
-    try {
-      const ov = await opencodeClient.getStackV2Overview();
-      setV2(ov.data);
-    } catch {
-      // Fallback cleanly to v1 status
-    }
-    try {
-      const compSnap = await loadOfflineComponentsSnapshot();
-      setOfflineSnap(compSnap);
-    } catch {
-      // Keep UI usable when manifest is absent
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, []);
-
-  const loadLogs = useCallback(async (svc: DevServerLogService) => {
-    try {
-      const res = await opencodeClient.getDevServerLogs(svc, undefined, 80);
-      setLogLines(res.lines);
-    } catch {
-      setLogLines([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
-
-  useEffect(() => {
-    if (tab === "logs") void loadLogs(logService);
-  }, [tab, logService, loadLogs]);
-
-  // 100% live bidirectional sync via freecode:devserver-updated SSE
-  useEffect(() => {
-    const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ action?: string; lastInstall?: DevServerInstallState }>).detail;
-      if (detail?.lastInstall) setInstallState(detail.lastInstall);
-      if (detail?.action === "install.progress") return;
-      void loadAll(true);
-      if (tab === "logs") void loadLogs(logService);
-    };
-    window.addEventListener("freecode:devserver-updated", handler);
-    return () => window.removeEventListener("freecode:devserver-updated", handler);
-  }, [loadAll, loadLogs, tab, logService]);
-
-  const runService = async (action: "start" | "start-ssl" | "stop" | "restart") => {
-    setBusyKey(action);
-    if (action !== "stop") setActionError(null);
-    triggerHaptic("tap");
-    try {
-      const res = await opencodeClient.controlDevServerService(action, "all");
-      setStatus(res.status);
-      if (!res.ok) {
-        setActionError(res.errorDetail || res.message);
-        notify(res.message, "danger");
-      } else {
-        notify(res.message, "success");
-      }
-      void loadAll(true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Action failed";
-      setActionError(msg);
-      notify(msg, "danger");
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const edition = (nativeBridge.getEditionInfo().currentEdition || status?.pack.edition || "lite").toUpperCase();
-  const activeEngine = v2?.config.activeWebServer ?? "apache2";
-  const activeHttp = status?.services.apache.running
-    ? status.services.apache
-    : status?.services.lite.running
-      ? status.services.lite
-      : null;
-  const activeUrl = activeHttp
-    ? `http://${status?.config.bindMode === "lan" ? "localhost" : "127.0.0.1"}:${activeHttp.port ?? status?.config.defaultPort ?? 8080}/`
-    : "";
-  const anyRunning = Boolean(
-    status &&
-      (status.services.apache.running ||
-        status.services["php-fpm"].running ||
-        status.services.mariadb.running ||
-        status.services.lite.running),
-  );
+  const [newDbOpen, setNewDbOpen] = useState(false);
+  const [newDbName, setNewDbName] = useState("");
+  const [dropDbTarget, setDropDbTarget] = useState<string | null>(null);
 
   const tabs: Array<{ id: DevServerSidebarTab; label: string }> = [
     { id: "status", label: "Status" },
-    { id: "sites", label: `Sites (${v2?.config.sites.length ?? status?.effectiveHosts.length ?? 0})` },
-    { id: "db", label: "DB" },
+    { id: "hosts", label: status?.effectiveHosts.length ? `Hosts (${status.effectiveHosts.length})` : "Hosts" },
+    { id: "db", label: ds.databases.length ? `DB (${ds.databases.length})` : "DB" },
     { id: "logs", label: "Logs" },
   ];
 
+  const webEngines: Array<{ key: DevServerWebEngine; label: string; svc?: DevServerServiceStatus }> = status
+    ? [
+        { key: "apache", label: ENGINE_LABELS.apache, svc: status.services.apache },
+        { key: "nginx", label: ENGINE_LABELS.nginx, svc: status.services.nginx },
+        { key: "lighttpd", label: ENGINE_LABELS.lighttpd, svc: status.services.lighttpd },
+        { key: "lite", label: ENGINE_LABELS.lite, svc: status.services.lite },
+      ]
+    : [];
+
+  const backends: Array<{ key: "php-fpm" | "mariadb"; label: string; svc?: DevServerServiceStatus }> = status
+    ? [
+        { key: "php-fpm", label: "PHP-FPM", svc: status.services["php-fpm"] },
+        { key: "mariadb", label: "MariaDB", svc: status.services.mariadb },
+      ]
+    : [];
+
+  const submitNewHost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await opencodeClient.createDevServerHost({
+        name: hostName.trim(),
+        engine: hostEngine,
+        port: hostPort.trim() ? Number(hostPort) : undefined,
+        root: hostRoot.trim() || status?.config.defaultRoot || "",
+        ssl: hostSsl,
+        framework: "auto",
+      });
+      ds.setStatus(res.status);
+      setHostModalOpen(false);
+      ds.notify(`Created host ${hostName.trim()} (${hostEngine})`, "success");
+    } catch (err) {
+      ds.notify(err instanceof Error ? err.message : "Host creation failed", "danger");
+    }
+  };
+
+  const handleCreateDb = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await opencodeClient.createDevServerDatabase(newDbName.trim());
+      if (res.ok) {
+        ds.notify(`Created database ${newDbName.trim()}`, "success");
+        setNewDbOpen(false);
+        setNewDbName("");
+        void ds.loadDatabases();
+      } else {
+        ds.notify(res.error || "Database creation failed", "danger");
+      }
+    } catch (err) {
+      ds.notify(err instanceof Error ? err.message : "Database creation failed", "danger");
+    }
+  };
+
+  const logChips: Array<{ id: DevServerLogService; label: string }> = [
+    { id: "apache", label: "Apache" },
+    { id: "nginx", label: "Nginx" },
+    { id: "lighttpd", label: "Lighttpd" },
+    { id: "lite", label: "Lite" },
+    { id: "php-fpm", label: "FPM" },
+    { id: "mariadb", label: "DB" },
+    { id: "host", label: "Host" },
+  ];
+
+  const renderEngineRow = (label: string, key: "apache" | "nginx" | "lighttpd" | "lite" | "php-fpm" | "mariadb", svc?: DevServerServiceStatus) => {
+    const installed = Boolean(svc?.installed);
+    const running = Boolean(svc?.running);
+    const activePort = svc?.activePort ?? svc?.port;
+    const isWeb = key === "apache" || key === "nginx" || key === "lighttpd" || key === "lite";
+    return (
+      <div
+        key={key}
+        className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] px-2.5 py-2 flex items-center gap-2"
+      >
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            running
+              ? "bg-emerald-500 animate-pulse"
+              : installed
+                ? "bg-[var(--fc-text-muted)]"
+                : "bg-[var(--fc-danger)]/70"
+          }`}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[12px] font-semibold text-[var(--fc-text-primary)] truncate">
+              {label}
+            </span>
+            {svc?.version && (
+              <span className="text-[9.5px] fc-mono text-[var(--fc-text-muted)] shrink-0">
+                v{svc.version}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 text-[10px] text-[var(--fc-text-muted)] min-w-0">
+            {isWeb && activePort ? (
+              running && svc?.url ? (
+                <button
+                  type="button"
+                  onClick={() => ds.openPreview(svc.url!)}
+                  className="fc-focus-ring inline-flex items-center gap-0.5 text-emerald-500 font-semibold fc-mono hover:underline"
+                >
+                  :{activePort}
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </button>
+              ) : (
+                <span className="fc-mono">:{activePort}</span>
+              )
+            ) : (
+              <span>{running ? "running" : installed ? "ready" : "missing"}</span>
+            )}
+            {svc?.autoFallback && svc.preferredPort && (
+              <span
+                title={svc.reason || "Port auto-switched"}
+                className="px-1 rounded bg-[var(--fc-caution-soft)] text-[var(--fc-caution)] font-semibold fc-mono"
+              >
+                {svc.preferredPort}→{activePort}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {running ? (
+            <>
+              <button
+                type="button"
+                disabled={ds.busy}
+                aria-label={`Restart ${label}`}
+                title={`Restart ${label}`}
+                onClick={() => void ds.runAction("restart", key)}
+                className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] disabled:opacity-50"
+              >
+                <RotateCw className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                disabled={ds.busy}
+                aria-label={`Stop ${label}`}
+                title={`Stop ${label}`}
+                onClick={() => void ds.runAction("stop", key)}
+                className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-danger)] hover:bg-[var(--fc-danger-soft)] disabled:opacity-50"
+              >
+                <Square className="w-3 h-3" />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={ds.busy || !installed}
+              aria-label={`Start ${label}`}
+              title={installed ? `Start ${label}` : `${label} not installed`}
+              onClick={() => void ds.runAction("start", key)}
+              className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)] disabled:opacity-40"
+            >
+              <Play className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="flex flex-col min-h-0 flex-1">
-      {/* Compact Header Strip (mirrors GitHubPanel.tsx) */}
+    <div className="flex flex-col min-h-0">
+      {/* Compact GitHub-style header strip */}
       <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-1.5 shrink-0">
         <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[9.5px] font-bold text-[var(--fc-accent)] shrink-0">
-          {edition}
+          {ds.displayEdition}
         </span>
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[9.5px] font-medium text-[var(--fc-text-secondary)] truncate">
+        <span
+          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] border text-[9.5px] font-semibold truncate ${
+            status?.config.bindMode === "lan"
+              ? "border-[var(--fc-caution)]/45 bg-[var(--fc-caution-soft)] text-[var(--fc-caution)]"
+              : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-secondary)]"
+          }`}
+        >
           {status?.config.bindMode === "lan" ? <Globe className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
-          {status?.config.bindMode === "lan" ? "LAN" : "Local"}
-        </span>
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[9.5px] font-medium text-[var(--fc-text-secondary)] shrink-0">
-          <HardDrive className="w-2.5 h-2.5" />
-          Disk: {formatBytesCompact(offlineSnap?.totalInstalledBytes ?? 0)}
+          {status?.config.bindMode === "lan" ? "LAN" : "Localhost"}
         </span>
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             aria-label="Refresh Dev Server sidebar"
             onClick={() => {
+              void ds.refreshStatus();
               triggerHaptic("tick");
-              void loadAll();
             }}
             className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${ds.loading ? "animate-spin" : ""}`} />
           </button>
-          {onExpandFull && (
-            <button
-              type="button"
-              aria-label="Expand full Dev Server view"
-              title="Expand full view"
-              onClick={() => {
-                triggerHaptic("tick");
-                onExpandFull();
-              }}
-              className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            aria-label="Expand full Dev Server view"
+            title="Expand full view"
+            onClick={() => {
+              triggerHaptic("tick");
+              onExpandFullView();
+            }}
+            className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* Swipe-safe horizontal sub-tabs */}
+      {/* Swipe-safe horizontal sub-tabs (exact GitHubPanel style) */}
       <div className="px-2.5 pb-2 shrink-0">
         <div
           role="tablist"
@@ -292,544 +320,555 @@ export const DevServerSidebarPanel: React.FC<DevServerSidebarPanelProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto fc-scroll px-2.5 pb-3 space-y-2.5">
+      <div className="px-2.5 pb-3 space-y-2.5">
+        {ds.error && (
+          <div className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-danger)]/40 bg-[var(--fc-danger-soft)] px-2 py-1.5 text-[11px] text-[var(--fc-danger)] flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="break-words">{ds.error}</span>
+          </div>
+        )}
+
+        {/* TAB 1: STATUS (4 parallel web engines + 2 shared backends + settings + installer) */}
         {tab === "status" && (
           <>
-            {/* Live Running URL Strip */}
-            {activeHttp && (
-              <div className="rounded-[var(--fc-radius-md)] border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                  <span className="text-[10px] font-bold uppercase text-emerald-500">Running</span>
-                  <span className="text-[10.5px] fc-mono text-[var(--fc-text-primary)] truncate">{activeUrl}</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => window.open(activeUrl, "_blank", "noopener,noreferrer")}
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-sm)] bg-emerald-500 text-white text-[10px] font-semibold"
-                  >
-                    <ExternalLink className="w-2.5 h-2.5" />
-                    Open
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void nativeBridge.writeClipboard(activeUrl);
-                      notify("URL copied", "success");
-                    }}
-                    className="fc-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-surface)] text-[10px] font-medium text-[var(--fc-text-primary)]"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                    Copy
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Persistent Error Card */}
-            {actionError && (
-              <div role="alert" className="rounded-[var(--fc-radius-md)] border border-[var(--fc-danger)]/45 bg-[var(--fc-danger-soft)] p-2 space-y-1.5">
-                <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold text-[var(--fc-danger)]">
-                  <span className="inline-flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3 shrink-0" />
-                    Start failed
-                  </span>
-                  {onAskAi && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAskAi(`Dev Server failed to start:\n\`\`\`\n${actionError.slice(0, 1200)}\n\`\`\`\nPlease fix it.`)
-                      }
-                      className="fc-focus-ring inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[9.5px] font-semibold"
-                    >
-                      <Sparkles className="w-2.5 h-2.5" />
-                      Ask AI
-                    </button>
-                  )}
-                </div>
-                <pre className="max-h-20 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] p-1.5 text-[9.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
-                  {actionError}
-                </pre>
-              </div>
-            )}
-
-            {/* Quick action row */}
-            <div className="grid grid-cols-4 gap-1">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={busyKey !== null}
-                onClick={() => void runService("start")}
-                className="fc-focus-ring inline-flex items-center justify-center gap-1 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10.5px] font-semibold disabled:opacity-50"
+                disabled={ds.busy}
+                onClick={() => void ds.runAction("start", "all")}
+                className="fc-focus-ring flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11px] font-semibold disabled:opacity-50"
               >
-                {busyKey === "start" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                <Play className="w-3 h-3" />
                 Start
               </button>
               <button
                 type="button"
-                disabled={busyKey !== null}
-                onClick={() => void runService("start-ssl")}
-                className="fc-focus-ring inline-flex items-center justify-center gap-1 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[var(--fc-text-primary)] text-[10.5px] font-medium disabled:opacity-50"
+                disabled={ds.busy}
+                onClick={() => void ds.runAction("start-ssl", "all")}
+                className="fc-focus-ring inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-primary)] text-[11px] font-medium disabled:opacity-50"
               >
                 <ShieldCheck className="w-3 h-3" />
                 SSL
               </button>
               <button
                 type="button"
-                disabled={busyKey !== null}
-                onClick={() => void runService("restart")}
-                className="fc-focus-ring inline-flex items-center justify-center py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] text-[var(--fc-text-primary)] text-[10.5px]"
-                aria-label="Restart server"
-              >
-                <RotateCw className={`w-3 h-3 ${busyKey === "restart" ? "animate-spin" : ""}`} />
-              </button>
-              <button
-                type="button"
-                disabled={busyKey !== null || !anyRunning}
-                onClick={() => void runService("stop")}
-                className="fc-focus-ring inline-flex items-center justify-center py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-danger)]/35 bg-[var(--fc-danger-soft)] text-[var(--fc-danger)] text-[10.5px] disabled:opacity-40"
-                aria-label="Stop server"
+                disabled={ds.busy || !ds.anyRunning}
+                onClick={() => void ds.runAction("stop", "all")}
+                className="fc-focus-ring inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-danger)]/35 bg-[var(--fc-danger-soft)] text-[var(--fc-danger)] text-[11px] font-medium disabled:opacity-50"
               >
                 <Square className="w-3 h-3" />
+                Stop All
               </button>
             </div>
 
-            {/* Web Server Engine Picker (4 pluggable engines) */}
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
-                Web Server
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)] px-0.5">
+                Web Engines (Parallel)
               </div>
-              <div className="grid grid-cols-2 gap-1">
-                {WEB_SERVERS.map((ws) => (
-                  <button
-                    key={ws.id}
-                    type="button"
-                    disabled={busyKey !== null}
-                    onClick={async () => {
-                      setBusyKey(`ws-${ws.id}`);
-                      try {
-                        const res = await opencodeClient.switchWebServerEngine(ws.id);
-                        notify(res.ok ? `Switched to ${ws.label}` : res.output || "Switch failed", res.ok ? "success" : "danger");
-                        void loadAll(true);
-                      } catch (err) {
-                        notify(err instanceof Error ? err.message : "Switch failed", "danger");
-                      } finally {
-                        setBusyKey(null);
-                      }
-                    }}
-                    className={`fc-focus-ring px-2 py-1 rounded-[var(--fc-radius-sm)] border text-[10.5px] font-semibold text-left truncate ${
-                      activeEngine === ws.id
-                        ? "border-[var(--fc-accent)]/50 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                        : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-secondary)]"
-                    }`}
-                  >
-                    {ws.label}
-                  </button>
-                ))}
-              </div>
+              {webEngines.map((item) => renderEngineRow(item.label, item.key, item.svc))}
             </div>
 
-            {/* 5x Isolated PHP Version Picker */}
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
-                PHP Version
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)] px-0.5">
+                Shared Backends
               </div>
-              <div className="grid grid-cols-5 gap-1">
-                {(v2?.phpVersions ?? ["8.5", "8.4", "8.3", "8.2", "8.1"].map((m) => ({
-                  minor: m,
-                  installed: m === "8.5" && Boolean(status?.services["php-fpm"].installed),
-                  isDefault: m === "8.5",
-                }))).map((pv) => (
-                  <button
-                    key={pv.minor}
-                    type="button"
-                    disabled={busyKey !== null}
-                    title={pv.installed ? `Use PHP ${pv.minor}` : `Install PHP ${pv.minor}`}
-                    onClick={async () => {
-                      setBusyKey(`php-${pv.minor}`);
-                      try {
-                        if (pv.installed) {
-                          await opencodeClient.setDefaultPhpVersion(pv.minor);
-                          notify(`Default PHP set to ${pv.minor}`, "success");
-                        } else {
-                          const res = await opencodeClient.installPhpVersion(pv.minor);
-                          notify(res.ok ? `Installed PHP ${res.fullVersion}` : res.error || "PHP install failed", res.ok ? "success" : "danger");
-                        }
-                        void loadAll(true);
-                      } catch (err) {
-                        notify(err instanceof Error ? err.message : "PHP action failed", "danger");
-                      } finally {
-                        setBusyKey(null);
-                      }
-                    }}
-                    className={`fc-focus-ring py-1 rounded-[var(--fc-radius-sm)] border text-[10px] font-semibold flex flex-col items-center gap-0.5 ${
-                      pv.isDefault
-                        ? "border-[var(--fc-accent)]/50 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                        : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-secondary)]"
-                    }`}
-                  >
-                    <span>{pv.minor}</span>
-                    <span className={`w-1.5 h-1.5 rounded-full ${pv.installed ? "bg-emerald-500" : "bg-[var(--fc-text-muted)]/40"}`} />
-                  </button>
-                ))}
-              </div>
+              {backends.map((item) => renderEngineRow(item.label, item.key, item.svc))}
             </div>
 
-            {/* Modular Per-Component Offline Pack Controls (next25.md Phase 4) */}
-            <OfflineComponentsSection
-              snapshot={offlineSnap}
-              compact
-              onRefresh={() => loadAll(true)}
-              onDownloadFallback={async (cid) => {
-                const res = await opencodeClient.installDevServerStack([cid]);
-                notify(res.ok ? `Installed ${cid}` : res.error || "Download failed", res.ok ? "success" : "danger");
-                void loadAll(true);
-              }}
-              onToast={onToast}
-            />
-
-            {/* Missing Pack / Offline Extract Controls */}
+            {/* Missing Pack / Live Streaming Installer */}
             {status && status.pack.missingPackages.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {nativeBridge.isAndroidHost() &&
-                  (edition === "HYBRID" || edition === "FULL") &&
-                  (offlineSnap?.schemaVersion ?? 0) < 3 && (
+              <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2 space-y-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {ds.canExtractOfflinePack && (
+                    <button
+                      type="button"
+                      disabled={ds.busy || ds.extracting || ds.isInstallRunning}
+                      onClick={() => void ds.handleExtractOfflinePack()}
+                      className="fc-focus-ring flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[10.5px] font-semibold disabled:opacity-60"
+                    >
+                      {ds.extracting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Package className="w-3 h-3" />}
+                      {ds.extracting ? "Extracting..." : "Extract Pack"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={busyKey !== null}
-                    onClick={() => {
-                      setBusyKey("extract");
-                      try {
-                        const res = nativeBridge.extractDevServerPack();
-                        notify(res.message, res.ok ? "success" : "danger");
-                        void loadAll(true);
-                      } finally {
-                        setBusyKey(null);
-                      }
-                    }}
-                    className="fc-focus-ring flex-1 py-1 px-2 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[10px] font-semibold"
+                    disabled={ds.busy || ds.extracting || ds.isInstallRunning}
+                    onClick={() => void ds.handleInstallMissing()}
+                    className="fc-focus-ring flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10.5px] font-semibold disabled:opacity-70"
                   >
-                    Extract Offline Pack
+                    {ds.isInstallRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                    {ds.isInstallRunning
+                      ? `${ds.installState?.percent ?? 0}%`
+                      : `Install (${status.pack.missingPackages.length})`}
                   </button>
+                </div>
+                {ds.showInstallBox && (ds.isInstallRunning || ds.installState?.error || ds.installOutput || (ds.installState && ds.installState.lines.length > 0)) && (
+                  <div role="status" aria-live="polite" className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[10px] text-[var(--fc-text-secondary)]">
+                      <span className="truncate font-medium">{ds.installState?.step || "Installing..."}</span>
+                      <span className="fc-mono shrink-0 ml-1">{ds.installState?.percent ?? 0}%</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[var(--fc-bg-hover)] overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-200 ${
+                          ds.installState?.error
+                            ? "bg-[var(--fc-danger)]"
+                            : ds.installState?.ok
+                              ? "bg-emerald-500"
+                              : "bg-[var(--fc-accent)]"
+                        }`}
+                        style={{ width: `${Math.max(0, Math.min(100, ds.installState?.percent ?? 0))}%` }}
+                      />
+                    </div>
+                    {ds.installState?.error && (
+                      <div className="text-[10px] text-[var(--fc-danger)] break-words">
+                        {ds.installState.error}
+                      </div>
+                    )}
+                    <pre className="max-h-24 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-1.5 text-[9.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
+                      {(ds.installState?.lines?.length ? ds.installState.lines.join("\n") : ds.installOutput) || "Waiting..."}
+                    </pre>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  disabled={busyKey !== null}
-                  onClick={async () => {
-                    setBusyKey("install-stack");
-                    try {
-                      const res = await opencodeClient.installDevServerStack(status.pack.missingPackages);
-                      notify(res.ok ? "Stack installed!" : res.error || "Install failed", res.ok ? "success" : "danger");
-                      void loadAll(true);
-                    } finally {
-                      setBusyKey(null);
-                    }
-                  }}
-                  className="fc-focus-ring flex-1 py-1 px-2 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10px] font-semibold"
-                >
-                  Install ({status.pack.missingPackages.length})
-                </button>
               </div>
             )}
 
-            {/* Compact Security / Profile / SSL Row */}
-            {status && (
-              <div className="grid grid-cols-3 gap-1 pt-1 border-t border-[var(--fc-border)]">
+            {/* Compact Default Engine & Quick Settings */}
+            <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2.5 space-y-2.5">
+              <div className="space-y-1">
+                <div className="text-[10.5px] font-medium text-[var(--fc-text-secondary)]">Default Engine</div>
+                <SegmentedControl<DevServerWebEngine>
+                  ariaLabel="Default web engine"
+                  value={status?.config.defaultEngine ?? "apache"}
+                  options={[
+                    { value: "apache", label: "Apache" },
+                    { value: "nginx", label: "Nginx" },
+                    { value: "lighttpd", label: "Lighttpd" },
+                  ]}
+                  onChange={(defaultEngine) =>
+                    void ds.handleSettingsPatch({ defaultEngine }, `Default engine: ${ENGINE_LABELS[defaultEngine]}`)
+                  }
+                />
+              </div>
+
+              <CustomSwitch
+                label="Auto Free Port"
+                description="Shift automatically if port is busy"
+                checked={status?.config.autoPort !== false}
+                onChange={(autoPort) =>
+                  void ds.handleSettingsPatch({ autoPort }, autoPort ? "Auto free port enabled" : "Strict port mode")
+                }
+              />
+
+              <CustomSwitch
+                label="Allow LAN (0.0.0.0)"
+                description="Off = localhost loopback only"
+                checked={status?.config.bindMode === "lan"}
+                onChange={(lan) =>
+                  void ds.handleSettingsPatch(
+                    { bindMode: lan ? "lan" : "localhost" },
+                    lan ? "LAN sharing enabled" : "Locked to localhost",
+                  )
+                }
+              />
+
+              <div className="space-y-1">
+                <div className="text-[10.5px] font-medium text-[var(--fc-text-secondary)]">PHP Profile</div>
+                <SegmentedControl<DevServerPhpProfile>
+                  ariaLabel="PHP profile"
+                  value={status?.config.phpProfile ?? "laravel-dev"}
+                  options={[
+                    { value: "laravel-dev", label: "Laravel Dev" },
+                    { value: "hardened", label: "Hardened" },
+                  ]}
+                  onChange={(phpProfile) =>
+                    void ds.handleSettingsPatch({ phpProfile }, `PHP profile: ${phpProfile}`)
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--fc-border)] text-[10.5px]">
                 <button
                   type="button"
-                  onClick={() =>
-                    void opencodeClient
-                      .updateDevServerSettings({
-                        bindMode: status.config.bindMode === "lan" ? "localhost" : "lan",
-                      })
-                      .then(() => loadAll(true))
-                  }
-                  className="fc-focus-ring py-1 px-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[9.5px] font-medium text-[var(--fc-text-secondary)] truncate"
-                >
-                  {status.config.bindMode === "lan" ? "LAN: ON" : "Allow LAN"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void opencodeClient
-                      .updateDevServerSettings({
-                        phpProfile: status.config.phpProfile === "hardened" ? "laravel-dev" : "hardened",
-                      })
-                      .then(() => loadAll(true))
-                  }
-                  className="fc-focus-ring py-1 px-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[9.5px] font-medium text-[var(--fc-text-secondary)] truncate"
-                >
-                  {status.config.phpProfile === "hardened" ? "Hardened" : "Laravel Dev"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void opencodeClient
-                      .updateDevServerSettings({ renewSsl: true })
-                      .then(() => {
-                        notify("SSL renewed", "success");
-                        void loadAll(true);
-                      })
-                  }
-                  className="fc-focus-ring py-1 px-1 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[9.5px] font-medium text-[var(--fc-text-secondary)] truncate"
+                  disabled={ds.busy}
+                  onClick={() => void ds.handleSettingsPatch({ renewSsl: true }, "SSL cert renewed")}
+                  className="fc-focus-ring text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)] font-medium"
                 >
                   Renew SSL
                 </button>
+                {onOpenSwitchEdition && (
+                  <button
+                    type="button"
+                    onClick={onOpenSwitchEdition}
+                    className="fc-focus-ring text-[var(--fc-accent)] font-semibold hover:underline"
+                  >
+                    Switch Edition
+                  </button>
+                )}
               </div>
-            )}
-
-            {/* Live Install Progress */}
-            {installState && (installState.running || installState.error) && (
-              <div className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] p-2 space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-medium text-[var(--fc-text-primary)]">
-                  <span className="truncate">{installState.step || "Installing..."}</span>
-                  <span className="fc-mono">{installState.percent}%</span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-[var(--fc-bg-hover)] overflow-hidden">
-                  <div
-                    className={`h-full ${installState.error ? "bg-[var(--fc-danger)]" : "bg-[var(--fc-accent)]"}`}
-                    style={{ width: `${Math.max(0, Math.min(100, installState.percent))}%` }}
-                  />
-                </div>
-              </div>
-            )}
+            </div>
           </>
         )}
 
-        {tab === "sites" && (
+        {/* TAB 2: HOSTS */}
+        {tab === "hosts" && (
           <div className="space-y-2">
-            {(v2?.config.sites ?? status?.effectiveHosts.map((h) => ({
-              name: h.name,
-              kind: "php" as const,
-              port: h.port,
-              ssl: h.ssl,
-              framework: h.resolvedFramework,
-              phpVersion: "8.5",
-              upstreamUrl: "",
-            })) ?? []).map((s) => (
-              <div
-                key={s.name}
-                className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] p-2 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[12px] font-semibold text-[var(--fc-text-primary)] truncate">{s.name}</span>
-                    <span className="text-[10px] fc-mono text-[var(--fc-text-muted)]">:{s.port}</span>
-                    {s.ssl && (
-                      <span className="px-1 py-0.5 rounded-[var(--fc-radius-pill)] bg-emerald-500/15 text-emerald-500 text-[9px] font-semibold">
-                        SSL
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[10px] fc-mono text-[var(--fc-text-muted)] truncate">
-                    {s.kind === "proxy" ? `proxy -> ${s.upstreamUrl}` : s.kind === "static" ? "static" : `${s.framework} · PHP ${s.phpVersion}`}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label={`Open ${s.name}`}
-                  onClick={() => window.open(`http://127.0.0.1:${s.port}/`, "_blank", "noopener,noreferrer")}
-                  className="fc-focus-ring p-1.5 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)] shrink-0"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-            {onExpandFull && (
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
+                Virtual Hosts
+              </span>
               <button
                 type="button"
-                onClick={onExpandFull}
-                className="fc-focus-ring w-full py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[11px] font-semibold"
+                onClick={() => {
+                  setHostName("");
+                  setHostEngine(status?.config.defaultEngine ?? "apache");
+                  setHostPort("");
+                  setHostRoot(status?.config.defaultRoot || "");
+                  setHostSsl(false);
+                  setHostModalOpen(true);
+                }}
+                className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[10.5px] font-semibold"
               >
-                Manage / Add Sites
+                <Plus className="w-3 h-3" />
+                New Host
               </button>
+            </div>
+            {(status?.effectiveHosts ?? []).map((h) => (
+              <div
+                key={h.name}
+                className="rounded-[var(--fc-radius-md)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] p-2 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[12px] font-semibold text-[var(--fc-text-primary)] truncate">
+                      {h.name}
+                    </span>
+                    <span className="px-1 py-0.5 rounded bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[9px] fc-mono text-[var(--fc-text-secondary)] uppercase">
+                      {h.engine || "apache"}
+                    </span>
+                    <span className="text-[10.5px] fc-mono text-[var(--fc-text-muted)]">
+                      :{h.activePort ?? h.port}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`Open ${h.name}`}
+                      onClick={() => ds.openPreview(h.ssl ? h.sslUrl : h.url)}
+                      className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-accent)] hover:bg-[var(--fc-accent-soft)]"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                    {h.name !== "default" && (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${h.name}`}
+                        onClick={() => setDeleteHostTarget(h.name)}
+                        className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="text-[10px] fc-mono text-[var(--fc-text-muted)] truncate">
+                  {h.resolvedFramework} · {h.docRoot}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* TAB 3: DB */}
+        {tab === "db" && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-1.5">
+              {status?.dbUi.adminerInstalled && (
+                <button
+                  type="button"
+                  onClick={() => ds.openPreview(status.dbUi.adminerUrl)}
+                  className="fc-focus-ring flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[var(--fc-accent)] text-[10.5px] font-semibold"
+                >
+                  <Database className="w-3 h-3" />
+                  Adminer
+                </button>
+              )}
+              {status?.dbUi.phpmyadminInstalled && (
+                <button
+                  type="button"
+                  onClick={() => ds.openPreview(status.dbUi.phpmyadminUrl)}
+                  className="fc-focus-ring flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-primary)] text-[10.5px] font-semibold"
+                >
+                  <Database className="w-3 h-3" />
+                  phpMyAdmin
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
+                MariaDB Schemas
+              </span>
+              <button
+                type="button"
+                disabled={!status?.services.mariadb.running}
+                onClick={() => setNewDbOpen(true)}
+                className="fc-focus-ring inline-flex items-center gap-1 px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[10.5px] font-semibold disabled:opacity-40"
+              >
+                <Plus className="w-3 h-3" />
+                New DB
+              </button>
+            </div>
+
+            {ds.dbError ? (
+              <div className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] px-2 py-2 text-[11px] text-[var(--fc-text-muted)]">
+                {ds.dbError}
+              </div>
+            ) : ds.databases.length === 0 ? (
+              <div className="text-[11px] text-[var(--fc-text-muted)] px-1">No databases yet.</div>
+            ) : (
+              <div className="space-y-1">
+                {ds.databases.map((db) => (
+                  <div
+                    key={db}
+                    className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] px-2 py-1.5 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-[11.5px] fc-mono text-[var(--fc-text-primary)] truncate">{db}</span>
+                    {!["mysql", "information_schema", "performance_schema", "sys"].includes(db) && (
+                      <button
+                        type="button"
+                        aria-label={`Drop ${db}`}
+                        onClick={() => setDropDbTarget(db)}
+                        className="fc-focus-ring p-0.5 text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}
 
-        {tab === "db" && (
-          <div className="space-y-2.5">
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
-                Databases (8)
-              </div>
-              {(v2?.databases ?? []).map((db) => (
-                <div
-                  key={db.id}
-                  className="rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-elevated)] px-2 py-1.5 flex items-center justify-between gap-2"
+        {/* TAB 4: LOGS */}
+        {tab === "logs" && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-1 overflow-x-auto fc-scroll-x pb-0.5">
+              {logChips.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => {
+                    ds.setLogService(chip.id);
+                    if (chip.id === "host" && !ds.logHost && status?.effectiveHosts[0]) {
+                      ds.setLogHost(status.effectiveHosts[0].name);
+                    }
+                  }}
+                  className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] text-[10px] font-semibold whitespace-nowrap shrink-0 border ${
+                    ds.logService === chip.id
+                      ? "bg-[var(--fc-accent-soft)] border-[var(--fc-accent)]/40 text-[var(--fc-accent)]"
+                      : "bg-[var(--fc-bg-canvas)] border-[var(--fc-border)] text-[var(--fc-text-secondary)]"
+                  }`}
                 >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        db.running ? "bg-emerald-500 animate-pulse" : db.installed ? "bg-[var(--fc-text-muted)]" : "bg-[var(--fc-danger)]/50"
-                      }`}
-                    />
-                    <span className="text-[11.5px] font-medium text-[var(--fc-text-primary)] truncate">{db.label}</span>
-                    {db.port && <span className="text-[9.5px] fc-mono text-[var(--fc-text-muted)]">:{db.port}</span>}
-                  </div>
-                  {db.installed && db.id !== "sqlite" ? (
-                    <button
-                      type="button"
-                      aria-label={db.running ? `Stop ${db.label}` : `Start ${db.label}`}
-                      onClick={async () => {
-                        const res = await opencodeClient.controlDatabaseEngine(db.id, db.running ? "stop" : "start");
-                        notify(res.ok ? `${db.label} ${db.running ? "stopped" : "started"}` : res.error || "Failed", res.ok ? "success" : "danger");
-                        void loadAll(true);
-                      }}
-                      className="fc-focus-ring p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-secondary)] hover:bg-[var(--fc-bg-hover)]"
-                    >
-                      {db.running ? <Square className="w-3 h-3 text-[var(--fc-danger)]" /> : <Play className="w-3 h-3 text-emerald-500" />}
-                    </button>
-                  ) : !db.installed ? (
-                    <button
-                      type="button"
-                      disabled={busyKey !== null}
-                      onClick={async () => {
-                        setBusyKey(`db-inst-${db.id}`);
-                        try {
-                          const res = await opencodeClient.controlDatabaseEngine(db.id, "install");
-                          notify(res.ok ? `Installed ${db.label}` : res.error || "Install failed", res.ok ? "success" : "danger");
-                          void loadAll(true);
-                        } finally {
-                          setBusyKey(null);
-                        }
-                      }}
-                      className="fc-focus-ring px-1.5 py-0.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent-soft)] text-[var(--fc-accent)] text-[9.5px] font-semibold"
-                    >
-                      {busyKey === `db-inst-${db.id}` ? "..." : "Install"}
-                    </button>
-                  ) : null}
-                </div>
+                  {chip.label}
+                </button>
               ))}
             </div>
 
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)] flex items-center gap-1">
-                <Database className="w-3 h-3" />
-                Web Controllers
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {(v2?.dbUis ?? []).map((ui) => (
-                  <button
-                    key={ui.id}
-                    type="button"
-                    disabled={!ui.installed}
-                    onClick={async () => {
-                      const res = await opencodeClient.controlDbUi(ui.id, "open");
-                      if (res.ok && res.url) window.open(res.url, "_blank", "noopener,noreferrer");
-                      else notify(res.error || "Unavailable", "danger");
-                    }}
-                    className={`fc-focus-ring px-2 py-1 rounded-[var(--fc-radius-pill)] border text-[10px] font-semibold ${
-                      ui.installed
-                        ? "border-[var(--fc-accent)]/40 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                        : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-muted)] opacity-60"
-                    }`}
-                  >
-                    {ui.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {/* Built-in Quick DB Explorer */}
-            <div className="space-y-1.5 pt-1 border-t border-[var(--fc-border)]">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fc-text-muted)]">
-                Quick Explorer
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {(["redis", "valkey", "memcached", "postgresql", "surreal"] as const).map((eng) => (
-                  <button
-                    key={eng}
-                    type="button"
-                    onClick={() => {
-                      setExplorerEngine(eng);
-                      setExplorerQuery(eng === "memcached" ? "stats" : eng === "redis" || eng === "valkey" ? "PING" : "SELECT 1;");
-                    }}
-                    className={`fc-focus-ring px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] border text-[9.5px] font-semibold ${
-                      explorerEngine === eng
-                        ? "border-[var(--fc-accent)]/50 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                        : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-secondary)]"
-                    }`}
-                  >
-                    {eng}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1">
-                <input
-                  type="text"
-                  aria-label="DB Explorer query"
-                  value={explorerQuery}
-                  onChange={(e) => setExplorerQuery(e.target.value)}
-                  className="fc-focus-ring flex-1 min-w-0 px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-canvas)] border border-[var(--fc-border)] text-[10.5px] fc-mono text-[var(--fc-text-primary)]"
-                />
+            <pre className="max-h-56 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-2 text-[10px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
+              {ds.logLines.length > 0 ? ds.logLines.join("\n") : `No entries in ${ds.logFileName || `${ds.logService}.log`}.`}
+            </pre>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await opencodeClient.clearDevServerLogs(ds.logService, ds.logHost || undefined);
+                    ds.notify("Logs cleared", "success");
+                    void ds.loadLogs(ds.logService, ds.logHost || undefined);
+                  } catch (err) {
+                    ds.notify(err instanceof Error ? err.message : "Clear failed", "danger");
+                  }
+                }}
+                className="fc-focus-ring px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[10.5px] font-medium text-[var(--fc-text-primary)]"
+              >
+                Clear
+              </button>
+              {onAskAi && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const res = await opencodeClient.queryDatabaseExplorer(explorerEngine, { query: explorerQuery });
-                    setExplorerOutput(res.ok ? res.reply || res.output || "OK" : res.error || "Query failed");
+                  onClick={() => {
+                    const tail = ds.logLines.slice(-30).join("\n") || "(empty log)";
+                    onAskAi(
+                      `Analyze my FREE-CODE Dev Server (${ds.logService}) error log and suggest/apply the exact fix:\n\`\`\`\n${tail}\n\`\`\``,
+                    );
                   }}
-                  className="fc-focus-ring px-2 py-1 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10px] font-semibold shrink-0"
+                  className="fc-focus-ring flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[10.5px] font-semibold"
                 >
-                  Run
+                  <Sparkles className="w-3 h-3" />
+                  Debug with AI
                 </button>
-              </div>
-              {explorerOutput && (
-                <pre className="max-h-24 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-1.5 text-[9.5px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
-                  {explorerOutput}
-                </pre>
               )}
             </div>
           </div>
         )}
 
-        {tab === "logs" && (
-          <div className="space-y-2">
-            <div className="flex items-center gap-1 flex-wrap">
-              {(["apache", "php-fpm", "mariadb"] as const).map((svc) => (
-                <button
-                  key={svc}
-                  type="button"
-                  onClick={() => setLogService(svc)}
-                  className={`fc-focus-ring px-2 py-0.5 rounded-[var(--fc-radius-pill)] border text-[10px] font-semibold ${
-                    logService === svc
-                      ? "border-[var(--fc-accent)]/50 bg-[var(--fc-accent-soft)] text-[var(--fc-accent)]"
-                      : "border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[var(--fc-text-secondary)]"
-                  }`}
-                >
-                  {svc}
-                </button>
-              ))}
-              <button
-                type="button"
-                aria-label="Clear logs"
-                onClick={async () => {
-                  await opencodeClient.clearDevServerLogs(logService);
-                  setLogLines([]);
-                  notify("Logs cleared", "success");
-                }}
-                className="fc-focus-ring ml-auto p-1 rounded-[var(--fc-radius-sm)] text-[var(--fc-text-muted)] hover:text-[var(--fc-danger)]"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <pre className="max-h-56 overflow-y-auto rounded-[var(--fc-radius-sm)] bg-[var(--fc-bg-tool)] border border-[var(--fc-border)] p-2 text-[10px] fc-mono text-[var(--fc-text-secondary)] whitespace-pre-wrap break-words">
-              {logLines.length > 0 ? logLines.join("\n") : "No log entries yet."}
-            </pre>
-            {onAskAi && (
-              <button
-                type="button"
-                onClick={() =>
-                  onAskAi(`Inspect these ${logService} logs and fix any issue:\n\`\`\`\n${logLines.slice(-40).join("\n")}\n\`\`\``)
-                }
-                className="fc-focus-ring w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[11px] font-semibold"
-              >
-                <Sparkles className="w-3 h-3" />
-                Send to AI to Debug
-              </button>
-            )}
-          </div>
-        )}
+        {/* Quick link to full-screen console */}
+        <button
+          type="button"
+          onClick={onExpandFullView}
+          className="fc-focus-ring w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[11px] font-medium text-[var(--fc-text-secondary)] hover:text-[var(--fc-text-primary)]"
+        >
+          <CheckCircle2 className="w-3 h-3" />
+          Open Full Dev Server
+        </button>
       </div>
+
+      {/* Add Host Modal */}
+      <Modal
+        open={hostModalOpen}
+        title="New Virtual Host"
+        onClose={() => setHostModalOpen(false)}
+      >
+        <form noValidate onSubmit={(e) => void submitNewHost(e)} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Host Slug</label>
+            <input
+              type="text"
+              value={hostName}
+              onChange={(e) => setHostName(e.target.value)}
+              placeholder="my-app"
+              className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] text-[var(--fc-text-primary)]"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Web Engine</div>
+            <SegmentedControl<DevServerWebEngine>
+              ariaLabel="Host web engine"
+              value={hostEngine}
+              options={[
+                { value: "apache", label: "Apache" },
+                { value: "nginx", label: "Nginx" },
+                { value: "lighttpd", label: "Lighttpd" },
+              ]}
+              onChange={setHostEngine}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">
+              Port (leave blank for auto)
+            </label>
+            <input
+              type="number"
+              value={hostPort}
+              onChange={(e) => setHostPort(e.target.value)}
+              placeholder="auto (8090+)"
+              className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] fc-mono text-[var(--fc-text-primary)]"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-medium text-[var(--fc-text-secondary)]">Document Root</label>
+            <input
+              type="text"
+              value={hostRoot}
+              onChange={(e) => setHostRoot(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12px] fc-mono text-[var(--fc-text-primary)]"
+            />
+          </div>
+          <CustomSwitch label="Enable SSL (HTTPS)" checked={hostSsl} onChange={setHostSsl} />
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setHostModalOpen(false)}
+              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] text-[12px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
+            >
+              Create Host
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* New DB Modal */}
+      <Modal open={newDbOpen} title="Create Database" onClose={() => setNewDbOpen(false)}>
+        <form noValidate onSubmit={(e) => void handleCreateDb(e)} className="space-y-3">
+          <input
+            type="text"
+            value={newDbName}
+            onChange={(e) => setNewDbName(e.target.value)}
+            placeholder="my_app_db"
+            className="w-full px-2.5 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] bg-[var(--fc-bg-canvas)] text-[12.5px] fc-mono text-[var(--fc-text-primary)]"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setNewDbOpen(false)}
+              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] border border-[var(--fc-border)] text-[12px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="fc-focus-ring px-3 py-1.5 rounded-[var(--fc-radius-sm)] bg-[var(--fc-accent)] text-[var(--fc-text-on-accent)] text-[12px] font-semibold"
+            >
+              Create
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmActionModal
+        open={Boolean(deleteHostTarget)}
+        title="Delete Virtual Host"
+        description={`Remove host "${deleteHostTarget}" from Dev Server config? Project files are NOT deleted.`}
+        primaryLabel="Delete Host"
+        tone="danger"
+        onCancel={() => setDeleteHostTarget(null)}
+        onPrimary={async () => {
+          if (!deleteHostTarget) return;
+          try {
+            const res = await opencodeClient.deleteDevServerHost(deleteHostTarget);
+            ds.setStatus(res.status);
+            ds.notify(`Deleted host ${deleteHostTarget}`, "success");
+          } catch (err) {
+            ds.notify(err instanceof Error ? err.message : "Delete failed", "danger");
+          } finally {
+            setDeleteHostTarget(null);
+          }
+        }}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(dropDbTarget)}
+        title="Drop Database"
+        description={`Permanently drop MariaDB schema "${dropDbTarget}"? This cannot be undone.`}
+        primaryLabel="Drop Database"
+        tone="danger"
+        onCancel={() => setDropDbTarget(null)}
+        onPrimary={async () => {
+          if (!dropDbTarget) return;
+          try {
+            const res = await opencodeClient.dropDevServerDatabase(dropDbTarget, true);
+            if (res.ok) {
+              ds.notify(`Dropped ${dropDbTarget}`, "success");
+              void ds.loadDatabases();
+            } else {
+              ds.notify(res.error || "Drop failed", "danger");
+            }
+          } catch (err) {
+            ds.notify(err instanceof Error ? err.message : "Drop failed", "danger");
+          } finally {
+            setDropDbTarget(null);
+          }
+        }}
+      />
     </div>
   );
 };

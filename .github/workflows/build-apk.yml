@@ -294,10 +294,6 @@ jobs:
       - name: Make scripts executable
         run: chmod +x gradlew scripts/verify-apk.sh scripts/fetch-devserver-pack.sh
 
-      - name: Install zstd for solid offline pack compression
-        if: matrix.edition != 'lite'
-        run: sudo apt-get update && sudo apt-get install -y zstd
-
       - name: Pre-bundle latest Dev Server offline pack (${{ matrix.edition }})
         if: matrix.edition != 'lite'
         env:
@@ -339,42 +335,21 @@ jobs:
           mkdir -p dist-apks
           cp "$SRC_APK" "$OUT_APK"
           scripts/verify-apk.sh "$OUT_APK"
+          if [ "$EDITION" = "hybrid" ]; then
+            echo "Running hybrid-edition offline Dev Server packaging smoke check..."
+            LISTING="$(unzip -l "$OUT_APK")"
+            for req in "assets/devserver/devserver-pack.json" "apache2" "nginx" "lighttpd" "php-fpm" "adminer"; do
+              echo "$LISTING" | grep -qi "$req" || { echo "ERROR: Missing $req inside $OUT_APK"; exit 1; }
+            done
+            echo "HYBRID_PACK_SMOKE_OK"
+          fi
           if [ "$EDITION" = "full" ]; then
-            echo "Running full-edition modular v3 offline Dev Server packaging smoke check..."
-            python3 - "$OUT_APK" <<'PY'
-          import hashlib, json, subprocess, sys, tempfile, zipfile
-          from pathlib import Path
-
-          apk = Path(sys.argv[1])
-          with zipfile.ZipFile(apk, "r") as zf:
-              names = set(zf.namelist())
-              if "assets/devserver/devserver-pack.json" not in names:
-                  raise SystemExit("ERROR: Missing assets/devserver/devserver-pack.json")
-              manifest = json.loads(zf.read("assets/devserver/devserver-pack.json").decode("utf-8"))
-              if manifest.get("schemaVersion") != 3:
-                  raise SystemExit(f"ERROR: Expected schemaVersion 3, got {manifest.get('schemaVersion')}")
-              comps = manifest.get("components", [])
-              if not comps:
-                  raise SystemExit("ERROR: No modular components in schema v3 manifest")
-              fmt = manifest.get("format", "tar.zst")
-              with tempfile.TemporaryDirectory() as td:
-                  for c in comps:
-                      arc_rel = f"assets/devserver/{c['archive']}"
-                      if arc_rel not in names:
-                          raise SystemExit(f"ERROR: Missing component archive {arc_rel}")
-                      arc = Path(td) / Path(c["archive"]).name
-                      arc.write_bytes(zf.read(arc_rel))
-                      if hashlib.sha256(arc.read_bytes()).hexdigest() != c["sha256"]:
-                          raise SystemExit(f"ERROR: SHA-256 mismatch for {c['id']}")
-                      cmd = ["tar", "--use-compress-program=zstd", "-tf", str(arc)] if fmt == "tar.zst" else ["tar", "-tJf", str(arc)]
-                      listing = set(l.lstrip("./") for l in subprocess.check_output(cmd, text=True).splitlines())
-                      for req in c.get("requiredBinaries", []):
-                          if req not in listing:
-                              raise SystemExit(f"ERROR: Missing {req} inside component {c['id']}")
-                      if any(p in listing for p in ("bin/chromium", "bin/chromium-browser")):
-                          raise SystemExit(f"ERROR: Chromium leaked into component {c['id']}")
-              print(f"FULL_PACK_SMOKE_OK (v3 modular, {len(comps)} components, {manifest['totalCompressedBytes'] / (1024*1024):.1f} MB compressed / {manifest['totalUncompressedBytes'] / (1024*1024):.1f} MB raw)")
-          PY
+            echo "Running full-edition offline Dev Server packaging smoke check..."
+            LISTING="$(unzip -l "$OUT_APK")"
+            for req in "assets/devserver/devserver-pack.json" "apache2" "nginx" "lighttpd" "php-fpm" "mariadb" "adminer" "phpmyadmin"; do
+              echo "$LISTING" | grep -qi "$req" || { echo "ERROR: Missing $req inside $OUT_APK"; exit 1; }
+            done
+            echo "FULL_PACK_SMOKE_OK"
           fi
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
 
@@ -433,7 +408,7 @@ jobs:
             echo ""
             echo "| Edition | APK Asset | Size | Pre-Bundled (Offline) | SHA-256 |"
             echo "|---|---|---|---|---|"
-            for row in "Lite|FREE-CODE-LITE-${CURR_TAG}.apk|Core AI IDE + Node + Python + Git (0 MB extra)" "Hybrid|FREE-CODE-HYBRID-${CURR_TAG}.apk|Modular v3 (0 MB at bootstrap): Apache2, Nginx, PHP 8.5, SQLite, Adminer" "Full (Flagship)|FREE-CODE-${CURR_TAG}.apk|Modular v3 (0 MB at bootstrap): 4 Web Servers, PHP 8.5, 6 DBs, 4 DB UIs, Playwright JS"; do
+            for row in "Lite|FREE-CODE-LITE-${CURR_TAG}.apk|Core AI IDE + Node + Python + Git" "Hybrid|FREE-CODE-HYBRID-${CURR_TAG}.apk|Core + Apache2, Nginx, Lighttpd, PHP/FPM, Composer, Adminer" "Full (Flagship)|FREE-CODE-${CURR_TAG}.apk|Offline Apache2, Nginx, Lighttpd, PHP/FPM, MariaDB, Composer, Adminer, phpMyAdmin"; do
               IFS='|' read -r label fname summary <<< "$row"
               sz=$(stat -c%s "release-apks/$fname")
               mb=$(awk "BEGIN { printf \"%.1f MB\", $sz / 1048576 }")

@@ -1,12 +1,21 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 1,
   "edition": "hybrid",
   "abi": "",
-  "format": "tar.zst",
+  "bundled": [
+    "apache2",
+    "nginx",
+    "lighttpd",
+    "php-fpm",
+    "php-gd",
+    "composer",
+    "openssl-tool",
+    "adminer"
+  ],
+  "dbUi": [
+    "adminer"
+  ],
   "bundleSha256": "",
-  "totalCompressedBytes": 0,
-  "totalUncompressedBytes": 0,
-  "bundled": ["apache2", "nginx", "php-core", "sqlite", "adminer"],
-  "dbUi": ["adminer"],
-  "components": []
+  "packages": [],
+  "dbUiAssets": []
 }

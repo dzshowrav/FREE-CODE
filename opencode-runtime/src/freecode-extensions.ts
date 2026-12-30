@@ -74,6 +74,7 @@ import {
   generateSelfSignedSsl,
   getDevServerStatus,
   installDevServerPackages,
+  isWebEngine,
   listDevServerDatabases,
   readDevServerLogs,
   runDevServerSql,
@@ -81,15 +82,13 @@ import {
   setMariaDbRootPassword,
   updateDevServerHost,
   updateDevServerSettings,
+  type DevServerEnginePorts,
   type DevServerLogService,
   type DevServerServiceAction,
   type DevServerServiceTarget,
+  type DevServerWebEngine,
 } from "./freecode-devserver"
 import { registerDevServerMcpTools } from "./freecode-devserver-mcp"
-import { registerStackMcpTools } from "./freecode-stack-mcp"
-import { handleStackV2Route } from "./freecode-stack-routes"
-import { reapIdleDbUiControllers } from "./freecode-dbui"
-import { reapIdlePlaywright } from "./freecode-playwright-mcp"
 import {
   appendMemoryFile,
   deleteMemoryFile,
@@ -386,13 +385,6 @@ registerLibraryMcpTools({
   },
 })
 registerDevServerMcpTools({ getPermissionMode: getGlobalPermissionMode })
-registerStackMcpTools({ getPermissionMode: getGlobalPermissionMode, emitEvent: emitCustomSseEvent })
-// Android OOM safety watchdog: stop idle DB UI daemons (600s) & Chromium (180s)
-const stackIdleWatchdog = setInterval(() => {
-  void reapIdleDbUiControllers(getDevServerPrefix(), 600_000)
-  void reapIdlePlaywright(180_000)
-}, 60_000)
-stackIdleWatchdog.unref?.()
 
 const MEMORY_LIST_RE = /^\/api\/experimental\/memory\/?$/
 const MEMORY_DB_STATUS_RE = /^\/api\/experimental\/memory\/db\/status\/?$/
@@ -3790,22 +3782,6 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
     }
 
     // 15f. Integrated Dev Server routes (next21.md Phase 4 — strictly auth-protected)
-    if (
-      await handleStackV2Route({
-        req,
-        res,
-        method,
-        urlPath,
-        url: new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`),
-        isAuthorized: () => isAuthorized(req, opts.password),
-        sendJson,
-        readJsonBody,
-        emitEvent: emitCustomSseEvent,
-      })
-    ) {
-      return
-    }
-
     if (method === "GET" && DEVSERVER_STATUS_RE.test(urlPath)) {
       if (!isAuthorized(req, opts.password)) return sendJson(res, 401, { error: "Unauthorized" })
       try {
@@ -3839,7 +3815,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           return sendJson(res, 400, { error: `Invalid service action: ${rawAction}` })
         }
         const rawTarget = String(body.target || "all").trim()
-        const validTargets = new Set(["all", "apache", "php-fpm", "mariadb", "lite"])
+        const validTargets = new Set(["all", "apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb"])
         const target = (validTargets.has(rawTarget) ? rawTarget : "all") as DevServerServiceTarget
         const result = await controlDevServerService(rawAction as DevServerServiceAction, target)
         return sendJson(res, result.ok ? 200 : 500, result)
@@ -3856,10 +3832,11 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
           return sendJson(res, 200, { data: status.effectiveHosts })
         }
         const body = await readJsonBody(req)
-        createDevServerHost({
+        const created = createDevServerHost({
           name: typeof body.name === "string" ? body.name : "",
-          port: body.port !== undefined ? Number(body.port) : undefined,
-          sslPort: body.sslPort !== undefined ? Number(body.sslPort) : undefined,
+          engine: isWebEngine(body.engine) ? (body.engine as DevServerWebEngine) : undefined,
+          port: body.port !== undefined && body.port !== "" ? Number(body.port) : undefined,
+          sslPort: body.sslPort !== undefined && body.sslPort !== "" ? Number(body.sslPort) : undefined,
           root: typeof body.root === "string" ? body.root : undefined,
           ssl: Boolean(body.ssl),
           framework:
@@ -3867,7 +3844,9 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
               ? body.framework
               : "auto",
         })
-        await controlDevServerService("reload", "apache").catch(() => {})
+        const createdHost = created.hosts[created.hosts.length - 1]
+        const reloadTarget = (createdHost?.engine && createdHost.engine !== "lite" ? createdHost.engine : "apache") as DevServerServiceTarget
+        await controlDevServerService("reload", reloadTarget).catch(() => {})
         const status = await getDevServerStatus()
         return sendJson(res, 201, { ok: true, data: status.effectiveHosts, status })
       } catch (err) {
@@ -3885,8 +3864,9 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         } else {
           const body = await readJsonBody(req)
           updateDevServerHost(hostName, {
-            port: body.port !== undefined ? Number(body.port) : undefined,
-            sslPort: body.sslPort !== undefined ? Number(body.sslPort) : undefined,
+            engine: isWebEngine(body.engine) ? (body.engine as DevServerWebEngine) : undefined,
+            port: body.port !== undefined && body.port !== "" ? Number(body.port) : undefined,
+            sslPort: body.sslPort !== undefined && body.sslPort !== "" ? Number(body.sslPort) : undefined,
             root: typeof body.root === "string" ? body.root : undefined,
             ssl: typeof body.ssl === "boolean" ? body.ssl : undefined,
             framework:
@@ -3895,7 +3875,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
                 : undefined,
           })
         }
-        await controlDevServerService("reload", "apache").catch(() => {})
+        await controlDevServerService("reload", "all").catch(() => {})
         const status = await getDevServerStatus()
         return sendJson(res, 200, { ok: true, data: status.effectiveHosts, status })
       } catch (err) {
@@ -3909,6 +3889,12 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         const body = await readJsonBody(req)
         updateDevServerSettings({
           mode: body.mode === "lite" || body.mode === "lamp" ? body.mode : undefined,
+          defaultEngine: isWebEngine(body.defaultEngine) ? (body.defaultEngine as DevServerWebEngine) : undefined,
+          autoPort: typeof body.autoPort === "boolean" ? body.autoPort : undefined,
+          enginePorts:
+            body.enginePorts && typeof body.enginePorts === "object"
+              ? (body.enginePorts as Partial<DevServerEnginePorts>)
+              : undefined,
           bindMode: body.bindMode === "lan" || body.bindMode === "localhost" ? body.bindMode : undefined,
           phpProfile:
             body.phpProfile === "hardened" || body.phpProfile === "laravel-dev"
@@ -3921,7 +3907,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
         if (body.renewSsl === true) {
           await generateSelfSignedSsl()
         }
-        await controlDevServerService("reload", "apache").catch(() => {})
+        await controlDevServerService("reload", "all").catch(() => {})
         const status = await getDevServerStatus()
         return sendJson(res, 200, { ok: true, data: status })
       } catch (err) {
@@ -3934,7 +3920,7 @@ export function startExtensionGateway(opts: ExtensionServerOptions): http.Server
       try {
         const parsedUrl = new URL(rawUrl, `http://${opts.hostname}:${opts.publicPort}`)
         const rawSvc = parsedUrl.searchParams.get("service") || "apache"
-        const validLogs = new Set(["apache", "php-fpm", "mariadb", "host"])
+        const validLogs = new Set(["apache", "nginx", "lighttpd", "lite", "php-fpm", "mariadb", "host"])
         if (!validLogs.has(rawSvc)) {
           return sendJson(res, 400, { error: `Invalid log service: ${rawSvc}` })
         }
