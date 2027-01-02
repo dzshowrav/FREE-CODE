@@ -500,24 +500,4 @@ class BootstrapManagerUnitTest {
             tmpRoot.deleteRecursively()
         }
     }
-
-    @Test
-    fun devServerPackPathAndIdempotencyGuardsWork() {
-        assertTrue(BootstrapManager.isSafePackRelPath("packages/apache2_2.4.63.deb"))
-        assertTrue(BootstrapManager.isSafePackRelPath("dbui/adminer.php"))
-        assertTrue(BootstrapManager.isSafePackRelPath("dbui/phpmyadmin.tar.gz"))
-        assertFalse(BootstrapManager.isSafePackRelPath(""))
-        assertFalse(BootstrapManager.isSafePackRelPath("/etc/passwd"))
-        assertFalse(BootstrapManager.isSafePackRelPath("../escape.deb"))
-        assertFalse(BootstrapManager.isSafePackRelPath("packages/../../escape.deb"))
-        assertFalse(BootstrapManager.isSafePackRelPath("packages\\win.deb"))
-        assertFalse(BootstrapManager.isSafePackRelPath("packages/a;rm.deb"))
-
-        val sha = "a".repeat(64)
-        assertTrue(BootstrapManager.shouldSkipDevServerPack(sha, sha))
-        assertTrue(BootstrapManager.shouldSkipDevServerPack(sha.uppercase(), sha))
-        assertFalse(BootstrapManager.shouldSkipDevServerPack(sha, "b".repeat(64)))
-        assertFalse(BootstrapManager.shouldSkipDevServerPack(sha, null))
-        assertFalse(BootstrapManager.shouldSkipDevServerPack("", ""))
-    }
 }

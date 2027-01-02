@@ -100,9 +100,6 @@ const RuntimeControlModal = React.lazy(() =>
 const TerminalDrawer = React.lazy(() =>
   import("./components/TerminalDrawer").then((m) => ({ default: m.TerminalDrawer })),
 );
-const DevServerPanel = React.lazy(() =>
-  import("./components/devserver/DevServerPanel").then((m) => ({ default: m.DevServerPanel })),
-);
 const SessionInspectorModal = React.lazy(() =>
   import("./components/SessionInspectorModal").then((m) => ({ default: m.SessionInspectorModal })),
 );
@@ -206,8 +203,6 @@ export const App: React.FC = () => {
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [runtimeOpen, setRuntimeOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
-  const [devServerOpen, setDevServerOpen] = useState(false);
-  const [devServerRunning, setDevServerRunning] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
@@ -642,10 +637,6 @@ export const App: React.FC = () => {
         setDevToolsOpen(false);
         return true;
       }
-      if (devServerOpen) {
-        setDevServerOpen(false);
-        return true;
-      }
       if (securityOpen) {
         setSecurityOpen(false);
         return true;
@@ -702,7 +693,6 @@ export const App: React.FC = () => {
     remoteOpen,
     studioOpen,
     devToolsOpen,
-    devServerOpen,
     securityOpen,
     inspectorOpen,
     runtimeOpen,
@@ -1634,7 +1624,6 @@ export const App: React.FC = () => {
         evType === "freecode.agents.updated" ||
         evType === "freecode.tools.updated" ||
         evType === "freecode.library.index.updated" ||
-        evType === "freecode.devserver.updated" ||
         evType === "freecode.permission.mode.updated" ||
         evType === "freecode.haptics.updated" ||
         evType === "freecode.github.updated"
@@ -1759,8 +1748,6 @@ export const App: React.FC = () => {
           window.dispatchEvent(new CustomEvent("freecode:tools-updated", { detail: ev.data }));
         } else if (evType === "freecode.library.index.updated") {
           window.dispatchEvent(new CustomEvent("freecode:library-index-updated", { detail: ev.data }));
-        } else if (evType === "freecode.devserver.updated") {
-          window.dispatchEvent(new CustomEvent("freecode:devserver-updated", { detail: ev.data }));
         } else if (evType === "freecode.permission.mode.updated") {
           const pm = (ev.data || {}) as { mode?: ComposerPermissionMode };
           if (pm.mode === "full" || pm.mode === "ask" || pm.mode === "readonly") {
@@ -3157,13 +3144,6 @@ export const App: React.FC = () => {
           void loadWorkspaceArtifacts(activeSessionId);
         }}
         onOpenTerminal={() => setTerminalOpen(true)}
-        onOpenDevServer={() => setDevServerOpen(true)}
-        onOpenSwitchEdition={() => {
-          setArtifactOpen(false);
-          setActiveTab("settings");
-        }}
-        onDevServerRunningChange={setDevServerRunning}
-        devServerRunning={devServerRunning}
         onOpenInspector={() => setInspectorOpen(true)}
         onOpenSecurity={() => setSecurityOpen(true)}
         onOpenDevTools={() => setDevToolsOpen(true)}
@@ -4061,28 +4041,6 @@ export const App: React.FC = () => {
             <DevToolsModal
               open={devToolsOpen}
               onClose={() => setDevToolsOpen(false)}
-              onToast={pushToast}
-            />
-          </React.Suspense>
-        </ErrorBoundary>
-      )}
-
-      {devServerOpen && (
-        <ErrorBoundary fallbackTitle="Dev Server failed to load">
-          <React.Suspense fallback={null}>
-            <DevServerPanel
-              open={devServerOpen}
-              onClose={() => setDevServerOpen(false)}
-              onOpenSwitchEdition={() => {
-                setArtifactOpen(false);
-                setActiveTab("settings");
-              }}
-              onSendDebugToAi={(prompt) => {
-                setActiveTab("chat");
-                setPrefillDraft({ nonce: Date.now(), text: prompt });
-                pushToast("Dev Server logs added to composer — review & send", "info");
-              }}
-              onStatusSummaryChange={setDevServerRunning}
               onToast={pushToast}
             />
           </React.Suspense>

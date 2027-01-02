@@ -755,20 +755,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 App Updates
               </h2>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span
-                aria-label="Current app edition"
-                className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--fc-accent)]"
-              >
-                {(() => {
-                  const ed = appUpdateState?.currentEdition || nativeBridge.getEditionInfo().currentEdition || "lite";
-                  return ed.charAt(0).toUpperCase() + ed.slice(1);
-                })()}
-              </span>
-              <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-secondary)]">
-                v{appUpdateState?.currentVersion || (typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.0")}
-              </span>
-            </div>
+            <span className="px-2 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-bg-elevated)] border border-[var(--fc-border)] text-[11px] fc-mono text-[var(--fc-text-secondary)] shrink-0">
+              v{appUpdateState?.currentVersion || (typeof __APP_VERSION__ === "string" && __APP_VERSION__ ? __APP_VERSION__ : "1.0.0")}
+            </span>
           </div>
 
           <div className="flex items-center justify-between gap-2 flex-wrap text-[12.5px]">
@@ -882,26 +871,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 Clear APK cache
               </button>
             ) : null}
-          </div>
-
-          {/* Single Flagship All-in-One Build (next26.md Phase 0) */}
-          <div className="pt-2.5 border-t border-[var(--fc-border)] flex items-start justify-between gap-2 flex-wrap">
-            <div className="space-y-0.5 min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-[12px] font-semibold text-[var(--fc-text-primary)]">
-                  All-in-One APK
-                </span>
-                <span className="px-1.5 py-0.5 rounded-[var(--fc-radius-pill)] bg-[var(--fc-accent-soft)] border border-[var(--fc-accent)]/35 text-[9.5px] font-semibold text-[var(--fc-accent)]">
-                  Flagship
-                </span>
-              </div>
-              <p className="text-[10.5px] leading-snug text-[var(--fc-text-secondary)]">
-                Includes Apache2, Nginx, Lighttpd, PHP 8.5/FPM, MariaDB, Composer, Adminer &amp; phpMyAdmin in one APK (optional cloudflared ~6.5 MB on demand).
-              </p>
-            </div>
-            <span className="text-[10px] text-[var(--fc-text-muted)] fc-mono shrink-0">
-              FREE-CODE-vX.Y.Z.apk
-            </span>
           </div>
         </section>
 

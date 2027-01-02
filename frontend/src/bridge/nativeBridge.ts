@@ -1,7 +1,5 @@
 import type {
-  AppEdition,
   AppUpdateState,
-  EditionInfoSnapshot,
   BootstrapState,
   LocalDirListing,
   PickedAttachment,
@@ -43,7 +41,6 @@ interface NativeInterface {
   installCppToolchain?(): void;
   shareLocalFile?(path: string, mime: string): boolean;
   openLocalFile?(path: string, mime: string): boolean;
-  openExternalUrl?(url: string): boolean;
   saveFileToDownloads?(path: string): string;
   readClipboard?(): string;
   writeClipboard?(text: string): boolean;
@@ -63,9 +60,6 @@ interface NativeInterface {
   skipAppUpdateVersion?(version: string): boolean;
   clearSkippedAppUpdateVersion?(): boolean;
   clearAppUpdateCache?(): boolean;
-  getEditionInfo?(): string;
-  switchAppEdition?(targetEdition: string): boolean;
-  extractDevServerPack?(): string;
   syncGithubAuthMeta?(json: string): boolean;
   getGithubAuthMeta?(): string;
   clearGithubAuthMeta?(): boolean;
@@ -469,21 +463,6 @@ export const nativeBridge = {
     return getNative()?.openLocalFile?.(path, mime) ?? false;
   },
 
-  openExternalUrl(url: string): boolean {
-    const clean = url.trim();
-    if (!/^https?:\/\//i.test(clean)) return false;
-    const native = getNative();
-    if (native?.openExternalUrl) {
-      return native.openExternalUrl(clean);
-    }
-    try {
-      window.open(clean, "_blank", "noopener,noreferrer");
-      return true;
-    } catch {
-      return false;
-    }
-  },
-
   saveFileToDownloads(path: string): { ok: boolean; location?: string; error?: string } {
     const raw = getNative()?.saveFileToDownloads?.(path);
     if (!raw) return { ok: false, error: "Downloads save requires the Android runtime" };
@@ -606,94 +585,6 @@ export const nativeBridge = {
 
   clearAppUpdateCache(): boolean {
     return Boolean(getNative()?.clearAppUpdateCache?.());
-  },
-
-  getEditionInfo(): EditionInfoSnapshot {
-    const fallback: EditionInfoSnapshot = {
-      currentEdition: "lite",
-      currentVersion: "",
-      latestVersion: "",
-      bundled: [],
-      dbUi: [],
-      availableEditions: [
-        {
-          edition: "lite",
-          label: "Lite",
-          summary: "Core AI IDE + Node + Python + Git",
-          available: false,
-          assetName: "FREE-CODE-LITE.apk",
-          assetSize: 0,
-          assetSha256: "",
-          downloadUrl: "",
-          releaseUrl: "",
-        },
-        {
-          edition: "hybrid",
-          label: "Hybrid",
-          summary: "Core + Apache2, PHP-FPM, Composer, Adminer",
-          available: false,
-          assetName: "FREE-CODE-HYBRID.apk",
-          assetSize: 0,
-          assetSha256: "",
-          downloadUrl: "",
-          releaseUrl: "",
-        },
-        {
-          edition: "full",
-          label: "Full",
-          summary: "Offline LAMP + MariaDB & phpMyAdmin",
-          available: false,
-          assetName: "FREE-CODE.apk",
-          assetSize: 0,
-          assetSha256: "",
-          downloadUrl: "",
-          releaseUrl: "",
-        },
-      ],
-    };
-    const raw = getNative()?.getEditionInfo?.();
-    if (!raw) return fallback;
-    try {
-      const parsed = JSON.parse(raw) as Partial<EditionInfoSnapshot>;
-      const cur =
-        parsed.currentEdition === "hybrid" || parsed.currentEdition === "full"
-          ? parsed.currentEdition
-          : "lite";
-      return {
-        currentEdition: cur,
-        currentVersion: typeof parsed.currentVersion === "string" ? parsed.currentVersion : "",
-        latestVersion: typeof parsed.latestVersion === "string" ? parsed.latestVersion : "",
-        bundled: Array.isArray(parsed.bundled) ? parsed.bundled : [],
-        dbUi: Array.isArray(parsed.dbUi) ? parsed.dbUi : [],
-        availableEditions:
-          Array.isArray(parsed.availableEditions) && parsed.availableEditions.length > 0
-            ? parsed.availableEditions
-            : fallback.availableEditions,
-      };
-    } catch {
-      return fallback;
-    }
-  },
-
-  switchAppEdition(targetEdition: AppEdition): boolean {
-    return Boolean(getNative()?.switchAppEdition?.(targetEdition));
-  },
-
-  extractDevServerPack(): { ok: boolean; extracted: boolean; message: string } {
-    const raw = getNative()?.extractDevServerPack?.();
-    if (!raw) {
-      return { ok: false, extracted: false, message: "Offline pack extraction is only available in the Android app." };
-    }
-    try {
-      const parsed = JSON.parse(raw) as Partial<{ ok: boolean; extracted: boolean; message: string }>;
-      return {
-        ok: Boolean(parsed.ok),
-        extracted: Boolean(parsed.extracted),
-        message: typeof parsed.message === "string" ? parsed.message : parsed.ok ? "Extracted." : "Extraction failed.",
-      };
-    } catch {
-      return { ok: false, extracted: false, message: "Invalid native response." };
-    }
   },
 
   syncGithubAuthMeta(metaJson: string): boolean {

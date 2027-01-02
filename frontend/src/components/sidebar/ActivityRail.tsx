@@ -4,7 +4,6 @@ import {
   GitBranch,
   Layers,
   MessageSquare,
-  Server,
   Settings as SettingsIcon,
   ShieldCheck,
   Sparkles,
@@ -12,15 +11,13 @@ import {
 import { triggerHaptic } from "../../utils/haptics";
 import { TerminalGlyph } from "../ui/TerminalLogo";
 
-export type SidebarPanelView = "chats" | "files" | "github" | "devserver" | "studio" | "security";
+export type SidebarPanelView = "chats" | "files" | "github" | "studio" | "security";
 
 interface ActivityRailProps {
   activeView: SidebarPanelView;
   onSelectView: (view: SidebarPanelView) => void;
   onOpenHub?: () => void;
   onOpenTerminal?: () => void;
-  onOpenDevServer?: () => void;
-  devServerRunning?: boolean;
   onOpenSettings?: () => void;
   settingsActive?: boolean;
   hasRunningChat?: boolean;
@@ -101,8 +98,6 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
   onSelectView,
   onOpenHub,
   onOpenTerminal,
-  onOpenDevServer,
-  devServerRunning = false,
   onOpenSettings,
   settingsActive = false,
   hasRunningChat = false,
@@ -167,16 +162,6 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
           onClick={onOpenTerminal}
         />
       )}
-
-      <RailButton
-        label="Dev Server"
-        Icon={Server}
-        active={!settingsActive && activeView === "devserver"}
-        dotTone={devServerRunning ? "accent" : "none"}
-        dotPulse={devServerRunning}
-        dotLabel="Dev Server running"
-        onClick={() => onSelectView("devserver")}
-      />
 
       <RailButton
         label="Studio & Inspector"

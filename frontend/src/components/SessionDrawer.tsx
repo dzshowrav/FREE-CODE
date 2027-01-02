@@ -29,10 +29,6 @@ import { BrandMark } from "./ui/BrandMark";
 import { ActivityRail, type SidebarPanelView } from "./sidebar/ActivityRail";
 import { GitHubPanel } from "./github/GitHubPanel";
 
-const DevServerSidebarPanel = React.lazy(() =>
-  import("./devserver/DevServerSidebarPanel").then((m) => ({ default: m.DevServerSidebarPanel })),
-);
-
 interface SessionDrawerProps {
   openMobile: boolean;
   onCloseMobile: () => void;
@@ -73,10 +69,6 @@ interface SessionDrawerProps {
   onOpenToolsHub?: () => void;
   onOpenFiles?: () => void;
   onOpenTerminal?: () => void;
-  onOpenDevServer?: () => void;
-  onOpenSwitchEdition?: () => void;
-  onDevServerRunningChange?: (running: boolean) => void;
-  devServerRunning?: boolean;
   onOpenInspector?: () => void;
   onOpenSecurity?: () => void;
   onOpenDevTools?: () => void;
@@ -97,7 +89,6 @@ const VIEW_TITLES: Record<SidebarPanelView, string> = {
   chats: "Chats",
   files: "Files & Workspace",
   github: "GitHub",
-  devserver: "Dev Server",
   studio: "Studio & Inspector",
   security: "Security & Rules",
 };
@@ -147,10 +138,6 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   onOpenToolsHub,
   onOpenFiles,
   onOpenTerminal,
-  onOpenDevServer,
-  onOpenSwitchEdition,
-  onDevServerRunningChange,
-  devServerRunning = false,
   onOpenInspector,
   onOpenSecurity,
   onOpenDevTools,
@@ -267,15 +254,6 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
               }
             : undefined
         }
-        onOpenDevServer={
-          onOpenDevServer
-            ? () => {
-                onOpenDevServer();
-                if (isMobileDrawer) onCloseMobile();
-              }
-            : undefined
-        }
-        devServerRunning={devServerRunning}
         onOpenSettings={
           onOpenSettings
             ? () => {
@@ -585,37 +563,6 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
               ],
               isMobileDrawer,
             )}
-          </div>
-        )}
-
-        {/* GitHub-style inline Dev Server Panel (next24.md Phase 4: parallel Apache2/Nginx/Lighttpd/Lite + auto free-port) */}
-        {activeView === "devserver" && (
-          <div className="flex-1 overflow-y-auto fc-scroll">
-            <React.Suspense
-              fallback={
-                <div className="px-3 py-4 text-[11.5px] text-[var(--fc-text-muted)]">
-                  Loading Dev Server...
-                </div>
-              }
-            >
-              <DevServerSidebarPanel
-                active={activeView === "devserver"}
-                onExpandFullView={() => {
-                  onOpenDevServer?.();
-                  if (isMobileDrawer) onCloseMobile();
-                }}
-                onOpenSwitchEdition={() => {
-                  onOpenSwitchEdition?.();
-                  if (isMobileDrawer) onCloseMobile();
-                }}
-                onAskAi={(prompt) => {
-                  onAskAiPrompt?.(prompt);
-                  if (isMobileDrawer) onCloseMobile();
-                }}
-                onStatusSummaryChange={onDevServerRunningChange}
-                onToast={onToast}
-              />
-            </React.Suspense>
           </div>
         )}
 

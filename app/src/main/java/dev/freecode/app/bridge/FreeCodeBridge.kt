@@ -681,25 +681,6 @@ class FreeCodeBridge(
     }
 
     @JavascriptInterface
-    fun openExternalUrl(url: String): Boolean {
-        return runCatching {
-            val clean = url.trim()
-            if (clean.isEmpty() || clean.contains('\n') || clean.contains('\r') || clean.contains('\u0000')) {
-                return false
-            }
-            val uri = Uri.parse(clean)
-            val scheme = uri.scheme?.lowercase() ?: return false
-            if (scheme != "http" && scheme != "https") return false
-            if (uri.host.isNullOrBlank()) return false
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-    }
-
-    @JavascriptInterface
     fun openLocalFile(path: String, mime: String): Boolean {
         return runCatching {
             val file = resolveShareableFile(path) ?: return false
@@ -880,42 +861,6 @@ class FreeCodeBridge(
             appUpdateManager?.clearCache()
             appUpdateManager != null
         }.getOrDefault(false)
-    }
-
-    @JavascriptInterface
-    fun getEditionInfo(): String {
-        return runCatching {
-            appUpdateManager?.getEditionInfoJson()?.toString() ?: "{}"
-        }.getOrElse { "{}" }
-    }
-
-    @JavascriptInterface
-    fun switchAppEdition(targetEdition: String): Boolean {
-        return runCatching {
-            appUpdateManager?.switchEdition(targetEdition) ?: false
-        }.getOrDefault(false)
-    }
-
-    @JavascriptInterface
-    fun extractDevServerPack(): String {
-        return try {
-            val extracted = bootstrapManager.extractDevServerPackIfPresent()
-            val prefix = File(TermuxConstants.TERMUX_PREFIX_DIR_PATH)
-            if (extracted) {
-                BootstrapManager.patchShebangsInPrefix(prefix)
-            }
-            JSONObject().apply {
-                put("ok", true)
-                put("extracted", extracted)
-                put("message", if (extracted) "Offline Dev Server pack extracted." else "Offline pack already up to date (or Lite edition).")
-            }.toString()
-        } catch (t: Throwable) {
-            JSONObject().apply {
-                put("ok", false)
-                put("extracted", false)
-                put("message", t.message ?: "Offline Dev Server pack extraction failed.")
-            }.toString()
-        }
     }
 
     private fun syncLiveKeyToExtensionGateway(providerId: String, apiKey: String): Boolean {
